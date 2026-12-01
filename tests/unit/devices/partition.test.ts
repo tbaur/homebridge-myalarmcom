@@ -10,6 +10,12 @@
 
 import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { PartitionAccessory, type PartitionAccessoryContext } from '../../../src/devices/partition'
+import {
+  ApiParseError,
+  ApiResponseError,
+  NetworkError,
+  OperationAbortedError,
+} from '../../../src/errors'
 import type { PartitionAttributes, Resource } from '../../../src/types/alarm'
 import { HomeKitSecurityState, HomeKitSecurityTarget } from '../../../src/utils/mappers'
 import {
@@ -875,6 +881,18 @@ describe('PartitionAccessory', () => {
       expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
     })
 
+    // The request was out when Homebridge stopped; the panel may still act on it.
+    it('says the panel may still act when Homebridge stops mid-request', async () => {
+      const command = deferCommand()
+      await armPastTheDeadline()
+
+      command.reject(new OperationAbortedError('Request was cancelled'))
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(messagesAt(log, 'error').join('\n'))
+        .toMatch(/^Home: no confirmation for Armed Away — Homebridge stopped while the request was out/)
+    })
+
     it('forgets the pending target when a slow command finally fails', async () => {
       const command = deferCommand()
       await armPastTheDeadline()
@@ -1071,6 +1089,48 @@ describe('PartitionAccessory', () => {
         .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
 
       expect(messagesAt(log, 'error').join('\n')).toMatch(/^Home: could not reach Armed Away — /)
+    })
+
+    /**
+     * Not every failure means nothing happened. A lost or unreadable reply can
+     * belong to a command the panel carried out, and "could not reach" told
+     * the user an arm failed when the house may well have been armed.
+     */
+    describe('when the outcome is not a refusal', () => {
+      it('keeps the pending target when Alarm.com said yes but its reply could not be read', async () => {
+        accessory.update(controllable)
+        bed.commandPartition.mockRejectedValue(new ApiParseError('Alarm.com returned a non-JSON response'))
+
+        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).resolves.toBeUndefined()
+
+        accessory.update(controllable)
+        expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
+          .toBe(HomeKitSecurityTarget.AWAY_ARM)
+        expect(messagesAt(log, 'warn').join('\n')).toMatch(/^Home: Armed Away was very likely carried out — /)
+        expect(messagesAt(log, 'error')).toEqual([])
+        expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
+      })
+
+      it('says the outcome is unknown when the connection fails', async () => {
+        accessory.update(controllable)
+        bed.commandPartition.mockRejectedValue(new NetworkError('socket hang up'))
+
+        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM))
+          .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+
+        expect(messagesAt(log, 'error').join('\n'))
+          .toMatch(/^Home: no confirmation for Armed Away — the connection failed \(socket hang up\)\. The panel may or may not/)
+      })
+
+      it('still says could not reach for a refusal', async () => {
+        accessory.update(controllable)
+        bed.commandPartition.mockRejectedValue(new ApiResponseError(500, 'Alarm.com returned 500'))
+
+        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM))
+          .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+
+        expect(messagesAt(log, 'error').join('\n')).toMatch(/^Home: could not reach Armed Away — Alarm.com returned 500/)
+      })
     })
 
     it('reports a communication failure and forgets the pending target', async () => {

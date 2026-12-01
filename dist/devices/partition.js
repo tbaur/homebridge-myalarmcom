@@ -530,7 +530,9 @@ class PartitionAccessory {
             return;
         }
         this.#settle(settled, attempt);
-        if (!settled.isOk) {
+        // Alarm.com said yes and only its reply was unreadable, so HomeKit is not
+        // told the arm failed: the pending target stands and the read-back decides.
+        if (!settled.isOk && describeCommandFailure(settled.error, 0).kind !== 'probably-done') {
             throw new this.#platform.api.hap.HapStatusError(settled.error instanceof errors_1.TimeoutError
                 ? this.#platform.api.hap.HAPStatus.OPERATION_TIMED_OUT
                 : this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
@@ -630,8 +632,18 @@ class PartitionAccessory {
             return;
         }
         if (!outcome.isOk) {
-            this.#targetState = null;
-            this.#log.error(`${this.#name}: could not reach ${label} — ${describeCommandFailure(outcome.error, elapsedMs)}`);
+            const failure = describeCommandFailure(outcome.error, elapsedMs);
+            if (failure.kind === 'probably-done') {
+                // The pending target stays: the read-back below confirms it, or the
+                // settle window retires it with a "did not reach" line.
+                this.#log.warn(`${this.#name}: ${label} was very likely carried out — ${failure.detail}`);
+            }
+            else {
+                this.#targetState = null;
+                this.#log.error(failure.kind === 'unknown'
+                    ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
+                    : `${this.#name}: could not reach ${label} — ${failure.detail}`);
+            }
             // Read back even on failure. HomeKit may already have been told the
             // request was accepted, so the panel's real state is the only thing that
             // corrects the tile before the next poll comes round. Nothing can be
@@ -666,20 +678,42 @@ function formatNameList(names) {
     return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 /**
- * Say what went wrong in terms of what the user can do about it.
+ * Say what a failed command means for the panel, in terms the user can act on.
  *
- * The raw error said none of that: it reported the timeout twice, once wrapped
- * in the other, alongside the full request URL. Nor does this call a timeout a
- * refusal any more. The refusal the plugin can see coming — an open contact
- * with bypass off — is now answered before the request is sent, so what reaches
- * here is genuinely unexplained and says so instead of guessing.
+ * A lost reply (timeout, dropped connection, shutdown) leaves the outcome
+ * unknown, and an unreadable reply to a request Alarm.com accepted means it
+ * was very likely carried out; neither is "could not reach". The refusal the
+ * plugin can see coming, an open contact with bypass off, is answered before
+ * the request is sent, so what reaches here is otherwise unexplained.
  */
 function describeCommandFailure(error, elapsedMs) {
-    if (error instanceof errors_1.TimeoutError) {
-        return `Alarm.com did not reply within ${toSeconds(elapsedMs)}. `
-            + 'The panel may still be acting on the request; check the Alarm.com app before retrying.';
+    if (error instanceof errors_1.ApiParseError) {
+        return {
+            kind: 'probably-done',
+            detail: 'Alarm.com accepted the request but its reply could not be read. The next read will confirm.',
+        };
     }
-    return (0, sanitizers_1.sanitizeError)(error);
+    if (error instanceof errors_1.TimeoutError) {
+        return {
+            kind: 'unknown',
+            detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. `
+                + 'The panel may still be acting on the request; check the Alarm.com app before retrying.',
+        };
+    }
+    if (error instanceof errors_1.NetworkError) {
+        return {
+            kind: 'unknown',
+            detail: `the connection failed (${(0, sanitizers_1.sanitizeError)(error)}). `
+                + 'The panel may or may not have received the request; check the Alarm.com app before retrying.',
+        };
+    }
+    if (error instanceof errors_1.OperationAbortedError) {
+        return {
+            kind: 'unknown',
+            detail: 'Homebridge stopped while the request was out. The panel may still act on it.',
+        };
+    }
+    return { kind: 'refused', detail: (0, sanitizers_1.sanitizeError)(error) };
 }
 /**
  * Choose the modifiers to send with an arming command.
