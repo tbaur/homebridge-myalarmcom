@@ -52,6 +52,8 @@ class SensorAccessory {
      * than the one published. The previous value is no longer known to hold.
      */
     #isUnreadable = false;
+    /** Alarm.com's `isBypassed` flag from the latest read. */
+    #isBypassed = false;
     constructor(platform, accessory, kind, log) {
         this.#platform = platform;
         this.#accessory = accessory;
@@ -88,6 +90,17 @@ class SensorAccessory {
      */
     get isOpenContact() {
         return this.#kind === 'contact' && !this.#isStale && !this.#isUnreadable && this.#isTriggered === true;
+    }
+    /**
+     * Whether Alarm.com's latest read flags this sensor as bypassed.
+     *
+     * Not yet checked on live hardware: a panel that bypassed two open windows
+     * changed neither their `state` nor their `openClosedStatus`, and whether
+     * this flag moved was not recorded. So it is used only to let an arm through
+     * that would otherwise be refused, never to leave a contact out of a warning.
+     */
+    get isBypassed() {
+        return this.#isBypassed;
     }
     /**
      * Latest reading, or null before the first one and while the latest reading
@@ -283,6 +296,7 @@ class SensorAccessory {
         // currently supervised", which is exactly what disabled monitoring means.
         this.#service.updateCharacteristic(Characteristic.StatusActive, attributes.isMonitoringEnabled !== false);
         this.#isMalfunctioning = attributes.isMalfunctioning;
+        this.#isBypassed = attributes.isBypassed === true;
         this.#applyFault();
         this.#logChange.report(name, mapped.label);
     }

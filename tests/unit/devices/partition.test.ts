@@ -50,6 +50,7 @@ describe('PartitionAccessory', () => {
       isSensorBypassAllowed?: boolean
       isHomeKitArmingAllowed?: boolean
       openContacts?: string[]
+      bypassedContacts?: string[]
     } = {},
   ): PartitionAccessory {
     const context: PartitionAccessoryContext = {
@@ -626,6 +627,32 @@ describe('PartitionAccessory', () => {
         expect(messagesAt(log, 'warn')).toEqual([])
       })
 
+      // A panel arms over a bypassed zone, so refusing would block an arm that works.
+      it('does not refuse over a contact that Alarm.com reports as bypassed', async () => {
+        mount({ bypassedContacts: ['Zone One'] })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.STAY_ARM)
+
+        expect(bed.commandPartition).toHaveBeenCalledWith('1234567-127', 'armStay', expect.any(Object))
+        expect(messagesAt(log, 'error')).toEqual([])
+        expect(messagesAt(log, 'debug').join('\n')).toContain('over Zone One, which Alarm.com reports as bypassed')
+      })
+
+      it('names only the open contacts that are not bypassed', async () => {
+        mount({ openContacts: ['Zone Two'], bypassedContacts: ['Zone One'] })
+        accessory.update(controllable)
+
+        await expect(requestTarget(HomeKitSecurityTarget.STAY_ARM))
+          .rejects.toBe(HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE)
+
+        expect(messagesAt(log, 'error')).toEqual([
+          'Home: cannot reach Armed Stay because Zone Two is open. '
+          + 'Close it, or turn on "Allow arming with open sensors" to have the panel bypass it.',
+        ])
+      })
+
       // "Turn on the setting you already turned on" reads as the plugin not
       // listening. The reason it cannot bypass is the panel, so say that.
       it('does not advise turning on a setting that is already on', async () => {
@@ -666,6 +693,20 @@ describe('PartitionAccessory', () => {
           + 'They will not be monitored.',
         ])
         expect(messagesAt(log, 'error')).toEqual([])
+      })
+
+      // The flag is not checked on live hardware, so it must not hide a bypass.
+      it('still names a contact that Alarm.com already reports as bypassed', async () => {
+        mount({ openContacts: ['Zone Two'], bypassedContacts: ['Zone One'], isSensorBypassAllowed: true })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+
+        expect(messagesAt(log, 'warn')).toEqual([
+          'Home: Zone Two and Zone One are open, so the panel is asked to bypass them for Armed Away. '
+          + 'They will not be monitored.',
+        ])
       })
 
       it('words the warning for a single contact', async () => {

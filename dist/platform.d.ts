@@ -9,6 +9,12 @@
 import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAccessory, Service } from 'homebridge';
 import { AlarmComClient } from './api/client';
 import type { MyAlarmComPlatformConfig } from './types/config';
+/** A contact standing open, as the arming check sees it. */
+export interface OpenContact {
+    name: string;
+    /** Alarm.com's bypass flag, which is not yet checked on live hardware. */
+    isBypassed: boolean;
+}
 /** Homebridge platform exposing Alarm.com partitions and sensors. */
 export declare class MyAlarmComPlatform implements DynamicPlatformPlugin {
     #private;
@@ -39,16 +45,19 @@ export declare class MyAlarmComPlatform implements DynamicPlatformPlugin {
      */
     get isHomeKitArmingAllowed(): boolean;
     /**
-     * Names of contacts standing open, which a panel will not arm over.
+     * Contacts standing open, which a panel will not arm over unless they are
+     * bypassed.
      *
-     * Empty when the account has more than one partition. Alarm.com reports
-     * sensors per system, not per partition, so with several partitions there is
-     * no way to tell whether an open door belongs to the one being armed, and
-     * refusing on that basis would block an arm the panel would have accepted.
+     * Empty unless the account has exactly one partition, counting any left out
+     * of HomeKit by `ignoredDeviceIds`. Alarm.com reports sensors per system, not
+     * per partition, so with several partitions there is no way to tell whether
+     * an open door belongs to the one being armed, and refusing on that basis
+     * would block an arm the panel would have accepted. Counting only the
+     * partitions in HomeKit let a door on an ignored partition block the arm.
      *
      * Sorted so a message naming several of them reads the same way twice.
      */
-    listOpenContacts(): string[];
+    listOpenContacts(): OpenContact[];
     /** Homebridge replays cached accessories here on startup. */
     configureAccessory(accessory: PlatformAccessory): void;
     /** Record a HomeKit-originated arming command for diagnostics. */

@@ -40,6 +40,15 @@ export declare class SensorAccessory {
      */
     get isOpenContact(): boolean;
     /**
+     * Whether Alarm.com's latest read flags this sensor as bypassed.
+     *
+     * Not yet checked on live hardware: a panel that bypassed two open windows
+     * changed neither their `state` nor their `openClosedStatus`, and whether
+     * this flag moved was not recorded. So it is used only to let an arm through
+     * that would otherwise be refused, never to leave a contact out of a warning.
+     */
+    get isBypassed(): boolean;
+    /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.
      *

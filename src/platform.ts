@@ -70,6 +70,13 @@ import { PLUGIN_VERSION } from './utils/version'
 /** What the platform stores on any accessory it publishes. */
 type AccessoryContext = PartitionAccessoryContext | SensorAccessoryContext
 
+/** A contact standing open, as the arming check sees it. */
+export interface OpenContact {
+  name: string
+  /** Alarm.com's bypass flag, which is not yet checked on live hardware. */
+  isBypassed: boolean
+}
+
 /**
  * Stand-in used when the configuration is unusable.
  *
@@ -124,6 +131,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   readonly #signals: AlarmComSignals | undefined
   readonly #cachedAccessories = new Map<string, PlatformAccessory>()
   readonly #partitions = new Map<string, PartitionAccessory>()
+  /** How many partitions Alarm.com lists for the system, ignored ones included. */
+  #listedPartitionCount = 0
   readonly #sensors = new Map<string, SensorAccessory>()
   /** One logger per sensor kind, reused rather than rebuilt per device. */
   readonly #sensorLogs = new Map<SensorServiceKind, Logger>()
@@ -303,24 +312,27 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * Names of contacts standing open, which a panel will not arm over.
+   * Contacts standing open, which a panel will not arm over unless they are
+   * bypassed.
    *
-   * Empty when the account has more than one partition. Alarm.com reports
-   * sensors per system, not per partition, so with several partitions there is
-   * no way to tell whether an open door belongs to the one being armed, and
-   * refusing on that basis would block an arm the panel would have accepted.
+   * Empty unless the account has exactly one partition, counting any left out
+   * of HomeKit by `ignoredDeviceIds`. Alarm.com reports sensors per system, not
+   * per partition, so with several partitions there is no way to tell whether
+   * an open door belongs to the one being armed, and refusing on that basis
+   * would block an arm the panel would have accepted. Counting only the
+   * partitions in HomeKit let a door on an ignored partition block the arm.
    *
    * Sorted so a message naming several of them reads the same way twice.
    */
-  listOpenContacts(): string[] {
-    if (this.#partitions.size !== 1) {
+  listOpenContacts(): OpenContact[] {
+    if (this.#listedPartitionCount !== 1 || this.#partitions.size !== 1) {
       return []
     }
 
     return [...this.#sensors.values()]
       .filter((sensor) => sensor.isOpenContact)
-      .map((sensor) => sensor.name)
-      .sort()
+      .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed }))
+      .sort((a, b) => a.name.localeCompare(b.name))
   }
 
   /** Homebridge replays cached accessories here on startup. */
@@ -481,6 +493,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const listed = await this.client.getSystemDevices(this.#systemId, signal)
     this.#logInventory(listed, reason)
     const devices = this.#holdBulkRemoval(listed)
+    this.#listedPartitionCount = devices.partitionIds.length
 
     // Pruned as soon as the authoritative list is in hand, before the detail
     // reads that can still fail. Leaving it to the end meant a failure part
