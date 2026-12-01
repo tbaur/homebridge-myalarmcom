@@ -560,7 +560,7 @@ describe('PartitionAccessory', () => {
 
         expect(messagesAt(log, 'error')).toEqual([
           'Home: cannot reach Armed Stay because Zone One is open. '
-          + 'Close it, or turn on "Allow arming with open sensors" to have the panel bypass them.',
+          + 'Close it, or turn on "Allow arming with open sensors" to have the panel bypass it.',
         ])
       })
 
@@ -598,6 +598,37 @@ describe('PartitionAccessory', () => {
           'armStay',
           expect.objectContaining({ forceBypass: true }),
         )
+      })
+
+      /**
+       * The Alarm.com app asks before it bypasses an open door. HomeKit cannot
+       * ask, so the log is the only place left that says a door was left
+       * unmonitored, and it has to name which.
+       */
+      it('warns which open contacts the arm asks the panel to bypass', async () => {
+        mount({ openContacts: ['Zone One', 'Zone Two'], isSensorBypassAllowed: true })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+
+        expect(messagesAt(log, 'warn')).toEqual([
+          'Home: Zone One and Zone Two are open, so the panel is asked to bypass them for Armed Away',
+        ])
+      })
+
+      it('says nothing about a bypass when no contact is open', async () => {
+        mountWithBypassAllowed()
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+
+        expect(bed.commandPartition).toHaveBeenCalledWith(
+          '1234567-127',
+          'armAway',
+          expect.objectContaining({ forceBypass: true }),
+        )
+        expect(messagesAt(log, 'warn')).toEqual([])
       })
 
       /**

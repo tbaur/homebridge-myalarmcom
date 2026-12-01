@@ -569,7 +569,7 @@ export class PartitionAccessory {
     }
 
     if (action !== 'disarm') {
-      this.#refuseArmOverOpenSensors(attributes, target)
+      this.#checkOpenContacts(attributes, target)
     }
 
     this.#targetState = target
@@ -583,13 +583,18 @@ export class PartitionAccessory {
   }
 
   /**
-   * Refuse an arm the panel is certain to reject, before spending a minute on it.
+   * Name the open contacts an arm will bypass, or refuse an arm the panel is
+   * certain to reject, before spending a minute on it.
    *
    * A panel asked to arm over an open contact does not answer at all. The
    * request stays open until the client's own ceiling expires, so the user
    * waited a full minute to be told something the plugin already knew the
    * moment they tapped. Answering now costs nothing and reverts the tile at
    * once.
+   *
+   * An arm that will bypass them goes ahead with a warning. The Alarm.com app
+   * asks before it bypasses an open door and HomeKit cannot ask, so without the
+   * warning nothing said that a door had been left unmonitored.
    *
    * The open sensors are named because "close the sensor" is not usable advice
    * when the whole question is which one.
@@ -600,25 +605,29 @@ export class PartitionAccessory {
    * switched on, no bypass sent, and the full sixty-second hang back — the very
    * thing this check exists to remove.
    */
-  #refuseArmOverOpenSensors(attributes: PartitionAttributes, target: number): void {
-    const isBypassAllowed = this.#platform.isSensorBypassAllowed
-    if (willBypassOpenSensors(attributes, target, isBypassAllowed)) {
-      return
-    }
-
+  #checkOpenContacts(attributes: PartitionAttributes, target: number): void {
     const open = this.#platform.listOpenContacts()
     if (open.length === 0) {
       return
     }
 
     const isSingle = open.length === 1
+    const isBypassAllowed = this.#platform.isSensorBypassAllowed
+    if (willBypassOpenSensors(attributes, target, isBypassAllowed)) {
+      this.#log.warn(
+        `${this.#name}: ${formatNameList(open)} ${isSingle ? 'is' : 'are'} open, so the panel is asked `
+        + `to bypass ${isSingle ? 'it' : 'them'} for ${toSecurityStateLabel(target)}`,
+      )
+      return
+    }
+
     // Which advice to give depends on why no bypass is coming. Telling someone
     // to switch on a setting they already switched on reads as the plugin not
     // listening, when the real answer is that their panel will not do it.
     const remedy = isBypassAllowed
       ? `This panel does not offer sensor bypass for that mode, so ${isSingle ? 'it has' : 'they have'} to be closed.`
       : `Close ${isSingle ? 'it' : 'them'}, or turn on "Allow arming with open sensors" `
-        + 'to have the panel bypass them.'
+        + `to have the panel bypass ${isSingle ? 'it' : 'them'}.`
 
     this.#log.error(
       `${this.#name}: cannot reach ${toSecurityStateLabel(target)} because `
