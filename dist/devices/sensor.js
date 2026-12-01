@@ -39,6 +39,12 @@ class SensorAccessory {
     #isMalfunctioning = undefined;
     /** Set while the platform considers the last reading too old to show. */
     #isStale = false;
+    /**
+     * Set while the latest reading could not be interpreted: a state with no
+     * usable fallback, a type this plugin does not handle, or a different type
+     * than the one published. The previous value is no longer known to hold.
+     */
+    #isUnreadable = false;
     constructor(platform, accessory, kind, log) {
         this.#platform = platform;
         this.#accessory = accessory;
@@ -74,7 +80,7 @@ class SensorAccessory {
      * names a fault that may not exist, so the panel is left to decide.
      */
     get isOpenContact() {
-        return this.#kind === 'contact' && !this.#isStale && this.#isTriggered === true;
+        return this.#kind === 'contact' && !this.#isStale && !this.#isUnreadable && this.#isTriggered === true;
     }
     /**
      * Latest reading, or null before the first one.
@@ -83,7 +89,7 @@ class SensorAccessory {
      * is showing. A missing reading is not a clear.
      */
     get isTriggered() {
-        return this.#isTriggered;
+        return this.#isUnreadable ? null : this.#isTriggered;
     }
     /**
      * Republish the name when Alarm.com reports a different one.
@@ -148,7 +154,7 @@ class SensorAccessory {
      * A sensor with no reading yet must not report "closed" or "no smoke".
      */
     #readPrimary() {
-        if (this.#isStale || this.#isTriggered === null) {
+        if (this.#isStale || this.#isUnreadable || this.#isTriggered === null) {
             const { HapStatusError, HAPStatus } = this.#platform.api.hap;
             throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
         }
@@ -200,14 +206,16 @@ class SensorAccessory {
         const attributes = resource.attributes;
         const name = this.#name;
         const mapped = (0, mappers_1.toHomeKitSensorState)(attributes);
+        // Each unreadable case keeps the previous value but stops vouching for it:
+        // reads answer "No Response" and a fault shows until a reading can be used.
+        // Warned once per process, not once per poll.
         if (!mapped) {
-            // Warned once per process, not once per poll. This runs for every sensor
-            // on every cycle, so an unconditional warning is 1,440 identical lines a
-            // day at the minimum poll interval.
             if (!this.#hasReportedUnsupportedType) {
                 this.#hasReportedUnsupportedType = true;
-                this.#log.warn(`Sensor "${name}" reported an unsupported device type ${String(attributes.deviceType)}; leaving its state unchanged.`);
+                this.#log.warn(`Sensor "${name}" reported an unsupported device type ${String(attributes.deviceType)}; `
+                    + 'showing it as not responding.');
             }
+            this.#markUnreadable();
             return;
         }
         // The service was chosen from the device type at construction and does not
@@ -218,8 +226,18 @@ class SensorAccessory {
             if (!this.#hasReportedUnsupportedType) {
                 this.#hasReportedUnsupportedType = true;
                 this.#log.warn(`Sensor "${name}" is now reporting as a ${mapped.kind} sensor but was published as ${this.#kind}; `
-                    + 'leaving its state unchanged. Restart Homebridge to republish it.');
+                    + 'showing it as not responding. Restart Homebridge to republish it.');
             }
+            this.#markUnreadable();
+            return;
+        }
+        if (!mapped.isKnown) {
+            if (!this.#hasReportedAmbiguity) {
+                this.#hasReportedAmbiguity = true;
+                this.#log.warn(`Sensor "${name}" reported state ${String(attributes.state)} with openClosedStatus ${String(attributes.openClosedStatus)}, `
+                    + 'neither of which this plugin recognises; showing it as not responding. Please report this.');
+            }
+            this.#markUnreadable();
             return;
         }
         if (mapped.isAmbiguous && !this.#hasReportedAmbiguity) {
@@ -229,6 +247,7 @@ class SensorAccessory {
         else if (!mapped.isAmbiguous) {
             this.#hasReportedAmbiguity = false;
         }
+        this.#isUnreadable = false;
         this.#service.updateCharacteristic(this.#primaryCharacteristic(), mapped.value);
         this.#isTriggered = mapped.isTriggered;
         const { Characteristic } = this.#platform;
@@ -253,9 +272,13 @@ class SensorAccessory {
         this.#isStale = isStale;
         this.#applyFault();
     }
+    #markUnreadable() {
+        this.#isUnreadable = true;
+        this.#applyFault();
+    }
     #applyFault() {
         const { Characteristic } = this.#platform;
-        if (this.#isStale) {
+        if (this.#isStale || this.#isUnreadable) {
             this.#service.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
             return;
         }

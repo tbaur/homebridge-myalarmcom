@@ -221,6 +221,7 @@ function toHomeKitSensorState(attributes) {
         label: reading.label,
         isTriggered: reading.isTriggered,
         isAmbiguous: reading.isAmbiguous,
+        isKnown: reading.isKnown,
     };
 }
 //# sourceMappingURL=mappers.js.map

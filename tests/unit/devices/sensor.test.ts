@@ -210,6 +210,53 @@ describe('SensorAccessory', () => {
       expect(messagesAt(log, 'warn').join('\n')).toMatch(/unsupported device type 6/)
     })
 
+    /**
+     * A reading the plugin cannot interpret is not "closed" or "no smoke". The
+     * previous value is kept, but HomeKit is told it is not current.
+     */
+    describe('when a reading cannot be interpreted', () => {
+      it.each([
+        ['an unrecognised state with no open/closed reading', { state: 42, openClosedStatus: 0 }],
+        ['a state that is not a number', { state: undefined, openClosedStatus: undefined }],
+        ['a type this plugin does not handle', { deviceType: 6 }],
+        ['a different type than the one published', { deviceType: 2 }],
+      ])('answers "No Response" with a fault for %s', async (_label, overrides) => {
+        const resource = sensorNamed('Upstairs Smoke')
+        const accessory = mount(resource, 'smoke')
+        accessory.update(resource)
+
+        accessory.update(withAttributes(resource, overrides as Partial<SensorAttributes>))
+
+        await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+          .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+        expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+        expect(accessory.isTriggered).toBeNull()
+      })
+
+      it('recovers on the next reading it can use', async () => {
+        const resource = sensorNamed('Upstairs Smoke')
+        const accessory = mount(resource, 'smoke')
+        accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+
+        accessory.update(resource)
+
+        await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+          .resolves.toBe(Characteristic.SmokeDetected.SMOKE_NOT_DETECTED)
+        expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+        expect(accessory.isTriggered).toBe(false)
+      })
+
+      it('does not count as an open contact', () => {
+        const resource = sensorNamed('Kitchen Window')
+        const accessory = mount(resource, 'contact')
+        accessory.update(resource)
+
+        accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+
+        expect(accessory.isOpenContact).toBe(false)
+      })
+    })
+
     it('warns about a reading it cannot reconcile, and says what it assumed', () => {
       const resource = sensorNamed('Front Door')
       const accessory = mount(resource, 'contact')

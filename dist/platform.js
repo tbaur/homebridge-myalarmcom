@@ -1145,6 +1145,8 @@ class MyAlarmComPlatform {
             && this.#unreadPartitionIds.size === 0
             && read.partitionIds.every((id) => read.readPartitions.has(id)));
         const smokeActive = (0, alarmcom_signals_1.observedSignal)(smokeSensors.some((sensor) => sensor.isTriggered === true), smokeSensors.length > 0
+            // A detector whose reading cannot be interpreted is not known to be clear.
+            && smokeSensors.every((sensor) => sensor.isTriggered !== null)
             && this.#unreadSensorIds.size === 0
             && read.sensorIds.every((id) => read.readSensors.has(id)));
         if (alarmActive !== undefined || smokeActive !== undefined) {
