@@ -82,6 +82,15 @@ describe('state that has gone unread too long', () => {
       }]))
   }
 
+  /** Answer every later sign-in, for a test that moves the clock past the session's life. */
+  function interceptSignInAgain(): void {
+    nock(BASE_URL).persist().get('/login').reply(200, LOGIN_PAGE_HTML)
+    nock(BASE_URL).persist().post('/web/Default.aspx').reply(302, '', [
+      'Set-Cookie', 'ASP.NET_SessionId=session-value; path=/; HttpOnly',
+      'Set-Cookie', 'afg=csrf-value; path=/',
+    ])
+  }
+
   async function launch(overrides: Partial<MyAlarmComPlatformConfig> = {}): Promise<MyAlarmComPlatform> {
     jest.useFakeTimers({
       doNotFake: [
@@ -171,6 +180,8 @@ describe('state that has gone unread too long', () => {
     failStatus = 404
     isFailing = true
     nock(BASE_URL).persist().get('/web/api/systems/systems/7654321').reply(404, 'not found')
+    // The clock jump below outlives the session, so the rediscovery signs in again first.
+    interceptSignInAgain()
 
     await pollUntil(() => reported().length >= 3, 'three failed polls')
     clockOffsetMs = 61 * MINUTE_MS
@@ -178,6 +189,7 @@ describe('state that has gone unread too long', () => {
     const before = reported().length
     await pollUntil(() => reported().length > before, 'a failed poll after the rediscovery')
 
+    expect(log.debugMessages).toContainEqual(expect.stringMatching(/^Rediscovery failed: Alarm\.com returned 404 /))
     expect(log.errors.filter((message) => message.includes(' failed: '))).toEqual([
       expect.stringMatching(/^Poll failed: Alarm\.com returned 404 /),
     ])

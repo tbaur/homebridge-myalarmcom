@@ -55,6 +55,12 @@ describe('failureSignature', () => {
     expect(failureSignature(new ApiResponseError(404, 'x'))).not.toBe(failureSignature(new ApiResponseError(400, 'x')))
   })
 
+  // Both carry the code AUTH_ERROR; only the class tells a missing cookie from a refused password.
+  it('tells apart errors that share a code', () => {
+    expect(failureSignature(new AuthenticationError('no session cookie')))
+      .not.toBe(failureSignature(new CredentialsRejectedError('rejected')))
+  })
+
   it('tells apart a rejected password from a rejected two-factor cookie', () => {
     expect(failureSignature(new CredentialsRejectedError('rejected')))
       .not.toBe(failureSignature(new TwoFactorRequiredError('two-factor')))

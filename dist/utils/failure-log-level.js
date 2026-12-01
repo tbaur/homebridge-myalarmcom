@@ -49,10 +49,11 @@ function failureLogLevel(error) {
 /**
  * A key that is the same for two failures that are the same problem.
  *
- * Built from the error's class, its code and its HTTP status, never from its
- * message. The message of an HTTP error carries a random request tag and the
- * request's duration, so no two were ever equal, and a lasting failure that
- * should have been reported once was reported on every poll.
+ * A plugin error is keyed on its class, its code and any HTTP status, not on
+ * its message. The message of an HTTP error carries a random request tag and
+ * the request's duration, so no two were ever equal, and a lasting failure
+ * that should have been reported once was reported on every poll. Any other
+ * error is keyed on its name and message, which is all it has.
  */
 function failureSignature(error) {
     if (error instanceof errors_1.ApiResponseError) {
