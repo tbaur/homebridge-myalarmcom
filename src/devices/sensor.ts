@@ -19,6 +19,7 @@ import {
   toCharacteristicValue,
   toHomeKitSensorState,
   toImmediateSensorLabel,
+  type SensorCharacteristicValue,
 } from '../utils/mappers'
 import { createChangeLogger } from './change-log'
 import type { ChangeLogger } from './change-log'
@@ -64,6 +65,12 @@ export class SensorAccessory {
     this.#logChange = createChangeLogger(log)
     this.#name = (accessory.context as SensorAccessoryContext).displayName
     this.#service = this.#resolveService()
+
+    // Replaces the cached-accessory guard (see `refuseUntilFirstRead`), which
+    // would otherwise go on refusing reads after real readings arrive.
+    this.#service
+      .getCharacteristic(this.#primaryCharacteristic())
+      .onGet(() => this.#readPrimary())
   }
 
   get deviceId(): string {
@@ -149,6 +156,19 @@ export class SensorAccessory {
       return Characteristic.MotionDetected
     }
     return Characteristic.SmokeDetected
+  }
+
+  /**
+   * Answer a HomeKit read with the latest reading, or "No Response" before one.
+   *
+   * A sensor with no reading yet must not report "closed" or "no smoke".
+   */
+  #readPrimary(): SensorCharacteristicValue {
+    if (this.#isTriggered === null) {
+      const { HapStatusError, HAPStatus } = this.#platform.api.hap
+      throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    }
+    return toCharacteristicValue(this.#kind, this.#isTriggered)
   }
 
   /**

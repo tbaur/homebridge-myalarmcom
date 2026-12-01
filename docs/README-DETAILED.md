@@ -73,6 +73,8 @@ Lights, locks, thermostats, garage door *openers*, cameras, and doorbells are no
 
 If the Alarm.com account cannot change arming state, or `allowHomeKitArming` is off, the plugin exposes the panel as read-only.
 
+After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If sign-in fails at startup, the tiles stay that way until the problem is fixed and Homebridge is restarted.
+
 An unrecognised panel state keeps the previous tile and raises a fault rather than showing a safe-looking "disarmed". An unrecognised sensor state is cross-checked against Alarm.com's normalised open/closed reading and the ambiguity is logged.
 
 Sensors added or removed at the panel are picked up on the hourly rediscovery pass. You do not need to restart Homebridge for that.

@@ -43,6 +43,11 @@ class SensorAccessory {
         this.#logChange = (0, change_log_1.createChangeLogger)(log);
         this.#name = accessory.context.displayName;
         this.#service = this.#resolveService();
+        // Replaces the cached-accessory guard (see `refuseUntilFirstRead`), which
+        // would otherwise go on refusing reads after real readings arrive.
+        this.#service
+            .getCharacteristic(this.#primaryCharacteristic())
+            .onGet(() => this.#readPrimary());
     }
     get deviceId() {
         return this.#accessory.context.deviceId;
@@ -116,6 +121,18 @@ class SensorAccessory {
             return Characteristic.MotionDetected;
         }
         return Characteristic.SmokeDetected;
+    }
+    /**
+     * Answer a HomeKit read with the latest reading, or "No Response" before one.
+     *
+     * A sensor with no reading yet must not report "closed" or "no smoke".
+     */
+    #readPrimary() {
+        if (this.#isTriggered === null) {
+            const { HapStatusError, HAPStatus } = this.#platform.api.hap;
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
+        return (0, mappers_1.toCharacteristicValue)(this.#kind, this.#isTriggered);
     }
     /**
      * Publish a state inferred from a push event, ahead of the confirming read.

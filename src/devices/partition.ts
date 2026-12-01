@@ -250,9 +250,10 @@ export class PartitionAccessory {
    * The state to answer a read with, or a refusal to answer.
    *
    * Two situations leave the panel's real state unknown: no reading has arrived
-   * yet, as after a restart during an Alarm.com outage; and a reading whose
-   * state Alarm.com describes in terms this plugin cannot map, which
-   * {@link update} has already flagged as a fault. Answering "disarmed" for
+   * yet; and a reading whose state Alarm.com describes in terms this plugin
+   * cannot map, which {@link update} has already flagged as a fault. The first
+   * is mostly covered before this handler exists: a cached accessory refuses
+   * reads from startup until discovery reads it (see `refuseUntilFirstRead`). Answering "disarmed" for
    * either is a false-safety signal on a physical alarm, because neither the
    * Home app nor an automation can tell it apart from a panel that genuinely is
    * disarmed. HomeKit is told the accessory cannot be reached instead, and

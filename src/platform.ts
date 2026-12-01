@@ -31,6 +31,7 @@ import {
   type DiagnosticsReaders,
 } from './diagnostics/collector'
 import { DiagnosticsReporter } from './diagnostics/reporter'
+import { refuseUntilFirstRead } from './devices/awaiting-read'
 import { PartitionAccessory, type PartitionAccessoryContext } from './devices/partition'
 import { SensorAccessory, type SensorAccessoryContext } from './devices/sensor'
 import { ConfigurationError } from './errors'
@@ -284,6 +285,9 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   /** Homebridge replays cached accessories here on startup. */
   configureAccessory(accessory: PlatformAccessory): void {
     this.#cachedAccessories.set(accessory.UUID, accessory)
+    // Homebridge publishes it right away with the values saved at shutdown.
+    // Until discovery reads the device, those are not known to be current.
+    refuseUntilFirstRead(this, accessory, this.#log)
   }
 
   async #start(): Promise<void> {
