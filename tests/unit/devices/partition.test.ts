@@ -360,6 +360,32 @@ describe('PartitionAccessory', () => {
         .toBe(HomeKitSecurityTarget.NIGHT_ARM)
     })
 
+    /**
+     * hap-nodejs moves a target that drops out of the valid values to the first
+     * one left, Stay, and tells HomeKit. Leaving night mode flashed a Stay
+     * target before the real one was written.
+     */
+    it('never shows a Stay target when the panel leaves keypad night mode', () => {
+      accessory.update({ ...controllable, attributes: { ...controllable.attributes, state: 4 } })
+      const shown: unknown[] = []
+      targetCharacteristic().on('change', (change: { newValue: unknown }) => shown.push(change.newValue))
+
+      accessory.update({ ...controllable, attributes: { ...controllable.attributes, state: 1 } })
+
+      expect(shown).toEqual([HomeKitSecurityTarget.DISARM])
+      expect(targetCharacteristic().props.validValues).not.toContain(HomeKitSecurityTarget.NIGHT_ARM)
+    })
+
+    // With no target it can show, the night target stays rather than turning into Stay.
+    it('keeps the night target when the next reading cannot be shown', () => {
+      accessory.update({ ...controllable, attributes: { ...controllable.attributes, state: 4 } })
+
+      accessory.update({ ...controllable, attributes: { ...controllable.attributes, state: 42 } })
+
+      expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
+        .toBe(HomeKitSecurityTarget.NIGHT_ARM)
+    })
+
     it('makes a panel the account cannot control read-only, and says why once', () => {
       accessory.update(livePartition)
       accessory.update(livePartition)
@@ -1164,6 +1190,114 @@ describe('PartitionAccessory', () => {
         'armStay',
         expect.anything(),
       )
+    })
+
+    /**
+     * Recording a late outcome can throw, since it logs and asks for a read.
+     * The slot was already released and the held command started by then, so
+     * releasing it a second time let the next tap race that command.
+     */
+    it('keeps the slot held when recording a late outcome throws', async () => {
+      const away = deferCommand()
+      await armPastTheDeadline()
+      deferCommand()
+      const second = requestTarget(HomeKitSecurityTarget.DISARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await second
+      log.debug.mockImplementation((message: unknown) => {
+        if (String(message).includes('superseded')) {
+          throw new Error('logger failed')
+        }
+      })
+
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(bed.commandPartition).toHaveBeenCalledTimes(2)
+
+      const third = requestTarget(HomeKitSecurityTarget.STAY_ARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await third
+
+      expect(bed.commandPartition).toHaveBeenCalledTimes(2)
+    })
+
+    /**
+     * A held command starts when it is sent, not when it was tapped. Timing it
+     * from the tap gave it up as "did not reach" while it was still running.
+     */
+    it('times a held command\'s target from when it is sent', async () => {
+      const away = deferCommand()
+      await armPastTheDeadline()
+      const second = requestTarget(HomeKitSecurityTarget.DISARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await second
+
+      await jest.advanceTimersByTimeAsync(PARTITION_TARGET_SETTLE_MS / 2)
+      deferCommand()
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(PARTITION_TARGET_SETTLE_MS / 2 + 1_000)
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3 }))
+
+      expect(messagesAt(log, 'info')).not.toContainEqual(expect.stringContaining('did not reach'))
+      expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
+        .toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    // A reading taken before the held command is sent cannot confirm it.
+    it('keeps a held target that the panel happens to read already', async () => {
+      const away = deferCommand()
+      await armPastTheDeadline()
+      const disarm = requestTarget(HomeKitSecurityTarget.DISARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await disarm
+
+      // Still inside Away's exit delay, so the panel reads disarmed.
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 1 }))
+      deferCommand()
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(0)
+      // Away lands before the held Disarm has reached the panel.
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3 }))
+
+      expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
+        .toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    // The running command owns the tile again, and is timed from when it was sent.
+    it('times a repeated request from when its command was sent', async () => {
+      deferCommand()
+      await armPastTheDeadline()
+      await jest.advanceTimersByTimeAsync(PARTITION_TARGET_SETTLE_MS - 20_000)
+      const again = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await again
+      await jest.advanceTimersByTimeAsync(20_000)
+
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 1 }))
+
+      expect(messagesAt(log, 'info')).toContainEqual(expect.stringContaining('did not reach Armed Away'))
+    })
+
+    // A second arm can restart the exit delay, so asking again sends nothing new.
+    it('does not send a target that is already being sent, and drops what was held', async () => {
+      const away = deferCommand()
+      await armPastTheDeadline()
+      const disarm = requestTarget(HomeKitSecurityTarget.DISARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await disarm
+
+      const again = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await again
+      bed.commandPartition.mockResolvedValue(livePartition)
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(bed.commandPartition).toHaveBeenCalledTimes(1)
+      expect(messagesAt(log, 'info')).toContain('Home: Armed Away is already being requested')
+      // The running command owns the tile again, so its result is reported and read back.
+      expect(messagesAt(log, 'info')).toContainEqual(expect.stringMatching(/^Home: Armed Away, accepted in /))
+      expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
     })
 
     it('still sends the held command when the running one fails', async () => {
