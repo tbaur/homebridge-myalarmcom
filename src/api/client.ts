@@ -46,9 +46,7 @@ import type {
   PartitionAction,
   PartitionAttributes,
   Resource,
-  ResourceIdentifier,
   SensorAttributes,
-  SingleResponse,
 } from '../types/alarm'
 import type { Logger } from '../utils/logger'
 import { withRetry } from '../utils/retry'
@@ -195,7 +193,6 @@ function isUsableId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
-/** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
 /** Whether a parsed value is an object, not null, an array or a primitive. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -216,18 +213,19 @@ function isResource<T>(value: unknown): value is Resource<T> {
  */
 function readCollection<T>(response: unknown, url: string): Resource<T>[] {
   if (!isRecord(response)) {
-    throw new ApiParseError(`Alarm.com sent an answer that is not a document for ${sanitizeUrl(url)}`)
+    throw new ApiParseError(`Alarm.com sent an empty or unreadable answer for ${sanitizeUrl(url)}`)
   }
   const data = response.data
   if (data === undefined || data === null) {
     return []
   }
   if (!Array.isArray(data)) {
-    throw new ApiParseError(`Alarm.com sent a device list that is not a list for ${sanitizeUrl(url)}`)
+    throw new ApiParseError(`Alarm.com sent device details in a form this plugin cannot read for ${sanitizeUrl(url)}`)
   }
   return data.filter((entry): entry is Resource<T> => isResource<T>(entry))
 }
 
+/** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
 function isLapsedSession(error: unknown): boolean {
   return error instanceof SessionExpiredError || error instanceof ApiParseError
 }
@@ -243,26 +241,28 @@ function isRejectedOutright(error: unknown): boolean {
 }
 
 /**
- * Extract the linkage list from a JSON:API relationship.
+ * The ids in a system's list of partitions or sensors, or null if the list
+ * cannot be read whole.
  *
- * Ids are filtered rather than trusted. Responses are parsed without runtime
- * validation, and a malformed linkage previously produced `[undefined]`, which
- * became the literal query parameter `ids[]=undefined` and a handler keyed on
- * the string `"undefined"`.
+ * A list that is missing, is neither a list nor a single linkage, or holds an
+ * entry without a usable id is a partial answer. Reading it as fewer devices removed the ones left out
+ * from HomeKit, with every room, name and automation bound to them, and a
+ * `null` entry threw a TypeError that stopped startup for good. Ids are checked
+ * rather than trusted: an id of `undefined` once became the query parameter
+ * `ids[]=undefined` and a handler keyed on the string `"undefined"`.
  */
-function readRelationshipIds(
-  resource: Resource<unknown> | undefined,
-  name: string,
-): string[] {
-  const data = resource?.relationships?.[name]?.data
+function readRelationshipIds(system: unknown, name: string): string[] | null {
+  const relationships = isRecord(system) ? system.relationships : undefined
+  const relationship = isRecord(relationships) ? relationships[name] : undefined
+  const data = isRecord(relationship) ? relationship.data : undefined
+  // A single linkage in place of a list is accepted; JSON:API allows it.
+  const entries: unknown[] | null = Array.isArray(data) ? data : isRecord(data) ? [data] : null
+  if (entries === null) {
+    return null
+  }
 
-  const identifiers: readonly Partial<ResourceIdentifier>[] = Array.isArray(data)
-    ? data
-    : data
-      ? [data]
-      : []
-
-  return identifiers.map((entry) => entry.id).filter(isUsableId)
+  const ids = entries.map((entry) => (isRecord(entry) ? entry.id : undefined))
+  return ids.every(isUsableId) ? ids : null
 }
 
 /** Reads and commands Alarm.com devices. */
@@ -579,25 +579,20 @@ export class AlarmComClient {
   /** List the partition and sensor IDs belonging to a system. */
   async getSystemDevices(systemId: string, signal?: AbortSignal): Promise<SystemDevices> {
     const url = `${SYSTEM_URL}${encodeURIComponent(systemId)}`
-    const response = await this.#request<SingleResponse<unknown> | null>(url, signal ? { signal } : {})
+    const response = await this.#request<unknown>(url, signal ? { signal } : {})
 
-    // A system without its partition or sensor list is a partial answer, not
-    // a system with no devices. Read as "no devices", it unregistered every
+    // A system without a whole partition and sensor list is a partial answer,
+    // not a system with no devices. Read as "no devices", it unregistered every
     // accessory, and with them every room, name and automation. An empty list
     // arrives as `data: []`, so a missing list is never the same thing.
-    const relationships = response?.data?.relationships
-    const hasList = (name: string): boolean => {
-      const data = relationships?.[name]?.data
-      return data !== undefined && data !== null
-    }
-    if (!response || !hasList('partitions') || !hasList('sensors')) {
-      throw new SystemUnavailableError('Alarm.com returned the system without its device list')
+    const system = isRecord(response) ? response.data : undefined
+    const partitionIds = readRelationshipIds(system, 'partitions')
+    const sensorIds = readRelationshipIds(system, 'sensors')
+    if (partitionIds === null || sensorIds === null) {
+      throw new SystemUnavailableError('Alarm.com returned the system without its whole device list')
     }
 
-    return {
-      partitionIds: readRelationshipIds(response.data, 'partitions'),
-      sensorIds: readRelationshipIds(response.data, 'sensors'),
-    }
+    return { partitionIds, sensorIds }
   }
 
   /** Fetch a collection in batches the API will accept. */

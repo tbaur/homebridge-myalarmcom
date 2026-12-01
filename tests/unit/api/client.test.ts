@@ -228,6 +228,28 @@ describe('AlarmComClient', () => {
       await expect(client.getSystemDevices('7654321')).rejects.toThrow(SystemUnavailableError)
     })
 
+    /**
+     * Read as fewer devices, a partial list removed the ones left out from
+     * HomeKit, and a null entry threw a TypeError that stopped startup.
+     */
+    it.each([
+      ['a null entry', [null]],
+      ['an entry without an id', [{ type: 'devices/partition' }]],
+      ['a value that is not a list', 'partitions'],
+    ])('treats a partition list with %s as a partial answer', async (_label, data) => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, {
+        data: {
+          id: '7654321',
+          type: 'systems/system',
+          attributes: {},
+          relationships: { partitions: { data }, sensors: { data: [] } },
+        },
+      })
+
+      await expect(client.getSystemDevices('7654321')).rejects.toThrow(SystemUnavailableError)
+    })
+
     it('accepts a relationship holding a single linkage rather than a list', async () => {
       const { client } = createClient()
       nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, {

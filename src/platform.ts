@@ -67,6 +67,16 @@ import { sanitizeError } from './utils/sanitizers'
 import { validateConfig } from './utils/validators'
 import { PLUGIN_VERSION } from './utils/version'
 
+/**
+ * Alarm.com's name for a device, or a fallback when it gave none.
+ *
+ * Only a non-empty string is a name. HomeKit refuses an empty one with an
+ * exception, and on a new device that stopped startup for good.
+ */
+function nameOrFallback(description: unknown, fallback: string): string {
+  return typeof description === 'string' && description.trim() !== '' ? description : fallback
+}
+
 /** What the platform stores on any accessory it publishes. */
 type AccessoryContext = PartitionAccessoryContext | SensorAccessoryContext
 
@@ -704,7 +714,10 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
 
   #syncPartition(resource: Resource<PartitionAttributes>): void {
     const deviceId = resource.id
-    const displayName = resource.attributes.description ?? `Partition ${resource.attributes.partitionId}`
+    const displayName = nameOrFallback(
+      resource.attributes.description,
+      `Partition ${String(resource.attributes.partitionId ?? resource.id)}`,
+    )
 
     const { accessory, isNew } = this.#resolveAccessory(deviceId, displayName, {
       deviceId,
@@ -742,7 +755,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     // Responses are parsed without runtime validation, so an absent or renamed
     // `description` arrives as undefined. HAP rejects an accessory with no
     // name, and on first discovery that throw is what ends startup.
-    const displayName = attributes.description ?? `Sensor ${deviceId}`
+    const displayName = nameOrFallback(attributes.description, `Sensor ${deviceId}`)
 
     // Announced on the first discovery that sees it, then quiet. Discovery runs
     // hourly, and a panel commonly carries several unsupported or unmonitored

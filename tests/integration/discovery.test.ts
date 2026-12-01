@@ -401,6 +401,41 @@ describe('discovering an Alarm.com account', () => {
     expect(api.registered.length).toBeGreaterThan(0)
   })
 
+  // HomeKit throws on an empty name, which stopped startup for good.
+  it('names a device Alarm.com gave an empty description', async () => {
+    nock.cleanAll()
+    interceptSignIn()
+    nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITH_EVERY_SENSOR)
+    nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(
+      partitionsFixture.data.map((partition) => ({ ...partition, attributes: { ...partition.attributes, description: '' } })),
+    ))
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+
+    await launch()
+
+    expect(log.errors).toEqual([])
+    expect(api.registeredNames).toContain('Partition 1')
+  })
+
+  // The entry is left out as undescribed, so it is kept rather than crashing discovery.
+  it('reaches Ready when a partition comes back without attributes', async () => {
+    nock.cleanAll()
+    interceptSignIn()
+    nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITH_EVERY_SENSOR)
+    nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(
+      partitionsFixture.data.map(({ id, type }) => ({ id, type })),
+    ))
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+
+    await launch()
+
+    expect(log.errors).toEqual([])
+    expect(log.warnings.join('\n')).toContain('Alarm.com returned no detail for 1 device(s)')
+    expectOneMessage(log.infoMessages, 'Ready')
+  })
+
   /**
    * Homebridge does not guard a platform constructor: a throw escapes
    * `loadPlatforms()`, rejects `Server.start()`, and SIGTERMs the process. One

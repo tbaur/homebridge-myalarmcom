@@ -30,6 +30,15 @@ const sanitizers_1 = require("./utils/sanitizers");
 const validators_1 = require("./utils/validators");
 const version_1 = require("./utils/version");
 /**
+ * Alarm.com's name for a device, or a fallback when it gave none.
+ *
+ * Only a non-empty string is a name. HomeKit refuses an empty one with an
+ * exception, and on a new device that stopped startup for good.
+ */
+function nameOrFallback(description, fallback) {
+    return typeof description === 'string' && description.trim() !== '' ? description : fallback;
+}
+/**
  * Stand-in used when the configuration is unusable.
  *
  * The platform still constructs its logger and diagnostics so it can explain
@@ -564,7 +573,7 @@ class MyAlarmComPlatform {
     }
     #syncPartition(resource) {
         const deviceId = resource.id;
-        const displayName = resource.attributes.description ?? `Partition ${resource.attributes.partitionId}`;
+        const displayName = nameOrFallback(resource.attributes.description, `Partition ${String(resource.attributes.partitionId ?? resource.id)}`);
         const { accessory, isNew } = this.#resolveAccessory(deviceId, displayName, {
             deviceId,
             kind: 'partition',
@@ -596,7 +605,7 @@ class MyAlarmComPlatform {
         // Responses are parsed without runtime validation, so an absent or renamed
         // `description` arrives as undefined. HAP rejects an accessory with no
         // name, and on first discovery that throw is what ends startup.
-        const displayName = attributes.description ?? `Sensor ${deviceId}`;
+        const displayName = nameOrFallback(attributes.description, `Sensor ${deviceId}`);
         // Announced on the first discovery that sees it, then quiet. Discovery runs
         // hourly, and a panel commonly carries several unsupported or unmonitored
         // devices, so an unconditional info line was a permanent hourly drip about
