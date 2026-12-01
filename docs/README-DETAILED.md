@@ -18,7 +18,7 @@ The plugin reads its configuration once, at startup. Every change needs a Homebr
 
 **`allowHomeKitArming`.** HomeKit has no PIN prompt, so anyone who can control this accessory, including through Siri and automations, can arm and disarm the panel. Turn it off to keep the tile as a display. The Alarm.com login's own permission to change the arming state applies either way: a login without it gets a display-only tile too.
 
-**`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored. HomeKit does not show the bypass, but the log warns and names the open contacts. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
+**`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored. HomeKit does not show the bypass, but the log warns and names each contact that HomeKit shows as open. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
 
 The warning and the refusal need exactly one partition in HomeKit. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm without either. A panel that will not arm over an open contact does not answer, and the request gives up after a minute.
 
@@ -110,7 +110,7 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
     Alarm Panel: cannot reach Armed Stay because Zone One is open. Close it, or turn on "Allow arming with open sensors" to have the panel bypass it.
     ```
 
-- **`so the panel is asked to bypass`.** An arm went ahead with contacts open, because `allowSensorBypass` is on. The line names the contacts the panel was asked to bypass.
+- **`so the panel is asked to bypass`.** An arm was requested with contacts open, and `allowSensorBypass` is on, so the panel is asked to bypass them. The line names each one.
 
 - **`requesting <state>`, then `<state>, accepted in Ns`.** Normal. See "Arming takes a while" under [How the tiles behave](#how-the-tiles-behave).
 - **`did not reach <state>`.** The panel ended up somewhere other than the requested state, usually because of an open zone or a keypad abort. The tile shows the panel's real state.

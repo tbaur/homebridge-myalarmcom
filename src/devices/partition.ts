@@ -616,7 +616,8 @@ export class PartitionAccessory {
     if (willBypassOpenSensors(attributes, target, isBypassAllowed)) {
       this.#log.warn(
         `${this.#name}: ${formatNameList(open)} ${isSingle ? 'is' : 'are'} open, so the panel is asked `
-        + `to bypass ${isSingle ? 'it' : 'them'} for ${toSecurityStateLabel(target)}`,
+        + `to bypass ${isSingle ? 'it' : 'them'} for ${toSecurityStateLabel(target)}. `
+        + `${isSingle ? 'It' : 'They'} will not be monitored.`,
       )
       return
     }

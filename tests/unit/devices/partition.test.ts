@@ -601,37 +601,6 @@ describe('PartitionAccessory', () => {
       })
 
       /**
-       * The Alarm.com app asks before it bypasses an open door. HomeKit cannot
-       * ask, so the log is the only place left that says a door was left
-       * unmonitored, and it has to name which.
-       */
-      it('warns which open contacts the arm asks the panel to bypass', async () => {
-        mount({ openContacts: ['Zone One', 'Zone Two'], isSensorBypassAllowed: true })
-        bed.commandPartition.mockResolvedValue(livePartition)
-        accessory.update(controllable)
-
-        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
-
-        expect(messagesAt(log, 'warn')).toEqual([
-          'Home: Zone One and Zone Two are open, so the panel is asked to bypass them for Armed Away',
-        ])
-      })
-
-      it('says nothing about a bypass when no contact is open', async () => {
-        mountWithBypassAllowed()
-        accessory.update(controllable)
-
-        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
-
-        expect(bed.commandPartition).toHaveBeenCalledWith(
-          '1234567-127',
-          'armAway',
-          expect.objectContaining({ forceBypass: true }),
-        )
-        expect(messagesAt(log, 'warn')).toEqual([])
-      })
-
-      /**
        * Turning the setting on is not enough for a bypass to happen; the panel
        * has to offer it for the mode being requested. The refusal check and the
        * command builder each decided this separately, and only the builder
@@ -654,6 +623,7 @@ describe('PartitionAccessory', () => {
           .rejects.toBe(HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE)
 
         expect(bed.commandPartition).not.toHaveBeenCalled()
+        expect(messagesAt(log, 'warn')).toEqual([])
       })
 
       // "Turn on the setting you already turned on" reads as the plugin not
@@ -670,6 +640,58 @@ describe('PartitionAccessory', () => {
         const message = messagesAt(log, 'error').join('')
         expect(message).toContain('does not offer sensor bypass')
         expect(message).not.toContain('Allow arming with open sensors')
+      })
+    })
+
+    /**
+     * The Alarm.com app asks before it bypasses an open door. HomeKit cannot
+     * ask, so the log is the only place left that says a door was left
+     * unmonitored, and it has to name which.
+     */
+    describe('with a contact standing open and a bypass the panel offers', () => {
+      it('warns which contacts the arm asks the panel to bypass, and sends the bypass', async () => {
+        mount({ openContacts: ['Zone One', 'Zone Two'], isSensorBypassAllowed: true })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+
+        expect(bed.commandPartition).toHaveBeenCalledWith(
+          '1234567-127',
+          'armAway',
+          expect.objectContaining({ forceBypass: true }),
+        )
+        expect(messagesAt(log, 'warn')).toEqual([
+          'Home: Zone One and Zone Two are open, so the panel is asked to bypass them for Armed Away. '
+          + 'They will not be monitored.',
+        ])
+        expect(messagesAt(log, 'error')).toEqual([])
+      })
+
+      it('words the warning for a single contact', async () => {
+        mount({ openContacts: ['Zone One'], isSensorBypassAllowed: true })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.STAY_ARM)
+
+        expect(messagesAt(log, 'warn')).toEqual([
+          'Home: Zone One is open, so the panel is asked to bypass it for Armed Stay. It will not be monitored.',
+        ])
+      })
+
+      it('says nothing about a bypass when no contact is open', async () => {
+        mountWithBypassAllowed()
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+
+        expect(bed.commandPartition).toHaveBeenCalledWith(
+          '1234567-127',
+          'armAway',
+          expect.objectContaining({ forceBypass: true }),
+        )
+        expect(messagesAt(log, 'warn')).toEqual([])
       })
     })
 

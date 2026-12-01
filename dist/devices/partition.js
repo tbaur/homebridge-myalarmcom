@@ -450,7 +450,8 @@ class PartitionAccessory {
         const isBypassAllowed = this.#platform.isSensorBypassAllowed;
         if (willBypassOpenSensors(attributes, target, isBypassAllowed)) {
             this.#log.warn(`${this.#name}: ${formatNameList(open)} ${isSingle ? 'is' : 'are'} open, so the panel is asked `
-                + `to bypass ${isSingle ? 'it' : 'them'} for ${(0, mappers_1.toSecurityStateLabel)(target)}`);
+                + `to bypass ${isSingle ? 'it' : 'them'} for ${(0, mappers_1.toSecurityStateLabel)(target)}. `
+                + `${isSingle ? 'It' : 'They'} will not be monitored.`);
             return;
         }
         // Which advice to give depends on why no bypass is coming. Telling someone
