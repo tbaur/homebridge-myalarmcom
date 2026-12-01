@@ -56,6 +56,8 @@ The corollary is a genuine security property of this design: the cookie is a dur
 
 **Verified.** `GET https://www.alarm.com/web/KeepAlive.aspx` returns `200` with `{"status": <number>}` and refreshes the session.
 
+**Inferred.** The plugin reads a redirect or a `401` as "the session is gone", and any other non-`200` answer, a `403` included, as saying nothing about the session. Only a `200` has been observed. The body of a `200` is not checked.
+
 Prefer this to re-authenticating. Signing in is the operation Alarm.com polices for abuse; touching an existing session is not. No public client appears to use this endpoint, and all of them log in from scratch on a timer instead.
 
 ## Calling the API

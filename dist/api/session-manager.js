@@ -71,6 +71,12 @@ const MAX_REQUESTED_LOGIN_WAIT_MS = settings_1.MAX_AUTH_INTERVAL_MIN * settings_
 const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" '
     + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.';
 const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.';
+/** Whether a failed keep-alive was Alarm.com answering, rather than no answer at all. */
+function isAnswerAboutSomethingElse(error) {
+    return error instanceof errors_1.ApiResponseError
+        || error instanceof errors_1.RateLimitError
+        || error instanceof errors_1.ForbiddenError;
+}
 /** Establishes, reuses, and refreshes the Alarm.com session. */
 class SessionManager {
     #credentials;
@@ -331,11 +337,19 @@ class SessionManager {
             return true;
         }
         catch (error) {
-            // Transport errors are inconclusive once; repeated failures against the
-            // same session mean the cookies are almost certainly dead.
             if (this.#session !== session) {
                 return false;
             }
+            // Alarm.com answered, but not about the session: a refusal, a throttle
+            // or a server error. Nothing shows the cookies are dead, so this neither
+            // confirms them nor counts against them; the session's own age still
+            // limits how long it is used without a confirmation.
+            if (isAnswerAboutSomethingElse(error)) {
+                this.#log.debug(`keep-alive inconclusive: ${(0, sanitizers_1.sanitizeError)(error)}`);
+                return false;
+            }
+            // A dropped connection is inconclusive once; repeated failures against
+            // the same session mean the cookies are almost certainly dead.
             this.#keepAliveFailures++;
             // sanitizeError, not String: it walks the cause chain, and the actionable
             // half of a wrapped NetworkError is the ECONNREFUSED underneath it.

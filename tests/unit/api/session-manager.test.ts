@@ -11,8 +11,10 @@
 import { SessionManager } from '../../../src/api/session-manager'
 import { authenticate, keepAlive, type Session } from '../../../src/api/auth'
 import {
+  ApiResponseError,
   AuthenticationError,
   CredentialsRejectedError,
+  ForbiddenError,
   LoginThrottledError,
   RateLimitError,
   TwoFactorRequiredError,
@@ -664,6 +666,26 @@ describe('SessionManager', () => {
       expect(manager.hasSession).toBe(true)
       await expect(manager.getSession()).resolves.toBe(second)
       expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
+    })
+
+    /**
+     * Alarm.com answered, just not about the session. Discarding on those threw
+     * away a working session, and forced a sign-in, while Alarm.com struggled.
+     */
+    it.each([
+      ['a server error', () => new ApiResponseError(503, 'Alarm.com returned 503 for the session keep-alive')],
+      ['a refusal', () => new ForbiddenError('Alarm.com returned 403 for the session keep-alive')],
+    ])('keeps the session through repeated %s', async (_label, answer) => {
+      const manager = createManager()
+      await manager.getSession()
+      mockedKeepAlive.mockRejectedValue(answer())
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await expect(manager.touch()).resolves.toBe(false)
+      }
+
+      expect(manager.hasSession).toBe(true)
+      expect(messagesAt(log, 'warn')).toEqual([])
     })
 
     it('tolerates a single keep-alive transport failure without discarding the session', async () => {
