@@ -549,6 +549,20 @@ describe('AlarmComClient', () => {
       expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
     })
 
+    // Only that session: a newer one may already have replaced it.
+    it('discards only the session the request was refused with', async () => {
+      const { client, sessionManager } = createClient()
+      const replacement = { ...SESSION, ajaxKey: 'replacement' }
+      sessionManager.getSession.mockResolvedValueOnce(SESSION).mockResolvedValueOnce(replacement)
+      nock(BASE_URL).get('/web/api/identities').reply(401, '{"errors":["Unauthorized"]}')
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+
+      await client.getSystemId()
+
+      expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
+      expect(sessionManager.invalidate.mock.calls[0]?.[0]).toBe(SESSION)
+    })
+
     /**
      * Regression. Alarm.com announces a lapsed session two ways: a 401, and an
      * HTTP 200 carrying the HTML login page. Only the 401 invalidated the

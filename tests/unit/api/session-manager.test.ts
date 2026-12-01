@@ -451,6 +451,50 @@ describe('SessionManager', () => {
     })
   })
 
+  /**
+   * A request that set out before a re-login can fail on the old session after
+   * the new one is in place. Discarding the new one forced another sign-in
+   * inside the floor, which refused it, and the plugin went blind until the
+   * floor passed.
+   */
+  describe('invalidate', () => {
+    it('forces the next caller to sign in again', async () => {
+      const manager = createManager()
+      await manager.getSession()
+
+      manager.invalidate()
+
+      expect(manager.hasSession).toBe(false)
+      jest.advanceTimersByTime(10 * 60_000 + 1)
+      await manager.getSession()
+      expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps a newer session when told an older one is dead', async () => {
+      const manager = createManager()
+      const first = await manager.getSession()
+      manager.invalidate(first)
+      jest.advanceTimersByTime(10 * 60_000)
+      mockedAuthenticate.mockResolvedValue({ cookieHeader: 'afg=second', ajaxKey: 'second' })
+      const second = await manager.getSession()
+
+      manager.invalidate(first)
+
+      expect(manager.hasSession).toBe(true)
+      await expect(manager.getSession()).resolves.toBe(second)
+      expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
+    })
+
+    it('discards the session it was told about when that one is current', async () => {
+      const manager = createManager()
+      const session = await manager.getSession()
+
+      manager.invalidate(session)
+
+      expect(manager.hasSession).toBe(false)
+    })
+  })
+
   describe('touch', () => {
     it('holds the session open without signing in again', async () => {
       const manager = createManager()
@@ -553,20 +597,6 @@ describe('SessionManager', () => {
 
       expect(manager.hasSession).toBe(false)
       expect(messagesAt(log, 'warn').join('\n')).toMatch(/keep-alive failed repeatedly/)
-    })
-  })
-
-  describe('invalidate', () => {
-    it('forces the next caller to sign in again', async () => {
-      const manager = createManager()
-      await manager.getSession()
-
-      manager.invalidate()
-
-      expect(manager.hasSession).toBe(false)
-      jest.advanceTimersByTime(10 * 60_000 + 1)
-      await manager.getSession()
-      expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
     })
   })
 })
