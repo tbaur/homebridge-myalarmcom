@@ -54,6 +54,8 @@ class SensorAccessory {
     #isUnreadable = false;
     /** Alarm.com's `isBypassed` flag from the latest read. */
     #isBypassed = false;
+    /** Set while the latest read's `state` and `openClosedStatus` disagree. */
+    #isDisputed = false;
     constructor(platform, accessory, kind, log) {
         this.#platform = platform;
         this.#accessory = accessory;
@@ -101,6 +103,16 @@ class SensorAccessory {
      */
     get isBypassed() {
         return this.#isBypassed;
+    }
+    /**
+     * Whether the latest read's `state` and `openClosedStatus` disagree.
+     *
+     * The tile shows the tripped one. The arming check does not refuse over it,
+     * for the same reason it does not refuse over a stale reading: the door may
+     * well be shut, and the panel knows.
+     */
+    get isReadingDisputed() {
+        return this.#isDisputed;
     }
     /**
      * Latest reading, or null before the first one and while the latest reading
@@ -297,8 +309,12 @@ class SensorAccessory {
         this.#service.updateCharacteristic(Characteristic.StatusActive, attributes.isMonitoringEnabled !== false);
         this.#isMalfunctioning = attributes.isMalfunctioning;
         this.#isBypassed = attributes.isBypassed === true;
+        this.#isDisputed = mapped.isDisputed;
         this.#applyFault();
-        this.#logChange.report(name, mapped.label);
+        // A disputed or fallback reading is logged as the value the tile shows.
+        // Alarm.com's own text for `state` would contradict the tile, and the
+        // warning above already names both raw values.
+        this.#logChange.report(name, mapped.isAmbiguous ? (0, mappers_1.toImmediateSensorLabel)(this.#kind, mapped.isTriggered) : mapped.label);
     }
     /**
      * Mark the last reading as too old to show, or current again.

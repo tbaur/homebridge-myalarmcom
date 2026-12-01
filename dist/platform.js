@@ -261,7 +261,7 @@ class MyAlarmComPlatform {
         }
         return [...this.#sensors.values()]
             .filter((sensor) => sensor.isOpenContact)
-            .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed }))
+            .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed, isDisputed: sensor.isReadingDisputed }))
             .sort((a, b) => a.name.localeCompare(b.name));
     }
     /** Homebridge replays cached accessories here on startup. */

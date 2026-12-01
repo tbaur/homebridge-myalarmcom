@@ -33,6 +33,7 @@ describe('readSensorState', () => {
         label: 'Closed',
         isTriggered: false,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -42,6 +43,7 @@ describe('readSensorState', () => {
         label: 'Open',
         isTriggered: true,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -51,6 +53,7 @@ describe('readSensorState', () => {
         label: 'Idle',
         isTriggered: false,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -60,6 +63,7 @@ describe('readSensorState', () => {
         label: 'Activated',
         isTriggered: true,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -69,6 +73,7 @@ describe('readSensorState', () => {
         label: 'Not Reset',
         isTriggered: false,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -78,6 +83,7 @@ describe('readSensorState', () => {
         label: 'Activated',
         isTriggered: true,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -130,6 +136,7 @@ describe('readSensorState', () => {
         label: 'Unknown',
         isTriggered: true,
         isAmbiguous: true,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -143,6 +150,7 @@ describe('readSensorState', () => {
         label: 'Unknown',
         isTriggered: false,
         isAmbiguous: true,
+        isDisputed: false,
         isKnown: true,
       })
     })
@@ -161,6 +169,7 @@ describe('readSensorState', () => {
         label: 'Unknown',
         isTriggered: false,
         isAmbiguous: true,
+        isDisputed: false,
         isKnown: false,
       })
     })
@@ -194,6 +203,7 @@ describe('readSensorState', () => {
         label: 'Closed',
         isTriggered: true,
         isAmbiguous: true,
+        isDisputed: true,
         isKnown: true,
       })
     })
@@ -203,6 +213,7 @@ describe('readSensorState', () => {
         label: 'Not Reset',
         isTriggered: true,
         isAmbiguous: true,
+        isDisputed: true,
       })
     })
 
@@ -211,6 +222,7 @@ describe('readSensorState', () => {
         label: 'Open',
         isTriggered: true,
         isAmbiguous: true,
+        isDisputed: true,
         isKnown: true,
       })
     })
@@ -222,6 +234,7 @@ describe('readSensorState', () => {
         label: 'Activated',
         isTriggered: true,
         isAmbiguous: false,
+        isDisputed: false,
         isKnown: true,
       })
     })

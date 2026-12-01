@@ -51,6 +51,7 @@ describe('PartitionAccessory', () => {
       isHomeKitArmingAllowed?: boolean
       openContacts?: string[]
       bypassedContacts?: string[]
+      disputedContacts?: string[]
     } = {},
   ): PartitionAccessory {
     const context: PartitionAccessoryContext = {
@@ -637,7 +638,19 @@ describe('PartitionAccessory', () => {
 
         expect(bed.commandPartition).toHaveBeenCalledWith('1234567-127', 'armStay', expect.any(Object))
         expect(messagesAt(log, 'error')).toEqual([])
-        expect(messagesAt(log, 'debug').join('\n')).toContain('over Zone One, which Alarm.com reports as bypassed')
+        expect(messagesAt(log, 'debug').join('\n')).toContain('leaving Zone One to the panel for Armed Stay')
+      })
+
+      // Shown open because one reading says so, but it may be shut, and the panel knows.
+      it('does not refuse over a contact whose two readings disagree', async () => {
+        mount({ disputedContacts: ['Zone One'] })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.STAY_ARM)
+
+        expect(bed.commandPartition).toHaveBeenCalledWith('1234567-127', 'armStay', expect.any(Object))
+        expect(messagesAt(log, 'error')).toEqual([])
       })
 
       it('names only the open contacts that are not bypassed', async () => {
@@ -706,6 +719,18 @@ describe('PartitionAccessory', () => {
         expect(messagesAt(log, 'warn')).toEqual([
           'Home: Zone Two and Zone One are open, so the panel is asked to bypass them for Armed Away. '
           + 'They will not be monitored.',
+        ])
+      })
+
+      it('still names a contact whose two readings disagree', async () => {
+        mount({ disputedContacts: ['Zone One'], isSensorBypassAllowed: true })
+        bed.commandPartition.mockResolvedValue(livePartition)
+        accessory.update(controllable)
+
+        await requestTarget(HomeKitSecurityTarget.STAY_ARM)
+
+        expect(messagesAt(log, 'warn')).toEqual([
+          'Home: Zone One is open, so the panel is asked to bypass it for Armed Stay. It will not be monitored.',
         ])
       })
 

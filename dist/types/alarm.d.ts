@@ -104,6 +104,8 @@ export interface SensorReading {
     isTriggered: boolean;
     /** True when `state` and `openClosedStatus` disagree, or `state` is unknown. */
     isAmbiguous: boolean;
+    /** True when `state` and `openClosedStatus` are both recognised and disagree. */
+    isDisputed: boolean;
     /**
      * False when neither `state` nor `openClosedStatus` is a value this plugin
      * recognises. Then `isTriggered` is not a reading at all, and showing it as
@@ -114,12 +116,12 @@ export interface SensorReading {
 /**
  * Resolve a sensor's raw reading.
  *
- * `state` decides when it is recognised, with `openClosedStatus` used to cover
- * states this plugin has not seen. When both are recognised and disagree, the
- * tripped one wins and `isAmbiguous` is set so the platform logs it. Letting
- * `state` win showed "no smoke" while Alarm.com's own open/closed reading said
- * the detector had tripped. A false "open" or "smoke" can be checked and
- * cleared; a false "closed" or "no smoke" is the failure an alarm must not have.
+ * `isTriggered` is true if either field says tripped, and `openClosedStatus`
+ * also covers states this plugin has not seen. A disagreement sets
+ * `isAmbiguous` and `isDisputed` so the platform logs it. Letting `state` win
+ * showed "no smoke" while Alarm.com's own open/closed reading said the
+ * detector had tripped. A false "open" or "smoke" can be checked and cleared;
+ * a false "closed" or "no smoke" is the failure an alarm must not have.
  *
  * `label` stays Alarm.com's text for `state`, which is what its app shows.
  *

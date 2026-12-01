@@ -105,12 +105,12 @@ const STATE_LABELS = new Map([
 /**
  * Resolve a sensor's raw reading.
  *
- * `state` decides when it is recognised, with `openClosedStatus` used to cover
- * states this plugin has not seen. When both are recognised and disagree, the
- * tripped one wins and `isAmbiguous` is set so the platform logs it. Letting
- * `state` win showed "no smoke" while Alarm.com's own open/closed reading said
- * the detector had tripped. A false "open" or "smoke" can be checked and
- * cleared; a false "closed" or "no smoke" is the failure an alarm must not have.
+ * `isTriggered` is true if either field says tripped, and `openClosedStatus`
+ * also covers states this plugin has not seen. A disagreement sets
+ * `isAmbiguous` and `isDisputed` so the platform logs it. Letting `state` win
+ * showed "no smoke" while Alarm.com's own open/closed reading said the
+ * detector had tripped. A false "open" or "smoke" can be checked and cleared;
+ * a false "closed" or "no smoke" is the failure an alarm must not have.
  *
  * `label` stays Alarm.com's text for `state`, which is what its app shows.
  *
@@ -129,18 +129,19 @@ function readSensorState(deviceType, state, openClosedStatus) {
     // Nothing usable to fall back on. An unrecognised state with no normalised
     // reading is no reading at all, and is reported as unknown rather than at rest.
     if (!isOpenKnown) {
-        return { label, isTriggered: isStateTriggered, isAmbiguous: !isStateKnown, isKnown: isStateKnown };
+        return { label, isTriggered: isStateTriggered, isAmbiguous: !isStateKnown, isDisputed: false, isKnown: isStateKnown };
     }
     const isOpenTriggered = openClosedStatus === OpenClosedStatus.OPEN;
     // Unrecognised state: fall back to the normalised reading rather than
     // reporting a tripped smoke detector as safe.
     if (!isStateKnown) {
-        return { label, isTriggered: isOpenTriggered, isAmbiguous: true, isKnown: true };
+        return { label, isTriggered: isOpenTriggered, isAmbiguous: true, isDisputed: false, isKnown: true };
     }
     return {
         label,
         isTriggered: isStateTriggered || isOpenTriggered,
         isAmbiguous: isStateTriggered !== isOpenTriggered,
+        isDisputed: isStateTriggered !== isOpenTriggered,
         isKnown: true,
     };
 }

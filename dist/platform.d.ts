@@ -14,6 +14,8 @@ export interface OpenContact {
     name: string;
     /** Alarm.com's bypass flag, which is not yet checked on live hardware. */
     isBypassed: boolean;
+    /** Whether its `state` and `openClosedStatus` disagree, so it may be shut. */
+    isDisputed: boolean;
 }
 /** Homebridge platform exposing Alarm.com partitions and sensors. */
 export declare class MyAlarmComPlatform implements DynamicPlatformPlugin {

@@ -221,6 +221,7 @@ function toHomeKitSensorState(attributes) {
         label: reading.label,
         isTriggered: reading.isTriggered,
         isAmbiguous: reading.isAmbiguous,
+        isDisputed: reading.isDisputed,
         isKnown: reading.isKnown,
     };
 }

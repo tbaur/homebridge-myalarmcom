@@ -70,6 +70,8 @@ export class SensorAccessory {
   #isUnreadable = false
   /** Alarm.com's `isBypassed` flag from the latest read. */
   #isBypassed = false
+  /** Set while the latest read's `state` and `openClosedStatus` disagree. */
+  #isDisputed = false
 
   constructor(
     platform: MyAlarmComPlatform,
@@ -129,6 +131,17 @@ export class SensorAccessory {
    */
   get isBypassed(): boolean {
     return this.#isBypassed
+  }
+
+  /**
+   * Whether the latest read's `state` and `openClosedStatus` disagree.
+   *
+   * The tile shows the tripped one. The arming check does not refuse over it,
+   * for the same reason it does not refuse over a stale reading: the door may
+   * well be shut, and the panel knows.
+   */
+  get isReadingDisputed(): boolean {
+    return this.#isDisputed
   }
 
   /**
@@ -366,9 +379,13 @@ export class SensorAccessory {
 
     this.#isMalfunctioning = attributes.isMalfunctioning
     this.#isBypassed = attributes.isBypassed === true
+    this.#isDisputed = mapped.isDisputed
     this.#applyFault()
 
-    this.#logChange.report(name, mapped.label)
+    // A disputed or fallback reading is logged as the value the tile shows.
+    // Alarm.com's own text for `state` would contradict the tile, and the
+    // warning above already names both raw values.
+    this.#logChange.report(name, mapped.isAmbiguous ? toImmediateSensorLabel(this.#kind, mapped.isTriggered) : mapped.label)
   }
 
   /**

@@ -370,6 +370,35 @@ describe('SensorAccessory', () => {
       })
     })
 
+    /**
+     * The tile shows the tripped value when the two readings disagree. Logging
+     * Alarm.com's text for the resting state instead put "Not Reset" in the log
+     * while HomeKit and PagerDuty showed smoke.
+     */
+    it('logs the value the tile shows when the two readings disagree', () => {
+      const smoke = sensorNamed('Upstairs Smoke')
+      const accessory = mount(smoke, 'smoke')
+
+      accessory.update(withAttributes(smoke, { state: 4, openClosedStatus: 3 }))
+      accessory.update(withAttributes(smoke, { state: 1, openClosedStatus: 3 }))
+      expect(messagesAt(log, 'info')).not.toContain('Upstairs Smoke: Not Reset')
+
+      accessory.update(withAttributes(smoke, { state: 1, openClosedStatus: 2 }))
+      expect(messagesAt(log, 'info')).toContain('Upstairs Smoke: Not Reset')
+    })
+
+    it('says a contact is open when only its open/closed reading says so', () => {
+      const door = sensorNamed('Front Door')
+      const accessory = mount(door, 'contact')
+      accessory.update(withAttributes(door, { state: 1, openClosedStatus: 2 }))
+
+      accessory.update(withAttributes(door, { state: 1, openClosedStatus: 3 }))
+
+      expect(messagesAt(log, 'info')).toEqual(['Front Door: Open'])
+      expect(accessory.isOpenContact).toBe(true)
+      expect(accessory.isReadingDisputed).toBe(true)
+    })
+
     it('logs the first reading at debug and later changes at info', () => {
       const closed = withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 })
       const open = withAttributes(sensorNamed('Front Door'), { state: 2, openClosedStatus: 3 })
