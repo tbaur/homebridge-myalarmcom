@@ -52,6 +52,8 @@ class SensorAccessory {
      * than the one published. The previous value is no longer known to hold.
      */
     #isUnreadable = false;
+    /** Alarm.com's bypass flag from the latest read, set when a zone is bypassed at the panel. */
+    #isBypassed = false;
     constructor(platform, accessory, kind, log) {
         this.#platform = platform;
         this.#accessory = accessory;
@@ -85,9 +87,16 @@ class SensorAccessory {
      * worked. Unknown until the first reading, and unknown means no. A stale
      * reading is unknown too: refusing an arm because a door was open hours ago
      * names a fault that may not exist, so the panel is left to decide.
+     *
+     * A contact Alarm.com reports as bypassed does not count. Someone bypassed
+     * it at the panel, and the panel arms over it.
      */
     get isOpenContact() {
-        return this.#kind === 'contact' && !this.#isStale && !this.#isUnreadable && this.#isTriggered === true;
+        return this.#kind === 'contact'
+            && !this.#isStale
+            && !this.#isUnreadable
+            && !this.#isBypassed
+            && this.#isTriggered === true;
     }
     /**
      * Latest reading, or null before the first one and while the latest reading
@@ -283,6 +292,7 @@ class SensorAccessory {
         // currently supervised", which is exactly what disabled monitoring means.
         this.#service.updateCharacteristic(Characteristic.StatusActive, attributes.isMonitoringEnabled !== false);
         this.#isMalfunctioning = attributes.isMalfunctioning;
+        this.#isBypassed = attributes.isBypassed === true;
         this.#applyFault();
         this.#logChange.report(name, mapped.label);
     }

@@ -124,6 +124,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   readonly #signals: AlarmComSignals | undefined
   readonly #cachedAccessories = new Map<string, PlatformAccessory>()
   readonly #partitions = new Map<string, PartitionAccessory>()
+  /** How many partitions Alarm.com lists for the system, ignored ones included. */
+  #listedPartitionCount = 0
   readonly #sensors = new Map<string, SensorAccessory>()
   /** One logger per sensor kind, reused rather than rebuilt per device. */
   readonly #sensorLogs = new Map<SensorServiceKind, Logger>()
@@ -305,15 +307,17 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   /**
    * Names of contacts standing open, which a panel will not arm over.
    *
-   * Empty when the account has more than one partition. Alarm.com reports
-   * sensors per system, not per partition, so with several partitions there is
-   * no way to tell whether an open door belongs to the one being armed, and
-   * refusing on that basis would block an arm the panel would have accepted.
+   * Empty unless the account has exactly one partition, counting any left out
+   * of HomeKit by `ignoredDeviceIds`. Alarm.com reports sensors per system, not
+   * per partition, so with several partitions there is no way to tell whether
+   * an open door belongs to the one being armed, and refusing on that basis
+   * would block an arm the panel would have accepted. Counting only the
+   * partitions in HomeKit missed exactly that case when one was ignored.
    *
    * Sorted so a message naming several of them reads the same way twice.
    */
   listOpenContacts(): string[] {
-    if (this.#partitions.size !== 1) {
+    if (this.#listedPartitionCount !== 1 || this.#partitions.size !== 1) {
       return []
     }
 
@@ -481,6 +485,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const listed = await this.client.getSystemDevices(this.#systemId, signal)
     this.#logInventory(listed, reason)
     const devices = this.#holdBulkRemoval(listed)
+    this.#listedPartitionCount = devices.partitionIds.length
 
     // Pruned as soon as the authoritative list is in hand, before the detail
     // reads that can still fail. Leaving it to the end meant a failure part

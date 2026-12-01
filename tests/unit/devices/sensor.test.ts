@@ -439,6 +439,18 @@ describe('SensorAccessory', () => {
       expect(accessory.isOpenContact).toBe(false)
     })
 
+    // Bypassed at the panel, so the panel arms over it and so must the check.
+    it('does not count as an open contact while Alarm.com reports it bypassed', () => {
+      const open = sensorNamed('Kitchen Window')
+      const accessory = mount(open, 'contact')
+
+      accessory.update({ ...open, attributes: { ...open.attributes, isBypassed: true } })
+      expect(accessory.isOpenContact).toBe(false)
+
+      accessory.update(open)
+      expect(accessory.isOpenContact).toBe(true)
+    })
+
     it('keeps the fault through a reading that arrives while still stale', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.setStale(true)

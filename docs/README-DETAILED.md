@@ -20,7 +20,7 @@ The plugin reads its configuration once, at startup. Every change needs a Homebr
 
 **`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored. HomeKit does not show the bypass, but the log warns and names each contact that HomeKit shows as open. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
 
-The warning and the refusal need exactly one partition in HomeKit. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm without either. A panel that will not arm over an open contact does not answer, and the request gives up after a minute.
+The warning and the refusal need an account with exactly one partition, counting any left out by `ignoredDeviceIds`. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm without either. A panel that will not arm over an open contact does not answer, and the request gives up after a minute. A contact that Alarm.com reports as already bypassed at the panel is not counted or named.
 
 **`includeUnmonitoredSensors`.** Sensors Alarm.com reports as unmonitored are hidden by default, because nobody is watching their readings. When you show them, HomeKit marks them inactive.
 

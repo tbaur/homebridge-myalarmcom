@@ -80,6 +80,8 @@ class MyAlarmComPlatform {
     #signals;
     #cachedAccessories = new Map();
     #partitions = new Map();
+    /** How many partitions Alarm.com lists for the system, ignored ones included. */
+    #listedPartitionCount = 0;
     #sensors = new Map();
     /** One logger per sensor kind, reused rather than rebuilt per device. */
     #sensorLogs = new Map();
@@ -243,15 +245,17 @@ class MyAlarmComPlatform {
     /**
      * Names of contacts standing open, which a panel will not arm over.
      *
-     * Empty when the account has more than one partition. Alarm.com reports
-     * sensors per system, not per partition, so with several partitions there is
-     * no way to tell whether an open door belongs to the one being armed, and
-     * refusing on that basis would block an arm the panel would have accepted.
+     * Empty unless the account has exactly one partition, counting any left out
+     * of HomeKit by `ignoredDeviceIds`. Alarm.com reports sensors per system, not
+     * per partition, so with several partitions there is no way to tell whether
+     * an open door belongs to the one being armed, and refusing on that basis
+     * would block an arm the panel would have accepted. Counting only the
+     * partitions in HomeKit missed exactly that case when one was ignored.
      *
      * Sorted so a message naming several of them reads the same way twice.
      */
     listOpenContacts() {
-        if (this.#partitions.size !== 1) {
+        if (this.#listedPartitionCount !== 1 || this.#partitions.size !== 1) {
             return [];
         }
         return [...this.#sensors.values()]
@@ -393,6 +397,7 @@ class MyAlarmComPlatform {
         const listed = await this.client.getSystemDevices(this.#systemId, signal);
         this.#logInventory(listed, reason);
         const devices = this.#holdBulkRemoval(listed);
+        this.#listedPartitionCount = devices.partitionIds.length;
         // Pruned as soon as the authoritative list is in hand, before the detail
         // reads that can still fail. Leaving it to the end meant a failure part
         // way through discarded what was already known, and a device deleted at
