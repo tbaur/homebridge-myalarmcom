@@ -4,11 +4,13 @@
  * Licensed under the Apache License, Version 2.0
  * See LICENSE file for full license text
  *
- * @fileoverview Chooses a log level for platform-reported Alarm.com failures.
+ * @fileoverview Chooses a log level for platform-reported Alarm.com failures,
+ * and decides when two failures are the same problem.
  */
 
 import {
   AlarmComError,
+  ApiResponseError,
   CircuitBreakerError,
   ForbiddenError,
   OperationAbortedError,
@@ -53,4 +55,26 @@ export function failureLogLevel(error: unknown): 'debug' | 'error' {
   }
 
   return 'error'
+}
+
+/**
+ * A key that is the same for two failures that are the same problem.
+ *
+ * A plugin error is keyed on its class, its code and any HTTP status, not on
+ * its message. The message of an HTTP error carries a random request tag and
+ * the request's duration, so no two were ever equal, and a lasting failure
+ * that should have been reported once was reported on every poll. Any other
+ * error is keyed on its name and message, which is all it has.
+ */
+export function failureSignature(error: unknown): string {
+  if (error instanceof ApiResponseError) {
+    return `${error.name}:${error.code}:${error.status}`
+  }
+  if (error instanceof AlarmComError) {
+    return `${error.name}:${error.code}`
+  }
+  if (error instanceof Error) {
+    return `${error.name}:${error.message}`
+  }
+  return String(error)
 }

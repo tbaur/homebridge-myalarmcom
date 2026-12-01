@@ -956,15 +956,18 @@ class MyAlarmComPlatform {
         // User-actionable problems are rare and never self-heal, so they are loud —
         // but only once per distinct problem. A rejected password re-raises on every
         // poll cycle without touching the network, which at the default interval was
-        // 1,440 identical error lines a day saying nothing the first did not.
+        // 1,440 identical error lines a day saying nothing the first did not. The
+        // context is left out of the comparison: the same failure reached through
+        // an hourly rediscovery is not a new problem.
         if ((0, failure_log_level_1.failureLogLevel)(error) === 'error') {
-            const signature = `${context}: ${detail}`;
+            const signature = (0, failure_log_level_1.failureSignature)(error);
+            const line = `${context}: ${detail}`;
             if (signature !== this.#lastReportedError) {
                 this.#lastReportedError = signature;
-                this.#log.error(signature);
+                this.#log.error(line);
             }
             else {
-                this.#log.debug(signature);
+                this.#log.debug(line);
             }
             return;
         }
