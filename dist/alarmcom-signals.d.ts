@@ -46,9 +46,10 @@ export interface SignalWriter {
 /**
  * Classify a failure for the signal store.
  *
- * `undefined` means the failure says nothing about Alarm.com: shutdown
- * cancelled the work. A rejected sign-in and an unreadable login page both
- * stop the plugin. Everything else is one more moment without a device read.
+ * `undefined` means the failure says nothing about reaching Alarm.com:
+ * shutdown cancelled the work, or Alarm.com answered with an incomplete
+ * account. A rejected sign-in and an unreadable login page both stop the
+ * plugin. Everything else is one more moment without a device read.
  */
 export declare function signalFailureFrom(error: unknown): SignalFailure | undefined;
 /**

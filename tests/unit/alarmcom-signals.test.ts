@@ -33,6 +33,7 @@ import {
   NetworkError,
   OperationAbortedError,
   TwoFactorRequiredError,
+  SystemUnavailableError,
 } from '../../src/errors'
 
 const createWriter = (): SignalWriter & { write: jest.Mock, close: jest.Mock } => {
@@ -54,6 +55,11 @@ const lastState = (
 describe('signalFailureFrom', () => {
   it('ignores a shutdown abort', () => {
     expect(signalFailureFrom(new OperationAbortedError())).toBeUndefined()
+  })
+
+  // Alarm.com answered, with an incomplete account; that is not an outage.
+  it('ignores a partial answer about the account', () => {
+    expect(signalFailureFrom(new SystemUnavailableError('no device list'))).toBeUndefined()
   })
 
   it('treats a rejected password and a rejected two-factor cookie as one failure', () => {

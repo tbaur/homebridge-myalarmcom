@@ -21,6 +21,8 @@ const SHORT_REDISCOVERY_MS = 800
 jest.mock('../../src/settings', () => ({
   ...jest.requireActual<typeof import('../../src/settings')>('../../src/settings'),
   REDISCOVERY_INTERVAL_MS: SHORT_REDISCOVERY_MS,
+  // A removal of several devices is confirmed by the next pass, not 15 minutes on.
+  REMOVAL_CONFIRM_MS: SHORT_REDISCOVERY_MS,
 }))
 
 jest.mock('../../src/utils/retry', () => {
@@ -208,6 +210,38 @@ describe('re-enumerating the account while running', () => {
 
     await pollUntil(() => api.unregistered.length > 0, 'the device to be dropped')
     expect(api.unregistered.map((accessory) => accessory.displayName)).toEqual(['Front Door'])
+  })
+
+  /**
+   * Several devices leaving at once is more often a partial answer than a
+   * panel stripped of them, so they are kept until a later pass agrees.
+   */
+  it('removes several devices only when a later pass agrees', async () => {
+    await launch()
+    const systemWithoutTwo = {
+      data: {
+        ...systemFixture.data,
+        relationships: {
+          ...systemFixture.data.relationships,
+          sensors: {
+            data: systemFixture.data.relationships.sensors.data
+              .filter((sensor) => sensor.id !== FRONT_DOOR && sensor.id !== '1234567-2'),
+          },
+        },
+      },
+    }
+    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, systemWithoutTwo)
+
+    await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('no longer lists 2 devices')),
+      'the removal to be held',
+    )
+    expect(api.unregistered).toEqual([])
+
+    await waitOutRediscoveryInterval()
+    await pollUntil(() => api.unregistered.length === 2, 'the removal to be confirmed')
+    expect(api.unregistered.map((accessory) => accessory.displayName).sort()).toEqual(['Front Door', 'Kitchen Window'])
   })
 
   it('stops polling a device it has dropped', async () => {

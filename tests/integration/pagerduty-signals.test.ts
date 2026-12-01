@@ -244,7 +244,8 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     await launch()
 
     expect(api.registeredNames).not.toContain('Upstairs Smoke')
-    expect(row('smoke-active')).toMatchObject({ active: 0 })
+    // With no smoke detector published, nothing is written either way.
+    expect(row('smoke-active')?.active ?? 0).toBe(0)
     expect(row('alarm-active')).toMatchObject({ active: 0 })
   })
 
@@ -340,6 +341,19 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     await waitFor(() => reached.mock.calls.length > reachedBefore, { description: 'the refresh to read' })
 
     expect(row('alarm-active')).toMatchObject({ active: 1 })
+  })
+
+  // A detector whose reading has no type is unread, not "not tripped".
+  it('keeps a smoke page open when the detector comes back without a device type', async () => {
+    const seed = new PagerDutySignals({ plugin: PLUGIN_NAME, storagePath, log: { warn: () => undefined } })
+    seed.write('smoke-active', { active: true, severity: 'critical', summary: SMOKE_ACTIVE_SUMMARY })
+    seed.close()
+    interceptSignIn()
+    interceptAccount(partitionsFixture, sensorsWith(UPSTAIRS_SMOKE, { deviceType: undefined }))
+
+    await launch()
+
+    expect(row('smoke-active')).toMatchObject({ active: 1 })
   })
 
   // Alarm.com answered discovery; there is simply nothing to read.
