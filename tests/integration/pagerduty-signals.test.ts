@@ -63,6 +63,8 @@ const CONFIG: MyAlarmComPlatformConfig = {
 
 const UPSTAIRS_SMOKE = '1234567-20'
 const FRONT_DOOR = '1234567-1'
+/** Kitchen Window, which {@link twoDetectors} turns into a second smoke detector. */
+const SECOND_DETECTOR = '1234567-2'
 
 interface SignalRow {
   plugin: string
@@ -89,6 +91,26 @@ function sensorsWith(id: string, attributes: Record<string, unknown>): { data: S
     data: sensorsFixture.data.map((sensor) => (
       sensor.id === id
         ? { ...sensor, attributes: { ...sensor.attributes, ...attributes } }
+        : sensor
+    )),
+  }
+}
+
+/**
+ * Two published smoke detectors, the second one reading clear.
+ *
+ * The fixture's only detector is unmonitored, so it is never published. With
+ * one detector, a code path that drops or cannot read it leaves nothing that
+ * could clear a page, and a test of that path passes whatever the code does.
+ */
+function twoDetectors(upstairs: Record<string, unknown>): { data: SensorResource[] } {
+  return {
+    data: sensorsWith(UPSTAIRS_SMOKE, { isMonitoringEnabled: true, ...upstairs }).data.map((sensor) => (
+      sensor.id === SECOND_DETECTOR
+        ? {
+            ...sensor,
+            attributes: { ...sensor.attributes, description: 'Zone Two', deviceType: 5, state: 1, openClosedStatus: 2 },
+          }
         : sensor
     )),
   }
@@ -244,7 +266,8 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     await launch()
 
     expect(api.registeredNames).not.toContain('Upstairs Smoke')
-    expect(row('smoke-active')).toMatchObject({ active: 0 })
+    // With no smoke detector published, nothing is written either way.
+    expect(row('smoke-active')?.active ?? 0).toBe(0)
     expect(row('alarm-active')).toMatchObject({ active: 0 })
   })
 
@@ -340,6 +363,20 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     await waitFor(() => reached.mock.calls.length > reachedBefore, { description: 'the refresh to read' })
 
     expect(row('alarm-active')).toMatchObject({ active: 1 })
+  })
+
+  // A detector whose reading has no type is unread, not "not tripped".
+  it('keeps a smoke page open when a detector comes back without a device type', async () => {
+    const seed = new PagerDutySignals({ plugin: PLUGIN_NAME, storagePath, log: { warn: () => undefined } })
+    seed.write('smoke-active', { active: true, severity: 'critical', summary: SMOKE_ACTIVE_SUMMARY })
+    seed.close()
+    interceptSignIn()
+    interceptAccount(partitionsFixture, twoDetectors({ deviceType: undefined }))
+
+    await launch()
+
+    expect(api.registeredNames).toContain('Zone Two')
+    expect(row('smoke-active')).toMatchObject({ active: 1 })
   })
 
   // Alarm.com answered discovery; there is simply nothing to read.

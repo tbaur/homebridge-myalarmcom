@@ -79,7 +79,7 @@ An unrecognised panel state keeps the previous tile and raises a fault rather th
 
 If a device has not been read for 5 minutes, or twice the poll interval if that is longer, its tile shows "No Response" and a fault until it is read again. The log says so once.
 
-Sensors added or removed at the panel are picked up on the hourly rediscovery pass. You do not need to restart Homebridge for that.
+Sensors added or removed at the panel are picked up on the hourly rediscovery pass. You do not need to restart Homebridge for that. One device that leaves is removed at once. If several leave at once, the plugin keeps their tiles and removes them only when a check at least 15 minutes later agrees, because that is more often a partial answer than a panel stripped of devices. Meanwhile they show "No Response" once their last reading is too old.
 
 ## How it works
 

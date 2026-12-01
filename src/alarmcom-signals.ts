@@ -11,7 +11,12 @@
  * is no stale row to look up.
  */
 
-import { AuthenticationError, LoginFormError, OperationAbortedError } from './errors'
+import {
+  AuthenticationError,
+  LoginFormError,
+  OperationAbortedError,
+  SystemUnavailableError,
+} from './errors'
 import { PagerDutySignals } from './pagerduty-signals'
 import type { PagerDutySignalsOptions, SignalState } from './pagerduty-signals'
 
@@ -62,12 +67,13 @@ export interface SignalWriter {
 /**
  * Classify a failure for the signal store.
  *
- * `undefined` means the failure says nothing about Alarm.com: shutdown
- * cancelled the work. A rejected sign-in and an unreadable login page both
- * stop the plugin. Everything else is one more moment without a device read.
+ * `undefined` means the failure says nothing about reaching Alarm.com:
+ * shutdown cancelled the work, or Alarm.com answered with an incomplete
+ * account. A rejected sign-in and an unreadable login page both stop the
+ * plugin. Everything else is one more moment without a device read.
  */
 export function signalFailureFrom(error: unknown): SignalFailure | undefined {
-  if (error instanceof OperationAbortedError) {
+  if (error instanceof OperationAbortedError || error instanceof SystemUnavailableError) {
     return undefined
   }
   if (error instanceof LoginFormError) {

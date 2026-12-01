@@ -39,12 +39,13 @@ exports.CLOUD_OFFLINE_SUMMARY = 'Homebridge has not reached Alarm.com for 5 minu
 /**
  * Classify a failure for the signal store.
  *
- * `undefined` means the failure says nothing about Alarm.com: shutdown
- * cancelled the work. A rejected sign-in and an unreadable login page both
- * stop the plugin. Everything else is one more moment without a device read.
+ * `undefined` means the failure says nothing about reaching Alarm.com:
+ * shutdown cancelled the work, or Alarm.com answered with an incomplete
+ * account. A rejected sign-in and an unreadable login page both stop the
+ * plugin. Everything else is one more moment without a device read.
  */
 function signalFailureFrom(error) {
-    if (error instanceof errors_1.OperationAbortedError) {
+    if (error instanceof errors_1.OperationAbortedError || error instanceof errors_1.SystemUnavailableError) {
         return undefined;
     }
     if (error instanceof errors_1.LoginFormError) {

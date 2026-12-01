@@ -196,6 +196,33 @@ describe('discovering an Alarm.com account', () => {
     expect(log.warnings.join('\n')).toMatch(/account used cannot change the arming state of "Home"/)
   })
 
+  /**
+   * A reading with no device type cannot be published or declined. Read as
+   * "unsupported", it was unregistered along with its automations.
+   */
+  it('keeps a sensor whose reading arrives without a device type', async () => {
+    nock.cleanAll()
+    interceptSignIn()
+    nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITH_EVERY_SENSOR)
+    nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(partitionsFixture.data))
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(
+      sensorsFixture.data.map((sensor) => (sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, deviceType: undefined } }
+        : sensor)),
+    ))
+
+    const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    const cached = new api.platformAccessory('Front Door', api.hap.uuid.generate('myalarmcom-1234567-1'))
+    cached.context = { deviceId: '1234567-1', kind: 'contact', displayName: 'Front Door' }
+    platform.configureAccessory(cached as never)
+    api.emit('didFinishLaunching')
+    await waitForDiscovery()
+
+    expect(api.unregistered).not.toContain(cached)
+    expect(log.warnings.join('\n')).toMatch(/returned no detail for 1 device/)
+  })
+
   it('adopts an accessory Homebridge restored from its cache instead of adding it again', async () => {
     const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
     const cached = new api.platformAccessory('Front Door', api.hap.uuid.generate('myalarmcom-1234567-1'))
@@ -295,6 +322,51 @@ describe('discovering an Alarm.com account', () => {
         .handleSetRequest(api.hap.Characteristic.SecuritySystemTargetState.AWAY_ARM),
     ).rejects.toBe(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     expect(command.isDone()).toBe(false)
+  })
+
+  /**
+   * Unregistering loses rooms, names and automations, and a list missing several
+   * devices at once is more often a partial answer than a panel stripped of
+   * them. They are held, and keep being read, until a later check agrees.
+   */
+  describe('when several devices disappear from the list at once', () => {
+    const SYSTEM_WITHOUT_SENSORS = {
+      data: {
+        ...systemFixture.data,
+        relationships: { ...systemFixture.data.relationships, sensors: { data: [] } },
+      },
+    }
+
+    function cache(platform: MyAlarmComPlatform, deviceId: string, displayName: string): unknown {
+      const cached = new api.platformAccessory(displayName, api.hap.uuid.generate(`myalarmcom-${deviceId}`))
+      cached.context = { deviceId, kind: 'contact', displayName }
+      platform.configureAccessory(cached as never)
+      return cached
+    }
+
+    it('keeps them, says so, and keeps asking for them', async () => {
+      nock.cleanAll()
+      interceptSignIn()
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+      nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITHOUT_SENSORS)
+      nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(partitionsFixture.data))
+      let requested: string[] = []
+      nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, (request: Request) => {
+        requested = new URL(request.url).searchParams.getAll('ids[]')
+        return { data: [] }
+      })
+
+      const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+      const frontDoor = cache(platform, '1234567-1', 'Front Door')
+      const kitchenWindow = cache(platform, '1234567-2', 'Kitchen Window')
+      api.emit('didFinishLaunching')
+      await waitForDiscovery()
+
+      expect(log.warnings.join('\n')).toMatch(/no longer lists 2 devices that are in HomeKit: "Front Door", "Kitchen Window"/)
+      expect(api.unregistered).not.toContain(frontDoor)
+      expect(api.unregistered).not.toContain(kitchenWindow)
+      expect(requested.sort()).toEqual(['1234567-1', '1234567-2'])
+    })
   })
 
   it('retries initial discovery after a transient failure and still reaches Ready', async () => {

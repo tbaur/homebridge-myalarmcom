@@ -543,7 +543,20 @@ export class AlarmComClient {
   /** List the partition and sensor IDs belonging to a system. */
   async getSystemDevices(systemId: string, signal?: AbortSignal): Promise<SystemDevices> {
     const url = `${SYSTEM_URL}${encodeURIComponent(systemId)}`
-    const response = await this.#request<SingleResponse<unknown>>(url, signal ? { signal } : {})
+    const response = await this.#request<SingleResponse<unknown> | null>(url, signal ? { signal } : {})
+
+    // A system without its partition or sensor list is a partial answer, not
+    // a system with no devices. Read as "no devices", it unregistered every
+    // accessory, and with them every room, name and automation. An empty list
+    // arrives as `data: []`, so a missing list is never the same thing.
+    const relationships = response?.data?.relationships
+    const hasList = (name: string): boolean => {
+      const data = relationships?.[name]?.data
+      return data !== undefined && data !== null
+    }
+    if (!response || !hasList('partitions') || !hasList('sensors')) {
+      throw new SystemUnavailableError('Alarm.com returned the system without its device list')
+    }
 
     return {
       partitionIds: readRelationshipIds(response.data, 'partitions'),

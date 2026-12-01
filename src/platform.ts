@@ -46,6 +46,7 @@ import {
   POLL_FAILURE_WARN_THRESHOLD,
   STALE_STATE_MIN_MS,
   REDISCOVERY_INTERVAL_MS,
+  REMOVAL_CONFIRM_MS,
   REFRESH_DEBOUNCE_MS,
   UUID_PREFIX,
 } from './settings'
@@ -93,6 +94,17 @@ const DISABLED_CONFIG: ResolvedConfig = {
   pagerdutySignals: false,
 }
 
+/**
+ * Whether a sensor reading says what kind of device it is.
+ *
+ * One without a type cannot be published or declined, so it counts as unread:
+ * read as "unsupported" it was unregistered along with its automations, and a
+ * smoke detector among them could have its page cleared.
+ */
+function hasDeviceType(resource: Resource<SensorAttributes>): boolean {
+  return typeof resource.attributes?.deviceType === 'number'
+}
+
 /** Homebridge platform exposing Alarm.com partitions and sensors. */
 export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   readonly Service: typeof Service
@@ -126,6 +138,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    */
   #unreadPartitionIds = new Set<string>()
   #unreadSensorIds = new Set<string>()
+  /**
+   * A removal of several devices at once, waiting for a later check to agree.
+   *
+   * See {@link #holdBulkRemoval}. `null` when nothing is held.
+   */
+  #heldRemoval: { signature: string, firstSeenAt: number } | null = null
 
   #eventStream: EventStream | null = null
   #pollTimer: NodeJS.Timeout | null = null
@@ -460,9 +478,9 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const { reason, signal } = options
 
     this.#systemId ??= await this.client.getSystemId(signal)
-    const devices = await this.client.getSystemDevices(this.#systemId, signal)
-
-    this.#logInventory(devices, reason)
+    const listed = await this.client.getSystemDevices(this.#systemId, signal)
+    this.#logInventory(listed, reason)
+    const devices = this.#holdBulkRemoval(listed)
 
     // Pruned as soon as the authoritative list is in hand, before the detail
     // reads that can still fail. Leaving it to the end meant a failure part
@@ -492,6 +510,61 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     }
 
     await this.#publishDevices(requestedPartitionIds, requestedSensorIds, reason, signal)
+  }
+
+  /**
+   * Keep devices that several at once have gone missing from Alarm.com's list,
+   * until a check at least {@link REMOVAL_CONFIRM_MS} later agrees.
+   *
+   * One device leaving is removed at once, and should be. Several leaving at
+   * once is more often a partial answer than a panel stripped of them, and
+   * removing them loses every room, name and automation bound to them. Held
+   * devices are treated as still listed: they keep being read, so if they are
+   * really gone they show "No Response" once their last reading is too old,
+   * and the alarm and smoke signals are not cleared on their behalf.
+   *
+   * @returns The list to act on: Alarm.com's, plus any devices being held.
+   */
+  #holdBulkRemoval(devices: SystemDevices): SystemDevices {
+    const listed = new Set([...devices.partitionIds, ...devices.sensorIds])
+    const leaving = [...this.#cachedAccessories.values()]
+      .map((accessory) => accessory.context as Partial<AccessoryContext>)
+      .filter((context): context is Partial<AccessoryContext> & { deviceId: string } => (
+        context.deviceId !== undefined
+        && !listed.has(context.deviceId)
+        && !this.#config.ignoredDeviceIds.has(context.deviceId)
+      ))
+
+    if (leaving.length <= 1) {
+      this.#heldRemoval = null
+      return devices
+    }
+
+    const signature = leaving.map((context) => context.deviceId).sort().join(',')
+    const now = Date.now()
+    if (this.#heldRemoval?.signature === signature && now - this.#heldRemoval.firstSeenAt >= REMOVAL_CONFIRM_MS) {
+      this.#heldRemoval = null
+      return devices
+    }
+    if (this.#heldRemoval?.signature !== signature) {
+      this.#heldRemoval = { signature, firstSeenAt: now }
+      const names = leaving.map((context) => `"${context.displayName ?? context.deviceId}"`).sort().join(', ')
+      this.#log.warn(
+        `Alarm.com no longer lists ${leaving.length} devices that are in HomeKit: ${names}. `
+        + `Keeping them until a check at least ${Math.round(REMOVAL_CONFIRM_MS / MS_PER_MINUTE)} minutes later agrees.`,
+      )
+    }
+
+    return {
+      partitionIds: [
+        ...devices.partitionIds,
+        ...leaving.filter((context) => context.kind === 'partition').map((context) => context.deviceId),
+      ],
+      sensorIds: [
+        ...devices.sensorIds,
+        ...leaving.filter((context) => context.kind !== 'partition').map((context) => context.deviceId),
+      ],
+    }
   }
 
   #withoutIgnored(deviceIds: readonly string[]): string[] {
@@ -541,6 +614,9 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
       reached = partitionIds.length > 0
       for (const sensor of await this.client.getSensors(sensorIds, signal)) {
+        if (!hasDeviceType(sensor)) {
+          continue
+        }
         this.#readAt.set(sensor.id, sentAt)
         if (!this.#syncSensor(sensor, reason)) {
           skipped.add(sensor.id)
@@ -943,6 +1019,9 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
       reached = partitionIds.length > 0
       for (const resource of await this.client.getSensors(sensorIds, signal)) {
+        if (!hasDeviceType(resource)) {
+          continue
+        }
         this.#readAt.set(resource.id, sentAt)
         this.#sensors.get(resource.id)?.update(resource)
         readSensors.add(resource.id)
@@ -1268,13 +1347,20 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     if (!signals) {
       return
     }
+    const smokeSensors = [...this.#sensors.values()].filter((sensor) => sensor.kind === 'smoke')
+    // A clear needs something to have been read: with no partition or smoke
+    // detector published, nothing says the house is out of alarm.
     const alarmActive = observedSignal(
       [...this.#partitions.values()].some((partition) => partition.hasActiveAlarm),
-      this.#unreadPartitionIds.size === 0 && read.partitionIds.every((id) => read.readPartitions.has(id)),
+      this.#partitions.size > 0
+        && this.#unreadPartitionIds.size === 0
+        && read.partitionIds.every((id) => read.readPartitions.has(id)),
     )
     const smokeActive = observedSignal(
-      [...this.#sensors.values()].some((sensor) => sensor.kind === 'smoke' && sensor.isTriggered === true),
-      this.#unreadSensorIds.size === 0 && read.sensorIds.every((id) => read.readSensors.has(id)),
+      smokeSensors.some((sensor) => sensor.isTriggered === true),
+      smokeSensors.length > 0
+        && this.#unreadSensorIds.size === 0
+        && read.sensorIds.every((id) => read.readSensors.has(id)),
     )
     if (alarmActive !== undefined || smokeActive !== undefined) {
       signals.noteDevices({
