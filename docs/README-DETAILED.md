@@ -41,7 +41,7 @@ Install and a short options table live in the [README](../README.md). This page 
 
 `name` belongs to Homebridge, which uses it as the log prefix. This plugin never reads it. Everything else is validated at startup.
 
-Invalid configuration never takes the bridge down. A missing credential, a six-digit code pasted where the two-factor cookie belongs, or a whole cookie header pasted in place of one value is reported at error level and this platform stays inert. Every other plugin on the bridge keeps running. Out-of-range intervals are clamped with a warning instead. A true/false setting written any other way, such as `"false"` in quotes, falls back to its default with a warning, except `allowHomeKitArming`, which falls back to off.
+Invalid configuration never takes the bridge down. A missing credential, a six-digit code pasted where the two-factor cookie belongs, or a whole cookie header pasted in place of one value is reported at error level and this platform stays inert. Every other plugin on the bridge keeps running. Out-of-range intervals are clamped with a warning instead. Leaving a setting out, or setting it to `null`, uses its default. A true/false setting written any other way, such as `"false"` in quotes, falls back to its default with a warning, except `allowHomeKitArming`, which falls back to off.
 
 | Option | Default | Description |
 | --- | --- | --- |

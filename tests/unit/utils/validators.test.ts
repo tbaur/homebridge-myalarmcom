@@ -303,8 +303,11 @@ describe('defaults', () => {
     expect(warnings).toEqual(['"allowHomeKitArming" must be true or false, without quotes; using false'])
   })
 
-  it('keeps HomeKit arming on when allowHomeKitArming is left out', () => {
-    expect(resolve({}).config.allowHomeKitArming).toBe(true)
+  it.each([undefined, null])('keeps HomeKit arming on, without a warning, when allowHomeKitArming is %p', (value) => {
+    const { config, warnings } = resolve({ allowHomeKitArming: value })
+
+    expect(config.allowHomeKitArming).toBe(true)
+    expect(warnings).toEqual([])
   })
 })
 
