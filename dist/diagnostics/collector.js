@@ -30,6 +30,17 @@ const API_ERROR_MIN_SAMPLES = 10;
 const API_ERROR_RATE_THRESHOLD = 0.5;
 /** Seconds the WebSocket may stay disconnected before health is degraded. */
 const WS_DOWN_THRESHOLD_SEC = 60;
+/** Reasons HomeKit is answering "No Response" for some devices. */
+function unconfirmedStateReasons(snapshot) {
+    const reasons = [];
+    if (snapshot.isStateStale) {
+        reasons.push('stateStale');
+    }
+    if (snapshot.hasUnreadableSensors) {
+        reasons.push('sensorUnreadable');
+    }
+    return reasons;
+}
 /** Read every reader exactly once. */
 function readSnapshot(readers) {
     return {
@@ -37,6 +48,7 @@ function readSnapshot(readers) {
         ws: readers.wsStatus(),
         isEventStreamExpected: readers.eventStreamExpected(),
         isStateStale: readers.isStateStale(),
+        hasUnreadableSensors: readers.hasUnreadableSensors(),
     };
 }
 /** Accumulates diagnostics counters and renders heartbeat/snapshot reports. */
@@ -152,20 +164,19 @@ class DiagnosticsCollector {
     /**
      * Classify current health from live readers.
      *
-     * Degraded when HomeKit is being told the state is stale, the circuit
-     * breaker is open, the expected event stream has been down longer than the
-     * threshold, or the recent API error rate is high.
+     * Degraded when HomeKit is being told the state is stale or a sensor's
+     * reading cannot be interpreted, the circuit breaker is open, the expected
+     * event stream has been down longer than the threshold, or the recent API
+     * error rate is high.
      */
     rollup(readers, prefetched) {
-        const reasons = [];
         // Readers are cheap but not free: `clientStatus()` builds both the breaker
         // and pacing snapshots, and both prune their timestamp arrays as a side
         // effect. `#buildReport` already has these, so it passes them in rather than
         // making every report do two full status builds.
-        const { status, ws, isEventStreamExpected, isStateStale } = prefetched ?? readSnapshot(readers);
-        if (isStateStale) {
-            reasons.push('stateStale');
-        }
+        const snapshot = prefetched ?? readSnapshot(readers);
+        const { status, ws, isEventStreamExpected } = snapshot;
+        const reasons = unconfirmedStateReasons(snapshot);
         if (status.circuitBreaker.state === circuit_breaker_1.CircuitState.OPEN) {
             reasons.push('circuitBreakerOpen');
         }

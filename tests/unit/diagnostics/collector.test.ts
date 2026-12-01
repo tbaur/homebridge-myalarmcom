@@ -42,6 +42,7 @@ interface MutableReaders {
   hasSession: { value: boolean }
   eventStreamExpected: { value: boolean }
   isStateStale: { value: boolean }
+  hasUnreadableSensors: { value: boolean }
 }
 
 const makeReaders = (): MutableReaders => {
@@ -59,6 +60,7 @@ const makeReaders = (): MutableReaders => {
   const hasSession = { value: true }
   const eventStreamExpected = { value: true }
   const isStateStale = { value: false }
+  const hasUnreadableSensors = { value: false }
 
   const readers: DiagnosticsReaders = {
     clientStatus: () => ({
@@ -76,6 +78,7 @@ const makeReaders = (): MutableReaders => {
     pollingCadenceSec: () => 60,
     eventStreamExpected: () => eventStreamExpected.value,
     isStateStale: () => isStateStale.value,
+    hasUnreadableSensors: () => hasUnreadableSensors.value,
   }
 
   return {
@@ -86,6 +89,7 @@ const makeReaders = (): MutableReaders => {
     hasSession,
     eventStreamExpected,
     isStateStale,
+    hasUnreadableSensors,
   }
 }
 
@@ -218,6 +222,14 @@ describe('DiagnosticsCollector', () => {
       m.isStateStale.value = true
       const collector = new DiagnosticsCollector({ pluginVersion: '0.1.0', config: baseConfig() })
       expect(collector.rollup(m.readers)).toEqual({ health: 'degraded', reasons: ['stateStale'] })
+    })
+
+    // Such a sensor shows "No Response" until a usable reading, which may need a restart.
+    it('degrades while a sensor reading cannot be interpreted', () => {
+      const m = makeReaders()
+      m.hasUnreadableSensors.value = true
+      const collector = new DiagnosticsCollector({ pluginVersion: '0.1.0', config: baseConfig() })
+      expect(collector.rollup(m.readers)).toEqual({ health: 'degraded', reasons: ['sensorUnreadable'] })
     })
 
     it('degrades when the expected event stream has been down long enough', () => {

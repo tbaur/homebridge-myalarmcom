@@ -380,15 +380,16 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
   })
 
   // A reading the plugin cannot interpret is not a clear.
-  it('keeps a smoke page open when the detector reports a state it cannot interpret', async () => {
+  it('keeps a smoke page open when a detector reports a state it cannot interpret', async () => {
     const seed = new PagerDutySignals({ plugin: PLUGIN_NAME, storagePath, log: { warn: () => undefined } })
     seed.write('smoke-active', { active: true, severity: 'critical', summary: SMOKE_ACTIVE_SUMMARY })
     seed.close()
     interceptSignIn()
-    interceptAccount(partitionsFixture, sensorsWith(UPSTAIRS_SMOKE, { state: 42, openClosedStatus: 0 }))
+    interceptAccount(partitionsFixture, twoDetectors({ state: 42, openClosedStatus: 0 }))
 
     await launch()
 
+    expect(api.registeredNames).toEqual(expect.arrayContaining(['Upstairs Smoke', 'Zone Two']))
     expect(row('smoke-active')).toMatchObject({ active: 1 })
   })
 

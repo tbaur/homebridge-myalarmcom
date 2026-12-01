@@ -1074,6 +1074,7 @@ class MyAlarmComPlatform {
             pollingCadenceSec: () => this.#config.pollIntervalSeconds,
             eventStreamExpected: () => this.#config.useEventStream,
             isStateStale: () => this.#isStateStale,
+            hasUnreadableSensors: () => [...this.#sensors.values()].some((sensor) => sensor.isUnreadable),
         };
     }
     #collectDeviceGauges() {

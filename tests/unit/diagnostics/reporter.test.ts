@@ -68,6 +68,7 @@ describe('DiagnosticsReporter', () => {
       pollingCadenceSec: () => 60,
       eventStreamExpected: () => true,
       isStateStale: () => false,
+      hasUnreadableSensors: () => false,
     }
   })
 
