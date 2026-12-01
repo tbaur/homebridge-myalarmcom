@@ -184,10 +184,12 @@ function warnOnReplacedTrustToken(credentials, returnedTrustToken, log) {
  * polices for abuse, so refreshing an existing session avoids the operation
  * most likely to lock the account.
  *
- * Only a redirect or a refusal says the session is gone. Anything else, such as
- * a 503 or a 429, says nothing about the session, so it is thrown and counted
- * like a dropped connection. Treating it as dead threw away a working session
- * and forced a sign-in at the moment Alarm.com was struggling.
+ * Only a redirect or a 401 says the session is gone. Anything else, such as a
+ * 403, a 429 or a 503, says nothing about the session, so it is thrown for the
+ * session manager to note without discarding anything. Treating it as dead
+ * threw away a working session and forced a sign-in at the moment Alarm.com
+ * was struggling. A 403 in particular is something Alarm.com hands out and
+ * withdraws on its own (see `discovery-retry.ts`).
  *
  * @param signal Cancels the probe when the platform shuts down.
  * @returns Whether the session is still valid.
@@ -206,9 +208,9 @@ async function keepAlive(session, signal) {
         return true;
     }
     const isRedirect = response.status >= 300 && response.status < 400;
-    if (isRedirect || response.status === 401 || response.status === 403) {
+    if (isRedirect || response.status === 401) {
         return false;
     }
-    throw (0, errors_1.createApiError)(response.status, `Alarm.com returned ${response.status} for the session keep-alive`, retryAfterOf(response.headers));
+    throw (0, errors_1.createApiError)(response.status, `Alarm.com returned ${response.status} for the session keep-alive`);
 }
 //# sourceMappingURL=auth.js.map
