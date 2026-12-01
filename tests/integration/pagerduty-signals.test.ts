@@ -22,6 +22,7 @@ import {
   PAGERDUTY_STARTUP_LOG,
   SMOKE_ACTIVE_SUMMARY,
 } from '../../src/alarmcom-signals'
+import { PagerDutySignals } from '../../src/pagerduty-signals'
 import { MyAlarmComPlatform } from '../../src/platform'
 import { BASE_URL, PLUGIN_NAME } from '../../src/settings'
 import type { MyAlarmComPlatformConfig } from '../../src/types/config'
@@ -317,6 +318,70 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     )
 
     expect(reached.mock.calls.length).toBe(reachedBefore)
+  })
+
+  /**
+   * Homebridge restarted during an alarm, so the page is still open, and
+   * Alarm.com left the partition out of the first read. Nothing has read the
+   * panel since, so nothing may resolve the page on its behalf.
+   */
+  it('keeps an alarm page open while the partition has never been read', async () => {
+    const seed = new PagerDutySignals({ plugin: PLUGIN_NAME, storagePath, log: { warn: () => undefined } })
+    seed.write('alarm-active', { active: true, severity: 'critical', summary: ALARM_ACTIVE_SUMMARY })
+    seed.close()
+    const reached = jest.spyOn(AlarmComSignals.prototype, 'noteReached')
+    interceptSignIn()
+    interceptAccount({ ...partitionsFixture, data: [] })
+
+    const platform = await launch()
+    const reachedBefore = reached.mock.calls.length
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+    platform.requestDeviceRefresh(FRONT_DOOR)
+    await waitFor(() => reached.mock.calls.length > reachedBefore, { description: 'the refresh to read' })
+
+    expect(row('alarm-active')).toMatchObject({ active: 1 })
+  })
+
+  // Alarm.com answered discovery; there is simply nothing to read.
+  it('counts an account with every device ignored as reached', async () => {
+    const reached = jest.spyOn(AlarmComSignals.prototype, 'noteReached')
+    interceptSignIn()
+    interceptAccount()
+
+    await launch({
+      ignoredDeviceIds: [...partitionsFixture.data, ...sensorsFixture.data].map((device) => device.id),
+    })
+
+    expect(reached).toHaveBeenCalled()
+  })
+
+  it('does not count a failed first discovery as reaching Alarm.com', async () => {
+    const reached = jest.spyOn(AlarmComSignals.prototype, 'noteReached')
+    const unreachable = jest.spyOn(AlarmComSignals.prototype, 'noteUnreachable')
+    interceptSignIn()
+    nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').times(2).reply(200, systemFixture)
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).times(3).reply(503, 'unavailable')
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+
+    await launch({ ignoredDeviceIds: partitionsFixture.data.map((partition) => partition.id) })
+
+    const firstUnreachable = unreachable.mock.invocationCallOrder[0] ?? Infinity
+    const firstReached = reached.mock.invocationCallOrder[0] ?? -Infinity
+    expect(firstReached).toBeGreaterThan(firstUnreachable)
+  })
+
+  it('counts a sensor-only refresh that reads as reaching Alarm.com', async () => {
+    const reached = jest.spyOn(AlarmComSignals.prototype, 'noteReached')
+    interceptSignIn()
+    interceptAccount()
+
+    const platform = await launch()
+    const reachedBefore = reached.mock.calls.length
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+    platform.requestDeviceRefresh(FRONT_DOOR)
+
+    await waitFor(() => reached.mock.calls.length > reachedBefore, { description: 'the refresh to count as reached' })
   })
 
   it('does not page a 403, and leaves an active alarm in the store across shutdown', async () => {

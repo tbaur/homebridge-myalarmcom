@@ -115,6 +115,15 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   readonly #sensorLogs = new Map<SensorServiceKind, Logger>()
   /** Devices already reported as skipped, so an hourly rediscovery stays quiet. */
   readonly #reportedSkips = new Set<string>()
+  /**
+   * Devices the last discovery listed but Alarm.com returned no detail for.
+   *
+   * They have no handler, so later refreshes never read them. While any is
+   * unread, the alarm or smoke signal for its class is not cleared: a panel
+   * that has not been read is not known to be out of alarm.
+   */
+  #unreadPartitionIds = new Set<string>()
+  #unreadSensorIds = new Set<string>()
 
   #eventStream: EventStream | null = null
   #pollTimer: NodeJS.Timeout | null = null
@@ -453,6 +462,13 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       this.#config.ignoredDeviceIds,
     )
 
+    // Alarm.com answered, and there is nothing to read. Without this an
+    // account with every device ignored never counts as reached, and the
+    // outage signal pages minutes after every launch.
+    if (requestedPartitionIds.length === 0 && requestedSensorIds.length === 0) {
+      this.#signals?.noteReached()
+    }
+
     await this.#publishDevices(requestedPartitionIds, requestedSensorIds, reason, signal)
   }
 
@@ -508,6 +524,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
       reached ||= sensorIds.length > 0
     } finally {
+      this.#unreadPartitionIds = new Set(partitionIds.filter((id) => !readPartitions.has(id)))
+      this.#unreadSensorIds = new Set(sensorIds.filter((id) => !readSensors.has(id)))
       this.#recordDeviceSignals({
         partitionIds,
         readPartitions,
@@ -1109,8 +1127,9 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   /**
    * Write alarm and smoke from the devices actually read.
    *
-   * A device Alarm.com omitted stays out of the clear. Seeing an alarm or a
-   * tripped smoke detector still pages.
+   * A device Alarm.com omitted, in this read or in the last discovery, keeps
+   * its class out of the clear. Seeing an alarm or a tripped smoke detector
+   * still pages.
    *
    * `reached` means a read that went to Alarm.com returned. A read of an empty
    * id list sends no request, so it proves nothing: counting it let a sensor
@@ -1130,11 +1149,11 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     }
     const alarmActive = observedSignal(
       [...this.#partitions.values()].some((partition) => partition.hasActiveAlarm),
-      read.partitionIds.every((id) => read.readPartitions.has(id)),
+      this.#unreadPartitionIds.size === 0 && read.partitionIds.every((id) => read.readPartitions.has(id)),
     )
     const smokeActive = observedSignal(
       [...this.#sensors.values()].some((sensor) => sensor.kind === 'smoke' && sensor.isTriggered === true),
-      read.sensorIds.every((id) => read.readSensors.has(id)),
+      this.#unreadSensorIds.size === 0 && read.sensorIds.every((id) => read.readSensors.has(id)),
     )
     if (alarmActive !== undefined || smokeActive !== undefined) {
       signals.noteDevices({
