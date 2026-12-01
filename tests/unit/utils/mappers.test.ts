@@ -148,6 +148,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Closed',
       isTriggered: false,
       isAmbiguous: false,
+      isDisputed: false,
       isKnown: true,
     })
   })
@@ -159,6 +160,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Open',
       isTriggered: true,
       isAmbiguous: false,
+      isDisputed: false,
       isKnown: true,
     })
   })
@@ -170,6 +172,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Activated',
       isTriggered: true,
       isAmbiguous: false,
+      isDisputed: false,
       isKnown: true,
     })
   })
@@ -181,6 +184,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Idle',
       isTriggered: false,
       isAmbiguous: false,
+      isDisputed: false,
       isKnown: true,
     })
   })
@@ -192,6 +196,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Not Reset',
       isTriggered: false,
       isAmbiguous: false,
+      isDisputed: false,
       isKnown: true,
     })
   })
@@ -209,12 +214,14 @@ describe('toHomeKitSensorState', () => {
     expect(toHomeKitSensorState(sensorNamed('Glass Break'))).toBeUndefined()
   })
 
+  // The open/closed reading says open, so the tile shows open, never a guessed "closed".
   it('passes ambiguity through so the caller can warn about it', () => {
     const attributes: SensorAttributes = { ...sensorNamed('Front Door'), state: 1, openClosedStatus: 3 }
 
     expect(toHomeKitSensorState(attributes)).toMatchObject({
-      value: HomeKitContactState.CONTACT_DETECTED,
+      value: HomeKitContactState.CONTACT_NOT_DETECTED,
       isAmbiguous: true,
+      isDisputed: true,
       isKnown: true,
     })
   })

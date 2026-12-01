@@ -20,7 +20,7 @@ The plugin reads its configuration once, at startup. Every change needs a Homebr
 
 **`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored. HomeKit does not show the bypass, but the log warns and names each contact that HomeKit shows as open. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
 
-The warning and the refusal need an account with exactly one partition, counting any left out by `ignoredDeviceIds`. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm without either. A panel that will not arm over an open contact does not answer, and the request gives up after a minute. A contact that Alarm.com reports as bypassed does not stop the arm, but the warning still names it.
+The warning and the refusal need an account with exactly one partition, counting any left out by `ignoredDeviceIds`. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm without either. A panel that will not arm over an open contact does not answer, and the request gives up after a minute. A contact that Alarm.com reports as bypassed, or whose two readings disagree, does not stop the arm, but the warning still names it.
 
 **`includeUnmonitoredSensors`.** Sensors Alarm.com reports as unmonitored are hidden by default, because nobody is watching their readings. When you show them, HomeKit marks them inactive.
 
@@ -42,7 +42,7 @@ The warning and the refusal need an account with exactly one partition, counting
 
 - After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If startup stops, with `Initial discovery failed and will not be retried` in the log, the tiles stay that way until you fix the problem and restart Homebridge.
 - A device not read for 5 minutes, or for twice the poll interval if that is longer, shows "No Response" and a fault until it is read again. The log says so once.
-- A sensor state the plugin does not recognise falls back to Alarm.com's open/closed reading, and the log says so. If the plugin cannot interpret either, or the device changes type, the tile shows "No Response" and a fault.
+- A sensor state the plugin does not recognise falls back to Alarm.com's open/closed reading, and the log says so. If the state and the open/closed reading disagree, the tile shows the tripped one (open, motion or smoke), and the log says so. If the plugin cannot interpret either, or the device changes type, the tile shows "No Response" and a fault.
 - A panel state the plugin does not recognise shows "No Response" and a fault until Alarm.com reports a state it knows.
 
 **Triggered alarm.** During an alarm Alarm.com keeps reporting the arming mode, plus a separate alarm flag. The plugin shows the alarm.

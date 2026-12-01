@@ -206,7 +206,7 @@ describe('platform collaborator callbacks', () => {
 
       // Hallway Motion is activated in the fixture. Motion does not stop a
       // panel arming, so counting it would refuse arms that would have worked.
-      expect(platform.listOpenContacts()).toEqual([{ name: 'Kitchen Window', isBypassed: false }])
+      expect(platform.listOpenContacts()).toEqual([{ name: 'Kitchen Window', isBypassed: false, isDisputed: false }])
     })
 
     /**

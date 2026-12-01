@@ -95,6 +95,8 @@ export function createPlatformTestBed(
     openContacts?: string[]
     /** Open contacts that Alarm.com flags as bypassed. */
     bypassedContacts?: string[]
+    /** Contacts shown open whose two readings disagree. */
+    disputedContacts?: string[]
   } = {},
 ): PlatformTestBed {
   const commandPartition = jest.fn()
@@ -114,8 +116,9 @@ export function createPlatformTestBed(
     isSensorBypassAllowed: options.isSensorBypassAllowed ?? false,
     isHomeKitArmingAllowed: options.isHomeKitArmingAllowed ?? true,
     listOpenContacts: () => [
-      ...(options.openContacts ?? []).map((name) => ({ name, isBypassed: false })),
-      ...(options.bypassedContacts ?? []).map((name) => ({ name, isBypassed: true })),
+      ...(options.openContacts ?? []).map((name) => ({ name, isBypassed: false, isDisputed: false })),
+      ...(options.bypassedContacts ?? []).map((name) => ({ name, isBypassed: true, isDisputed: false })),
+      ...(options.disputedContacts ?? []).map((name) => ({ name, isBypassed: false, isDisputed: true })),
     ],
   } as unknown as MyAlarmComPlatform
 

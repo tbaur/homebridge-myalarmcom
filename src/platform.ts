@@ -75,6 +75,8 @@ export interface OpenContact {
   name: string
   /** Alarm.com's bypass flag, which is not yet checked on live hardware. */
   isBypassed: boolean
+  /** Whether its `state` and `openClosedStatus` disagree, so it may be shut. */
+  isDisputed: boolean
 }
 
 /**
@@ -331,7 +333,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
 
     return [...this.#sensors.values()]
       .filter((sensor) => sensor.isOpenContact)
-      .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed }))
+      .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed, isDisputed: sensor.isReadingDisputed }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }
 

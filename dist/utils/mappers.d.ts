@@ -100,6 +100,8 @@ export interface MappedSensorState {
     isTriggered: boolean;
     /** Set when the underlying reading was not conclusive. */
     isAmbiguous: boolean;
+    /** Set when `state` and `openClosedStatus` are both recognised and disagree. */
+    isDisputed: boolean;
     /** False when there was no usable reading at all; see {@link readSensorState}. */
     isKnown: boolean;
 }

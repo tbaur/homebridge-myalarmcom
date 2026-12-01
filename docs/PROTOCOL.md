@@ -154,7 +154,7 @@ Two further consequences for a client. Any deadline shorter than about 30 second
 
 The semantics are uniform, but the *label* Alarm.com displays is device-specific. State `1` renders as "Closed" on a contact sensor and as **"Not Reset"** on a smoke detector. Both are the resting state. A smoke detector sitting at state 1 is not faulted.
 
-**Verified, and not used by any public client.** Sensors also report `openClosedStatus`, which normalises across every device type: `2` at rest, `3` tripped. Across all nineteen sensors on the test account this held without exception, for contact, motion, and smoke alike. It is the cross-check that lets the plugin resolve a `state` value it has never seen before instead of defaulting to "safe".
+**Verified, and not used by any public client.** Sensors also report `openClosedStatus`, which normalises across every device type: `2` at rest, `3` tripped. Across all nineteen sensors on the test account this held without exception, for contact, motion, and smoke alike. It is the cross-check that lets the plugin resolve a `state` value it has never seen before instead of defaulting to "safe". When the two disagree, the plugin shows the tripped one.
 
 **Verified.** Battery reporting is `batteryLevelNull` and `batteryLevelClassification`. There is no `lowBattery` or `criticalBattery` flag on this payload. Both fields were `null` on every sensor tested, so there may be no battery data available at all on some hardware.
 

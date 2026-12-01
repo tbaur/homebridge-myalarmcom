@@ -436,9 +436,10 @@ class PartitionAccessory {
      * when the whole question is which one.
      *
      * A contact Alarm.com flags as bypassed does not cause a refusal, because a
-     * panel arms over a bypassed zone. The flag is not yet checked on live
-     * hardware, so it never keeps a contact out of the warning: a wrong flag
-     * costs at most the one-minute wait, never a silent bypass.
+     * panel arms over a bypassed zone. Nor does one whose two readings disagree,
+     * because it may be shut, and the panel knows. Neither is left out of the
+     * warning: the bypass flag is not yet checked on live hardware, and a wrong
+     * guess here should cost at most the one-minute wait, never a silent bypass.
      *
      * Asks {@link willBypassOpenSensors} rather than the setting, because the
      * setting alone is not enough for a bypass to happen. Waving the arm through
@@ -454,9 +455,11 @@ class PartitionAccessory {
             return;
         }
         const blocking = namesOf(open, false);
-        if (blocking.length < open.length) {
-            this.#log.debug(`${this.#name}: not refusing ${(0, mappers_1.toSecurityStateLabel)(target)} over `
-                + `${formatNameList(namesOf(open, true))}, which Alarm.com reports as bypassed`);
+        const unsure = namesOf(open, true);
+        if (unsure.length > 0) {
+            const isSingle = unsure.length === 1;
+            this.#log.debug(`${this.#name}: leaving ${formatNameList(unsure)} to the panel for ${(0, mappers_1.toSecurityStateLabel)(target)}, `
+                + `because Alarm.com flags ${isSingle ? 'it' : 'them'} as bypassed or ${isSingle ? 'its' : 'their'} readings disagree`);
         }
         if (blocking.length > 0) {
             this.#refuseArm(blocking, target, isBypassAllowed);
@@ -700,9 +703,11 @@ function formatNameList(names) {
     }
     return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
-/** The names of the open contacts Alarm.com does, or does not, flag as bypassed. */
-function namesOf(contacts, isBypassed) {
-    return contacts.filter((contact) => contact.isBypassed === isBypassed).map((contact) => contact.name);
+/** The names of the open contacts the panel may, or may not, arm over. */
+function namesOf(contacts, mayArmOver) {
+    return contacts
+        .filter((contact) => (contact.isBypassed || contact.isDisputed) === mayArmOver)
+        .map((contact) => contact.name);
 }
 /**
  * Say what a failed command means for the panel, in terms the user can act on.

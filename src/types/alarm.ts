@@ -162,6 +162,8 @@ export interface SensorReading {
   isTriggered: boolean
   /** True when `state` and `openClosedStatus` disagree, or `state` is unknown. */
   isAmbiguous: boolean
+  /** True when `state` and `openClosedStatus` are both recognised and disagree. */
+  isDisputed: boolean
   /**
    * False when neither `state` nor `openClosedStatus` is a value this plugin
    * recognises. Then `isTriggered` is not a reading at all, and showing it as
@@ -173,10 +175,14 @@ export interface SensorReading {
 /**
  * Resolve a sensor's raw reading.
  *
- * `state` is authoritative when recognised, with `openClosedStatus` used to
- * cover states this plugin has not seen. Disagreement is surfaced via
- * `isAmbiguous` rather than silently resolved, so the platform can log it
- * instead of guessing wrong in either direction.
+ * `isTriggered` is true if either field says tripped, and `openClosedStatus`
+ * also covers states this plugin has not seen. A disagreement sets
+ * `isAmbiguous` and `isDisputed` so the platform logs it. Letting `state` win
+ * showed "no smoke" while Alarm.com's own open/closed reading said the
+ * detector had tripped. A false "open" or "smoke" can be checked and cleared;
+ * a false "closed" or "no smoke" is the failure an alarm must not have.
+ *
+ * `label` stays Alarm.com's text for `state`, which is what its app shows.
  *
  * Arguments are typed `unknown` because they come from an API response parsed
  * without validation; a non-numeric value resolves to an ambiguous "Unknown"
@@ -200,7 +206,7 @@ export function readSensorState(
   // Nothing usable to fall back on. An unrecognised state with no normalised
   // reading is no reading at all, and is reported as unknown rather than at rest.
   if (!isOpenKnown) {
-    return { label, isTriggered: isStateTriggered, isAmbiguous: !isStateKnown, isKnown: isStateKnown }
+    return { label, isTriggered: isStateTriggered, isAmbiguous: !isStateKnown, isDisputed: false, isKnown: isStateKnown }
   }
 
   const isOpenTriggered = openClosedStatus === OpenClosedStatus.OPEN
@@ -208,13 +214,14 @@ export function readSensorState(
   // Unrecognised state: fall back to the normalised reading rather than
   // reporting a tripped smoke detector as safe.
   if (!isStateKnown) {
-    return { label, isTriggered: isOpenTriggered, isAmbiguous: true, isKnown: true }
+    return { label, isTriggered: isOpenTriggered, isAmbiguous: true, isDisputed: false, isKnown: true }
   }
 
   return {
     label,
-    isTriggered: isStateTriggered,
+    isTriggered: isStateTriggered || isOpenTriggered,
     isAmbiguous: isStateTriggered !== isOpenTriggered,
+    isDisputed: isStateTriggered !== isOpenTriggered,
     isKnown: true,
   }
 }

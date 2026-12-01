@@ -49,6 +49,14 @@ export declare class SensorAccessory {
      */
     get isBypassed(): boolean;
     /**
+     * Whether the latest read's `state` and `openClosedStatus` disagree.
+     *
+     * The tile shows the tripped one. The arming check does not refuse over it,
+     * for the same reason it does not refuse over a stale reading: the door may
+     * well be shut, and the panel knows.
+     */
+    get isReadingDisputed(): boolean;
+    /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.
      *

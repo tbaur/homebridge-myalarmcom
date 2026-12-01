@@ -76,7 +76,7 @@
         "title": "Allow arming with open sensors",
         "type": "boolean",
         "default": false,
-        "description": "Let an arming command bypass sensors that are open, rather than failing. The Alarm.com app asks you before bypassing; HomeKit gives the plugin no way to ask, so with this enabled, and a panel that offers bypass, an arm from Siri or the Home app can leave an open door unmonitored. HomeKit does not show the bypass. Left off, an arm over an open contact is refused at once. When the account has exactly one partition, the log names each contact that HomeKit shows as open, whether the arm bypasses it or is refused. A contact that Alarm.com reports as bypassed does not stop the arm."
+        "description": "Let an arming command bypass sensors that are open, rather than failing. The Alarm.com app asks you before bypassing; HomeKit gives the plugin no way to ask, so with this enabled, and a panel that offers bypass, an arm from Siri or the Home app can leave an open door unmonitored. HomeKit does not show the bypass. Left off, an arm over an open contact is refused at once. When the account has exactly one partition, the log names each contact that HomeKit shows as open, whether the arm bypasses it or is refused. A contact that Alarm.com reports as bypassed, or whose two readings disagree, does not stop the arm."
       },
       "allowHomeKitArming": {
         "title": "Allow HomeKit to arm and disarm",
