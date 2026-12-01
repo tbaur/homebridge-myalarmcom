@@ -67,6 +67,7 @@ describe('DiagnosticsReporter', () => {
       devices: () => ({ partitions: 1, sensors: 3, byType: { contact: 3 }, ignored: 0 }),
       pollingCadenceSec: () => 60,
       eventStreamExpected: () => true,
+      isStateStale: () => false,
     }
   })
 

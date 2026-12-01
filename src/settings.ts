@@ -294,14 +294,23 @@ export const MAX_LOGIN_FLOOR_WAIT_MS = 5 * MS_PER_SECOND
 export const POLL_CYCLE_DEADLINE_MS = 5 * MS_PER_MINUTE
 
 /**
- * Consecutive poll failures before the quiet transient-failure policy is
- * escalated to a warning.
+ * Consecutive failures before a debug summary of the run is logged.
  *
- * Individual retryable failures stay at debug so a blip is not alarming. But a
- * sustained outage logged only at debug means HomeKit silently goes stale with
- * nothing in the log at default level, which is the worst of both.
+ * Individual retryable failures stay at debug so a blip is not alarming. What
+ * a user sees at default log levels is the stale-state warning, which is keyed
+ * on time instead (see {@link STALE_STATE_MIN_MS}).
  */
 export const POLL_FAILURE_WARN_THRESHOLD = 3
+
+/**
+ * Least time without a successful full read before HomeKit is told the state
+ * is stale.
+ *
+ * The plugin uses twice the poll interval when that is longer, so a long
+ * interval the user chose does not mark a quiet house stale between polls.
+ * Equal to PagerDuty's outage grace, so the log and the page agree.
+ */
+export const STALE_STATE_MIN_MS = 5 * MS_PER_MINUTE
 
 /**
  * Base delay before retrying a failed initial device discovery.

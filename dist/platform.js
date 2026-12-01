@@ -111,6 +111,12 @@ class MyAlarmComPlatform {
     #hasWarnedAboutOutage = false;
     /** Last user-actionable failure reported loudly, so it is not repeated. */
     #lastReportedError = null;
+    /** When every device was last read successfully, by startup or a poll. */
+    #lastFullReadAt = 0;
+    /** Whether HomeKit is being told the state is too old to show. */
+    #isStateStale = false;
+    /** The most recent failure, so the stale warning can say what is wrong. */
+    #lastFailureDetail = null;
     /** The PagerDuty startup line is once per process, including discovery retries. */
     #hasLoggedPagerDutySupport = false;
     constructor(log, config, api) {
@@ -289,6 +295,7 @@ class MyAlarmComPlatform {
             }
             try {
                 await this.#discover({ reason: 'startup' });
+                this.#noteFullRead();
                 return true;
             }
             catch (error) {
@@ -785,6 +792,7 @@ class MyAlarmComPlatform {
         let didFail = false;
         try {
             devicesRefreshed = await this.#withCycleDeadline((signal) => this.#runRefreshCycle(isRediscoveryDue, signal));
+            this.#noteFullRead();
             if (devicesRefreshed > 0) {
                 this.#reportSuccess();
             }
@@ -794,6 +802,7 @@ class MyAlarmComPlatform {
             this.#reportFailure(isRediscoveryDue ? 'Rediscovery failed' : 'Poll failed', error);
         }
         finally {
+            this.#checkStaleness();
             this.#refreshAllInFlight = false;
             this.#diagnostics.pollCycle(didFail ? 0 : 1, didFail ? 1 : 0, Date.now() - started);
         }
@@ -846,6 +855,7 @@ class MyAlarmComPlatform {
     #reportFailure(context, error) {
         this.#noteSignalFailure(error);
         const detail = (0, sanitizers_1.sanitizeError)(error);
+        this.#lastFailureDetail = detail;
         // User-actionable problems are rare and never self-heal, so they are loud —
         // but only once per distinct problem. A rejected password re-raises on every
         // poll cycle without touching the network, which at the default interval was
@@ -886,6 +896,56 @@ class MyAlarmComPlatform {
         this.#hasWarnedAboutOutage = false;
         this.#lastReportedError = null;
     }
+    /**
+     * How long without a successful full read before the state counts as stale.
+     *
+     * Twice the poll interval, so one slow or failed poll is not enough, but at
+     * least {@link STALE_STATE_MIN_MS}.
+     */
+    get #staleAfterMs() {
+        return Math.max(settings_1.STALE_STATE_MIN_MS, 2 * this.#config.pollIntervalSeconds * settings_1.MS_PER_SECOND);
+    }
+    /**
+     * Tell HomeKit, and the log, once the last full read is too old to trust.
+     *
+     * Without this an outage left every tile showing its last value with no
+     * fault, indefinitely: "disarmed" or "no smoke" from hours ago looked exactly
+     * like the real thing. Keyed on time rather than on which error arrived, so
+     * it covers failures the circuit breaker never sees, such as sign-in being
+     * refused or throttled.
+     */
+    #checkStaleness() {
+        if (this.#isStateStale || this.#lastFullReadAt === 0 || this.#isShuttingDown) {
+            return;
+        }
+        const ageMs = Date.now() - this.#lastFullReadAt;
+        if (ageMs < this.#staleAfterMs) {
+            return;
+        }
+        this.#isStateStale = true;
+        this.#setAccessoriesStale(true);
+        const cause = this.#lastFailureDetail === null ? '' : ` (last error: ${this.#lastFailureDetail})`;
+        this.#log.warn(`Alarm.com has not been read for ${Math.round(ageMs / settings_1.MS_PER_MINUTE)} minutes${cause}. `
+            + 'HomeKit shows the panel and sensors as not responding until it is read again.');
+    }
+    /** Record a successful full read, and end a stale period if there was one. */
+    #noteFullRead() {
+        this.#lastFullReadAt = Date.now();
+        if (!this.#isStateStale) {
+            return;
+        }
+        this.#isStateStale = false;
+        this.#setAccessoriesStale(false);
+        this.#log.info('Alarm.com is being read again; HomeKit shows the current state.');
+    }
+    #setAccessoriesStale(isStale) {
+        for (const partition of this.#partitions.values()) {
+            partition.setStale(isStale);
+        }
+        for (const sensor of this.#sensors.values()) {
+            sensor.setStale(isStale);
+        }
+    }
     #buildDiagnosticsReaders() {
         return {
             clientStatus: () => this.client.getStatus(),
@@ -893,6 +953,7 @@ class MyAlarmComPlatform {
             devices: () => this.#collectDeviceGauges(),
             pollingCadenceSec: () => this.#config.pollIntervalSeconds,
             eventStreamExpected: () => this.#config.useEventStream,
+            isStateStale: () => this.#isStateStale,
         };
     }
     #collectDeviceGauges() {

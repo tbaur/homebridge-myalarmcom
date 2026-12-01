@@ -77,5 +77,13 @@ export declare class SensorAccessory {
      * because its type was unrecognised.
      */
     update(resource: Resource<SensorAttributes>): void;
+    /**
+     * Mark the last reading as too old to show, or current again.
+     *
+     * While stale, HomeKit reads answer "No Response" and StatusFault is raised,
+     * because "closed" or "no smoke" from an hour ago is not a safe answer. The
+     * platform decides when the reading is too old.
+     */
+    setStale(isStale: boolean): void;
 }
 //# sourceMappingURL=sensor.d.ts.map

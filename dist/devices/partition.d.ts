@@ -39,5 +39,14 @@ export declare class PartitionAccessory {
     updateName(displayName: string): void;
     /** Push fresh partition attributes into HomeKit. */
     update(resource: Resource<PartitionAttributes>): void;
+    /**
+     * Mark the last reading as too old to show, or current again.
+     *
+     * While stale, HomeKit reads answer "No Response" and StatusFault is raised.
+     * An old reading is no more trustworthy than none: a panel shown as disarmed
+     * from an hour ago is the false-safety signal {@link #requireDisplayedState}
+     * exists to prevent. The platform decides when the reading is too old.
+     */
+    setStale(isStale: boolean): void;
 }
 //# sourceMappingURL=partition.d.ts.map

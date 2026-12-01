@@ -36,6 +36,7 @@ function readSnapshot(readers) {
         status: readers.clientStatus(),
         ws: readers.wsStatus(),
         isEventStreamExpected: readers.eventStreamExpected(),
+        isStateStale: readers.isStateStale(),
     };
 }
 /** Accumulates diagnostics counters and renders heartbeat/snapshot reports. */
@@ -151,8 +152,9 @@ class DiagnosticsCollector {
     /**
      * Classify current health from live readers.
      *
-     * Degraded when the circuit breaker is open, the expected event stream has
-     * been down longer than the threshold, or the recent API error rate is high.
+     * Degraded when HomeKit is being told the state is stale, the circuit
+     * breaker is open, the expected event stream has been down longer than the
+     * threshold, or the recent API error rate is high.
      */
     rollup(readers, prefetched) {
         const reasons = [];
@@ -160,7 +162,10 @@ class DiagnosticsCollector {
         // and pacing snapshots, and both prune their timestamp arrays as a side
         // effect. `#buildReport` already has these, so it passes them in rather than
         // making every report do two full status builds.
-        const { status, ws, isEventStreamExpected } = prefetched ?? readSnapshot(readers);
+        const { status, ws, isEventStreamExpected, isStateStale } = prefetched ?? readSnapshot(readers);
+        if (isStateStale) {
+            reasons.push('stateStale');
+        }
         if (status.circuitBreaker.state === circuit_breaker_1.CircuitState.OPEN) {
             reasons.push('circuitBreakerOpen');
         }

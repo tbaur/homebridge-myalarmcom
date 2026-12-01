@@ -35,6 +35,10 @@ class SensorAccessory {
     #hasReportedAmbiguity = false;
     /** Clears a momentary event pulse if the confirming read never arrives. */
     #transientResetTimer = null;
+    /** Alarm.com's malfunction flag from the latest reading. */
+    #isMalfunctioning = undefined;
+    /** Set while the platform considers the last reading too old to show. */
+    #isStale = false;
     constructor(platform, accessory, kind, log) {
         this.#platform = platform;
         this.#accessory = accessory;
@@ -142,7 +146,7 @@ class SensorAccessory {
      * A sensor with no reading yet must not report "closed" or "no smoke".
      */
     #readPrimary() {
-        if (this.#isTriggered === null) {
+        if (this.#isStale || this.#isTriggered === null) {
             const { HapStatusError, HAPStatus } = this.#platform.api.hap;
             throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
         }
@@ -229,8 +233,31 @@ class SensorAccessory {
         // StatusActive is how HomeKit expresses "this sensor exists but is not
         // currently supervised", which is exactly what disabled monitoring means.
         this.#service.updateCharacteristic(Characteristic.StatusActive, attributes.isMonitoringEnabled !== false);
-        (0, status_fault_1.applyStatusFault)(this.#service, Characteristic, attributes.isMalfunctioning);
+        this.#isMalfunctioning = attributes.isMalfunctioning;
+        this.#applyFault();
         this.#logChange.report(name, mapped.label);
+    }
+    /**
+     * Mark the last reading as too old to show, or current again.
+     *
+     * While stale, HomeKit reads answer "No Response" and StatusFault is raised,
+     * because "closed" or "no smoke" from an hour ago is not a safe answer. The
+     * platform decides when the reading is too old.
+     */
+    setStale(isStale) {
+        if (this.#isStale === isStale) {
+            return;
+        }
+        this.#isStale = isStale;
+        this.#applyFault();
+    }
+    #applyFault() {
+        const { Characteristic } = this.#platform;
+        if (this.#isStale) {
+            this.#service.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
+            return;
+        }
+        (0, status_fault_1.applyStatusFault)(this.#service, Characteristic, this.#isMalfunctioning);
     }
 }
 exports.SensorAccessory = SensorAccessory;
