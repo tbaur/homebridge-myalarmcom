@@ -29,7 +29,7 @@ The development scripts in `scripts/` are not shipped. [scripts/README.md](scrip
 - **Strict everywhere.** TypeScript runs with the strict settings in `tsconfig.json`, and linting is type-aware, so a floating promise is an error. That matters in a codebase built from timers and background work.
 - **Remote data is untrusted.** Payloads are parsed without validation, so readers take `unknown` and check before use. Lookup tables keyed by remote values are `Map`s: an object literal resolves `"constructor"` to a function.
 - **Never take the bridge down.** Homebridge does not guard a platform constructor, and a throw there stops every plugin in the house. Config validation reports problems and leaves this platform off instead of throwing.
-- **Never show a guess as fact.** Stale state, and a sensor reading the plugin cannot interpret, answer "No Response" with a fault. An unrecognised panel state keeps the last state with a fault. Never fill in a safe-looking default ("disarmed", "closed", "no smoke"): on an alarm that is a false-safety signal.
+- **Never show a guess as fact.** A reading that is missing, stale or cannot be interpreted answers "No Response" with a fault. Never fill in a safe-looking default ("disarmed", "closed", "no smoke"): on an alarm that is a false-safety signal.
 - **One-way coupling.** `platform.ts` imports the accessories; the accessories import the platform only as a type. `consistent-type-imports` is an error so that cannot become a runtime cycle.
 - **Secrets never reach the log.** All logging goes through `createScopedLogger`, which redacts. The rules are in [SECURITY.md](SECURITY.md).
 
@@ -43,7 +43,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 - Never sign in sooner than `MIN_AUTH_INTERVAL_MIN` after a successful sign-in. The gap grows toward `authIntervalMinutes` only while sessions keep dying before a keep-alive confirms them.
 - Back off after a failed sign-in, doubling from a few seconds up to the same floor, and honour `Retry-After`. Sign-in bypasses the rate limiter and the breaker, so this is its only pacing. Neither the client's retry nor its session recovery tries a failed sign-in again within a request.
 - Stop for good once Alarm.com refuses the password or the two-factor cookie, whether at sign-in or on an API request. Only a restart signs in again.
-- Never sleep more than `MAX_LOGIN_FLOOR_WAIT_MS` inside a request. Refuse a longer wait with `LoginThrottledError` and let the caller retry on its own schedule.
+- Never wait out the sign-in floor inside a request for more than `MAX_LOGIN_FLOOR_WAIT_MS`. Refuse a longer wait with `LoginThrottledError` and let the caller retry on its own schedule.
 - When a request fails on an old session, discard only that session. A newer one may already have replaced it.
 
 **Reading**
@@ -57,7 +57,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 **Changing state**
 
 - Permission is checked before sending. Anything but a literal `hasPermissionToChangeState: true`, or `allowHomeKitArming` off, makes the tile display-only.
-- An arm over an open contact is refused before sending, when bypass is off and the account has one partition.
+- An arm over an open contact is refused before sending, unless the arm will bypass it (`allowSensorBypass` on and the panel offers bypass for that mode). The check runs only when HomeKit shows exactly one partition.
 - Commands are sent one at a time. A command never replays except after a plain 401, because a replay can arm twice.
 - A slow command is not a failed one. HomeKit is answered at `PARTITION_COMMAND_DEADLINE_MS`, the command keeps running up to `PARTITION_COMMAND_TIMEOUT_MS`, and the outcome is reconciled from a read.
 - A lost or unreadable reply is reported as unknown, never as done or as failed.
@@ -93,6 +93,7 @@ Supported Node versions are the `engines` field in `package.json`; CI runs every
 - Tests compile under the production strict settings, with unused locals and parameters allowed (`tsconfig.test.json`).
 - Coverage thresholds are in `jest.config.js`, globally and for `src/platform.ts`. They are a ratchet just under actual: raise them as coverage improves, never lower them to get a change through.
 - `tests/unit/config-schema.test.ts` checks that `config.schema.json` agrees with the code's bounds and defaults.
+- `tests/unit/docs-log-lines.test.ts` checks that each log line quoted in the Troubleshooting section of `docs/README-DETAILED.md` is still in `src/`. Change the doc in the same commit as the log message.
 - A bug fix gets a test that fails without the fix.
 - Jest runs serially, because several suites share module-level state and some integration suites wait out real time.
 

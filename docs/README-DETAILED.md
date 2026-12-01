@@ -18,9 +18,9 @@ The plugin reads its configuration once, at startup. Every change needs a Homebr
 
 **`allowHomeKitArming`.** HomeKit has no PIN prompt, so anyone who can control this accessory, including through Siri and automations, can arm and disarm the panel. Turn it off to keep the tile as a display. The Alarm.com login's own permission to change the arming state applies either way: a login without it gets a display-only tile too.
 
-**`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored, and only the Homebridge log says so. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
+**`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored, and neither HomeKit nor the log says that a sensor was bypassed. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
 
-That refusal needs an account with one partition. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm anyway. A panel that will not arm over an open contact does not answer, and the request gives up after a minute.
+That refusal needs exactly one partition in HomeKit. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm anyway. A panel that will not arm over an open contact does not answer, and the request gives up after a minute.
 
 **`includeUnmonitoredSensors`.** Sensors Alarm.com reports as unmonitored are hidden by default, because nobody is watching their readings. When you show them, HomeKit marks them inactive.
 
@@ -38,12 +38,12 @@ That refusal needs an account with one partition. With more than one, the plugin
 
 ## How the tiles behave
 
-**Unknown is flagged, never shown as safe.** The plugin will not show a plain "disarmed", "closed" or "no smoke" when it does not know.
+**Unknown means "No Response", never a guess.** The plugin will not show "disarmed", "closed" or "no smoke" when it does not know.
 
-- After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If Alarm.com rejects the sign-in at startup, or its sign-in page cannot be read, the tiles stay that way until you fix the problem and restart Homebridge. Other startup failures are retried on their own.
+- After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If startup stops, with `Initial discovery failed and will not be retried` in the log, the tiles stay that way until you fix the problem and restart Homebridge.
 - A device not read for 5 minutes, or for twice the poll interval if that is longer, shows "No Response" and a fault until it is read again. The log says so once.
 - A sensor state the plugin does not recognise falls back to Alarm.com's open/closed reading, and the log says so. If the plugin cannot interpret either, or the device changes type, the tile shows "No Response" and a fault.
-- A panel state the plugin does not recognise keeps the previous state and raises a fault.
+- A panel state the plugin does not recognise shows "No Response" and a fault until Alarm.com reports a state it knows.
 
 **Triggered alarm.** During an alarm Alarm.com keeps reporting the arming mode, plus a separate alarm flag. The plugin shows the alarm.
 
@@ -92,19 +92,19 @@ Alert summaries are fixed sentences. They name no zone, account or address.
 
 ## Troubleshooting
 
-Search the log for the quoted text. `N` and words in angle brackets stand for values that change.
+Search the log for the quoted text. `N`, `…` and words in angle brackets stand for values that change.
 
 - **`is not starting because its configuration is unusable`.** The errors just above it name each problem. Fix them and restart Homebridge. The rest of the bridge keeps running.
 - **`Initial discovery failed: … Retrying in Ns`.** Startup could not read Alarm.com, usually because of a network problem or an Alarm.com outage. The plugin keeps trying on its own.
 - **`Initial discovery failed and will not be retried`.** The line says why, and an earlier line usually says what to do. Fix the problem and restart Homebridge.
-- **`requires two-factor verification`.** The `twoFactorAuthenticationId` cookie is missing, expired, for a different account, or was copied from a sign-in where "remember/trust this device" was not ticked. That last one is the common case, because Alarm.com sets the cookie either way. Copy a fresh one ([AUTH.md](AUTH.md)) and restart Homebridge. The plugin does not sign in again until then.
-- **`rejected the configured username or password`.** Fix them and restart Homebridge. The plugin does not sign in again until then.
+- **`requires two-factor verification`.** The `twoFactorAuthenticationId` cookie is missing, expired, for a different account, or was copied from a sign-in where "remember/trust this device" was not ticked. That last one is the common case, because Alarm.com sets the cookie either way. Copy a fresh one ([AUTH.md](AUTH.md)) and restart Homebridge.
+- **`rejected the configured username or password`.** Fix them and restart Homebridge.
 - **`Could not find the login form fields`.** Alarm.com changed its sign-in page. Please open an issue.
 - **`issued a new two-factor trust token`.** Alarm.com did not accept the configured cookie and handed back a different one. Requests still work for now. Copy a fresh cookie before they stop.
 - **`Skipping "<name>"`.** That sensor is an unsupported type, or Alarm.com reports it as unmonitored (see `includeUnmonitoredSensors`). A device in `ignoredDeviceIds` is left out without a line of its own.
 - **`cannot change the arming state`** or **`HomeKit arming is turned off`.** The panel is display-only. Use a login that may arm and disarm, or turn `allowHomeKitArming` back on.
 - **`Did not send the request for "<name>"`.** An arm or disarm arrived before Alarm.com had been read since Homebridge started. Nothing was sent.
-- **`cannot reach <state> because`.** The arm was refused before sending, because a contact is open and no bypass will happen: `allowSensorBypass` is off, or the panel does not offer bypass for that mode. The line names the contacts and says which:
+- **`cannot reach <state> because`.** The arm was refused before sending, because a contact is open and no bypass will happen. The line names the contacts and what to do:
 
     ```
     Alarm Panel: cannot reach Armed Stay because Zone One is open. Close it, or turn on "Allow arming with open sensors" to have the panel bypass them.
@@ -115,11 +115,12 @@ Search the log for the quoted text. `N` and words in angle brackets stand for va
 - **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again.
 - **`could not reach <state>`.** The request was refused, or never sent. The line says which.
 - **`Alarm.com has not been read for N minutes`** or **`Alarm.com has not returned <names> for N minutes`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. `being read again` follows when they recover.
-- **`Circuit breaker CLOSED -> OPEN`.** Requests failed repeatedly, so the plugin stops sending them for 30 seconds at a time. A `-> CLOSED` line follows when Alarm.com answers again.
+- **`Circuit breaker CLOSED -> OPEN`.** Requests failed repeatedly, so the plugin has stopped sending them for now. A `-> CLOSED` line follows when Alarm.com answers again.
 - **`keep-alive failed repeatedly`.** The session was dropped after repeated failed keep-alives, and the next request signs in again. Usually a network blip.
 - **`no longer lists N devices that are in HomeKit`.** Several devices disappeared from Alarm.com's list at once. They are kept until a later check agrees. If you removed them at the panel, they go away on their own.
 - **`returned no detail for N device(s)`.** Alarm.com listed devices but did not describe them. Their tiles are kept, and show "No Response" if Alarm.com keeps leaving them out.
-- **`reported an arming state this plugin does not recognise`.** The tile keeps its last value and shows a fault. Please open an issue with the state number.
+- **`reported an arming state this plugin does not recognise`.** The panel tile shows "No Response" and a fault until Alarm.com reports a state the plugin knows. Please open an issue with the state number.
+- **`Poll failed`**, **`Rediscovery failed`** or **`Targeted refresh of N device(s) failed`.** A read failed in a way that will not clear on its own. The rest of the line is the error; search this list for it.
 - **`which this plugin does not recognise as a matched pair`.** A sensor sent a reading the plugin does not fully understand. The line says which value the tile shows. Please open an issue with the numbers in the line.
 - **`neither of which this plugin recognises`.** The plugin cannot interpret a sensor's reading, so the tile shows "No Response" and a fault until a usable reading arrives. Please open an issue with the numbers in the line.
 - **`is now reporting as a <kind> sensor`.** An Alarm.com device ID changed hardware type. Its tile shows "No Response" until you restart Homebridge, which publishes it again as the new type.
@@ -149,6 +150,7 @@ Reasons for `degraded`:
 | Reason | Meaning |
 | --- | --- |
 | `stateStale` | Some devices have not been read for long enough that HomeKit shows them as not responding. |
+| `sensorUnreadable` | A sensor sent a reading the plugin cannot interpret, so HomeKit shows it as not responding. |
 | `circuitBreakerOpen` | Requests are being refused locally after repeated failures. |
 | `webSocketDown` | The event stream is expected but has been down for over a minute. |
 | `apiErrorRateHigh` | More than half of recent requests failed. |

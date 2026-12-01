@@ -13,7 +13,7 @@ Puts your [Alarm.com](https://www.alarm.com) security panel and its contact, mot
 - Shows the panel's arming state, including a real "triggered" state during an alarm, and lets the Home app arm and disarm it. Turn off `allowHomeKitArming` for a display-only tile.
 - Shows contact, motion and smoke sensors.
 - Gets changes within seconds over Alarm.com's push event stream, and polls as a safety net.
-- Flags what it does not know. A tile whose state is unknown or too old shows a fault, so an old "disarmed" or "no smoke" never looks current. [How the tiles behave](docs/README-DETAILED.md#how-the-tiles-behave) has the detail.
+- Never shows a guess as fact. A tile whose state is unknown or too old shows "No Response" and a fault instead of a safe-looking value.
 - Treats your Alarm.com account carefully. Alarm.com locks accounts that sign in or poll too often, so the plugin keeps one session alive, paces its requests, and stops signing in if Alarm.com rejects your password or two-factor cookie.
 - Can page you through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty) when the panel is in alarm, a smoke detector trips, sign-in stops, or Alarm.com cannot be reached. Off by default.
 

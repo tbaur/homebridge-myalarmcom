@@ -22,7 +22,7 @@ Scrape each hidden field with a pattern bounded to a single tag (`name="X"[^>]*?
 
 If the account has two-factor authentication enabled, this POST must carry a `Cookie: twoFactorAuthenticationId=<value>` header. See [the cookie](#the-two-factor-cookie) below.
 
-Third, read the session cookies off the login **response**. Success is a redirect — `302` is what was observed. A `200` means the form re-rendered, which is how WebForms reports a rejected credential, so the intuitive success check is exactly backwards here. The plugin reads `200` as a rejected credential and `409` as a two-factor challenge. Any other status that is not a redirect is reported as an HTTP error, not as a rejected password. A redirect without the `afg` cookie is a failed sign-in too, because the API cannot be called without it.
+Third, read the session cookies off the login **response**. Success is a redirect, and `302` is what was observed. A `200` means the form re-rendered, which is how WebForms reports a rejected credential, so the intuitive success check is exactly backwards here. The plugin reads `200` as a rejected credential and `409` as a two-factor challenge. Any other status that is not a redirect is reported as an HTTP error, not as a rejected password. A redirect without the `afg` cookie is a failed sign-in too, because the API cannot be called without it.
 
 ### Only replay the login response's cookies
 
