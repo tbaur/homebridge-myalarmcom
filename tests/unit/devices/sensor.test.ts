@@ -410,6 +410,21 @@ describe('SensorAccessory', () => {
   })
 
   // "No smoke" from an hour ago is not a safe answer.
+  describe('isBypassed', () => {
+    // The arming check reads it separately, so an open contact stays open.
+    it('follows Alarm.com\'s flag on each read without hiding the open contact', () => {
+      const open = sensorNamed('Kitchen Window')
+      const accessory = mount(open, 'contact')
+
+      accessory.update(withAttributes(open, { isBypassed: true }))
+      expect(accessory.isBypassed).toBe(true)
+      expect(accessory.isOpenContact).toBe(true)
+
+      accessory.update(open)
+      expect(accessory.isBypassed).toBe(false)
+    })
+  })
+
   describe('when the platform marks the reading stale', () => {
     it('answers "No Response" and raises a fault until it is current again', async () => {
       const accessory = mount(sensorNamed('Upstairs Smoke'), 'smoke')
@@ -437,18 +452,6 @@ describe('SensorAccessory', () => {
       accessory.setStale(true)
 
       expect(accessory.isOpenContact).toBe(false)
-    })
-
-    // Bypassed at the panel, so the panel arms over it and so must the check.
-    it('does not count as an open contact while Alarm.com reports it bypassed', () => {
-      const open = sensorNamed('Kitchen Window')
-      const accessory = mount(open, 'contact')
-
-      accessory.update({ ...open, attributes: { ...open.attributes, isBypassed: true } })
-      expect(accessory.isOpenContact).toBe(false)
-
-      accessory.update(open)
-      expect(accessory.isOpenContact).toBe(true)
     })
 
     it('keeps the fault through a reading that arrives while still stale', () => {

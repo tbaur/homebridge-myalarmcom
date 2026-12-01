@@ -435,6 +435,11 @@ class PartitionAccessory {
      * The open sensors are named because "close the sensor" is not usable advice
      * when the whole question is which one.
      *
+     * A contact Alarm.com flags as bypassed does not cause a refusal, because a
+     * panel arms over a bypassed zone. The flag is not yet checked on live
+     * hardware, so it never keeps a contact out of the warning: a wrong flag
+     * costs at most the one-minute wait, never a silent bypass.
+     *
      * Asks {@link willBypassOpenSensors} rather than the setting, because the
      * setting alone is not enough for a bypass to happen. Waving the arm through
      * on the setting while the command builder withheld the flag left the setting
@@ -443,17 +448,28 @@ class PartitionAccessory {
      */
     #checkOpenContacts(attributes, target) {
         const open = this.#platform.listOpenContacts();
-        if (open.length === 0) {
-            return;
-        }
-        const isSingle = open.length === 1;
         const isBypassAllowed = this.#platform.isSensorBypassAllowed;
-        if (willBypassOpenSensors(attributes, target, isBypassAllowed)) {
-            this.#log.warn(`${this.#name}: ${formatNameList(open)} ${isSingle ? 'is' : 'are'} open, so the panel is asked `
-                + `to bypass ${isSingle ? 'it' : 'them'} for ${(0, mappers_1.toSecurityStateLabel)(target)}. `
-                + `${isSingle ? 'It' : 'They'} will not be monitored.`);
+        if (open.length > 0 && willBypassOpenSensors(attributes, target, isBypassAllowed)) {
+            this.#warnOfBypass(open.map((contact) => contact.name), target);
             return;
         }
+        const blocking = namesOf(open, false);
+        if (blocking.length < open.length) {
+            this.#log.debug(`${this.#name}: not refusing ${(0, mappers_1.toSecurityStateLabel)(target)} over `
+                + `${formatNameList(namesOf(open, true))}, which Alarm.com reports as bypassed`);
+        }
+        if (blocking.length > 0) {
+            this.#refuseArm(blocking, target, isBypassAllowed);
+        }
+    }
+    #warnOfBypass(open, target) {
+        const isSingle = open.length === 1;
+        this.#log.warn(`${this.#name}: ${formatNameList(open)} ${isSingle ? 'is' : 'are'} open, so the panel is asked `
+            + `to bypass ${isSingle ? 'it' : 'them'} for ${(0, mappers_1.toSecurityStateLabel)(target)}. `
+            + `${isSingle ? 'It' : 'They'} will not be monitored.`);
+    }
+    #refuseArm(open, target, isBypassAllowed) {
+        const isSingle = open.length === 1;
         // Which advice to give depends on why no bypass is coming. Telling someone
         // to switch on a setting they already switched on reads as the plugin not
         // listening, when the real answer is that their panel will not do it.
@@ -683,6 +699,10 @@ function formatNameList(names) {
         return names[0] ?? '';
     }
     return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+/** The names of the open contacts Alarm.com does, or does not, flag as bypassed. */
+function namesOf(contacts, isBypassed) {
+    return contacts.filter((contact) => contact.isBypassed === isBypassed).map((contact) => contact.name);
 }
 /**
  * Say what a failed command means for the panel, in terms the user can act on.

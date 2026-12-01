@@ -37,11 +37,17 @@ export declare class SensorAccessory {
      * worked. Unknown until the first reading, and unknown means no. A stale
      * reading is unknown too: refusing an arm because a door was open hours ago
      * names a fault that may not exist, so the panel is left to decide.
-     *
-     * A contact Alarm.com reports as bypassed does not count. Someone bypassed
-     * it at the panel, and the panel arms over it.
      */
     get isOpenContact(): boolean;
+    /**
+     * Whether Alarm.com's latest read flags this sensor as bypassed.
+     *
+     * Not yet checked on live hardware: a panel that bypassed two open windows
+     * changed neither their `state` nor their `openClosedStatus`, and whether
+     * this flag moved was not recorded. So it is used only to let an arm through
+     * that would otherwise be refused, never to leave a contact out of a warning.
+     */
+    get isBypassed(): boolean;
     /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.

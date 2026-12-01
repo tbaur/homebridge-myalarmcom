@@ -243,14 +243,15 @@ class MyAlarmComPlatform {
         return this.#config.allowHomeKitArming;
     }
     /**
-     * Names of contacts standing open, which a panel will not arm over.
+     * Contacts standing open, which a panel will not arm over unless they are
+     * bypassed.
      *
      * Empty unless the account has exactly one partition, counting any left out
      * of HomeKit by `ignoredDeviceIds`. Alarm.com reports sensors per system, not
      * per partition, so with several partitions there is no way to tell whether
      * an open door belongs to the one being armed, and refusing on that basis
      * would block an arm the panel would have accepted. Counting only the
-     * partitions in HomeKit missed exactly that case when one was ignored.
+     * partitions in HomeKit let a door on an ignored partition block the arm.
      *
      * Sorted so a message naming several of them reads the same way twice.
      */
@@ -260,8 +261,8 @@ class MyAlarmComPlatform {
         }
         return [...this.#sensors.values()]
             .filter((sensor) => sensor.isOpenContact)
-            .map((sensor) => sensor.name)
-            .sort();
+            .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed }))
+            .sort((a, b) => a.name.localeCompare(b.name));
     }
     /** Homebridge replays cached accessories here on startup. */
     configureAccessory(accessory) {

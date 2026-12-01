@@ -275,6 +275,8 @@ Two open windows were bypassed as part of the arm. Each emitted a `13` on arming
 
 That pair of events is also the only reliable signal that a bypass happened, given `hasOpenBypassableSensors` cannot be trusted (see [Commands](#commands)).
 
+**Not verified.** Sensors also carry an `isBypassed` flag, and whether it changed during that arm was not recorded. The plugin uses it only to skip refusing an arm over a contact the flag marks as bypassed. It never hides a contact from the bypass warning.
+
 ### The transient-state problem, and the narrow exception
 
 **Verified.** Hint-and-re-read alone has a real cost, found by testing rather than reasoning.

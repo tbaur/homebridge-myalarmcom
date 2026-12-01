@@ -68,7 +68,7 @@ export class SensorAccessory {
    * than the one published. The previous value is no longer known to hold.
    */
   #isUnreadable = false
-  /** Alarm.com's bypass flag from the latest read, set when a zone is bypassed at the panel. */
+  /** Alarm.com's `isBypassed` flag from the latest read. */
   #isBypassed = false
 
   constructor(
@@ -114,16 +114,21 @@ export class SensorAccessory {
    * worked. Unknown until the first reading, and unknown means no. A stale
    * reading is unknown too: refusing an arm because a door was open hours ago
    * names a fault that may not exist, so the panel is left to decide.
-   *
-   * A contact Alarm.com reports as bypassed does not count. Someone bypassed
-   * it at the panel, and the panel arms over it.
    */
   get isOpenContact(): boolean {
-    return this.#kind === 'contact'
-      && !this.#isStale
-      && !this.#isUnreadable
-      && !this.#isBypassed
-      && this.#isTriggered === true
+    return this.#kind === 'contact' && !this.#isStale && !this.#isUnreadable && this.#isTriggered === true
+  }
+
+  /**
+   * Whether Alarm.com's latest read flags this sensor as bypassed.
+   *
+   * Not yet checked on live hardware: a panel that bypassed two open windows
+   * changed neither their `state` nor their `openClosedStatus`, and whether
+   * this flag moved was not recorded. So it is used only to let an arm through
+   * that would otherwise be refused, never to leave a contact out of a warning.
+   */
+  get isBypassed(): boolean {
+    return this.#isBypassed
   }
 
   /**

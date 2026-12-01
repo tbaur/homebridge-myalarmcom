@@ -206,7 +206,7 @@ describe('platform collaborator callbacks', () => {
 
       // Hallway Motion is activated in the fixture. Motion does not stop a
       // panel arming, so counting it would refuse arms that would have worked.
-      expect(platform.listOpenContacts()).toEqual(['Kitchen Window'])
+      expect(platform.listOpenContacts()).toEqual([{ name: 'Kitchen Window', isBypassed: false }])
     })
 
     /**
@@ -216,7 +216,7 @@ describe('platform collaborator callbacks', () => {
      * accepted, and being unable to arm the house is a worse failure than the
      * wait this check exists to remove.
      */
-    function interceptTwoPartitions(): void {
+    function interceptTwoPartitions(answered = 2): void {
       nock.cleanAll()
       interceptSignIn()
       nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
@@ -239,7 +239,7 @@ describe('platform collaborator callbacks', () => {
         },
       })
       nock(BASE_URL).persist().get('/web/api/devices/partitions').query(true)
-        .reply(200, replyWithRequested([first, second]))
+        .reply(200, replyWithRequested([first, second].slice(0, answered)))
       nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
         .reply(200, replyWithRequested(sensorsFixture.data))
     }
@@ -258,6 +258,16 @@ describe('platform collaborator callbacks', () => {
       interceptTwoPartitions()
 
       const platform = await launch({ ignoredDeviceIds: ['1234567-128'] })
+
+      expect(api.registered.filter((accessory) => accessory.context.kind === 'partition')).toHaveLength(1)
+      expect(platform.listOpenContacts()).toEqual([])
+    })
+
+    // Listed but not yet described is still a second partition.
+    it('still answers with nothing when Alarm.com describes only one of two partitions', async () => {
+      interceptTwoPartitions(1)
+
+      const platform = await launch()
 
       expect(api.registered.filter((accessory) => accessory.context.kind === 'partition')).toHaveLength(1)
       expect(platform.listOpenContacts()).toEqual([])

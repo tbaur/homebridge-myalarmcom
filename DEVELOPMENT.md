@@ -57,7 +57,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 **Changing state**
 
 - Permission is checked before sending. Anything but a literal `hasPermissionToChangeState: true`, or `allowHomeKitArming` off, makes the tile display-only.
-- An arm over an open contact is refused before sending, unless the arm will bypass it (`allowSensorBypass` on and the panel offers bypass for that mode). A bypass is logged as a warning that names the contacts. The check runs only when the account has exactly one partition, ignored ones included, and skips contacts that Alarm.com reports as bypassed.
+- An arm over an open contact is refused before sending, unless the arm will bypass it (`allowSensorBypass` on and the panel offers bypass for that mode). A bypass is logged as a warning that names the contacts. The check runs only when the account has exactly one partition, ignored ones included. A contact that Alarm.com flags as bypassed does not cause a refusal, but is still named in the warning, because nobody has checked that flag on live hardware.
 - Commands are sent one at a time. A command never replays except after a plain 401, because a replay can arm twice.
 - A slow command is not a failed one. HomeKit is answered at `PARTITION_COMMAND_DEADLINE_MS`, the command keeps running up to `PARTITION_COMMAND_TIMEOUT_MS`, and the outcome is reconciled from a read.
 - A lost or unreadable reply is reported as unknown, never as done or as failed.
