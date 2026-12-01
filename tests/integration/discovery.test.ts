@@ -297,6 +297,65 @@ describe('discovering an Alarm.com account', () => {
     expect(command.isDone()).toBe(false)
   })
 
+  describe('when every sensor disappears from the list', () => {
+    const SYSTEM_WITHOUT_SENSORS = {
+      data: {
+        ...systemFixture.data,
+        relationships: { ...systemFixture.data.relationships, sensors: { data: [] } },
+      },
+    }
+
+    /** A sensor accessory Homebridge restored from its cache. */
+    function cachedFrontDoor(platform: MyAlarmComPlatform): unknown {
+      const cached = new api.platformAccessory('Front Door', api.hap.uuid.generate('myalarmcom-1234567-1'))
+      cached.context = { deviceId: '1234567-1', kind: 'contact', displayName: 'Front Door' }
+      platform.configureAccessory(cached as never)
+      return cached
+    }
+
+    function interceptPartitions(): void {
+      nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(partitionsFixture.data))
+    }
+
+    /**
+     * An empty sensor list is far more often a partial answer than a panel with
+     * every sensor removed, and believing it unregisters every sensor tile
+     * along with its room and automations. The first one is retried.
+     */
+    it('keeps the accessories when the second look lists the sensors again', async () => {
+      nock.cleanAll()
+      interceptSignIn()
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+      nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITHOUT_SENSORS)
+      nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITH_EVERY_SENSOR)
+      interceptPartitions()
+      nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+
+      const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+      const cached = cachedFrontDoor(platform)
+      api.emit('didFinishLaunching')
+      await waitForDiscovery()
+
+      expect(log.warnings.join('\n')).toMatch(/listed no sensors/)
+      expect(api.unregistered).not.toContain(cached)
+    })
+
+    it('believes it when a second look says the same', async () => {
+      nock.cleanAll()
+      interceptSignIn()
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+      nock(BASE_URL).get('/web/api/systems/systems/7654321').times(2).reply(200, SYSTEM_WITHOUT_SENSORS)
+      interceptPartitions()
+
+      const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+      const cached = cachedFrontDoor(platform)
+      api.emit('didFinishLaunching')
+      await waitForDiscovery()
+
+      expect(api.unregistered).toContain(cached)
+    })
+  })
+
   it('retries initial discovery after a transient failure and still reaches Ready', async () => {
     nock.cleanAll()
     interceptSignIn()

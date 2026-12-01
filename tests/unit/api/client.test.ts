@@ -190,12 +190,30 @@ describe('AlarmComClient', () => {
       const { client } = createClient()
       nock(BASE_URL)
         .get('/web/api/systems/systems/7654321')
-        .reply(200, { data: { id: '7654321', type: 'systems/system', attributes: {} } })
+        .reply(200, {
+          data: {
+            id: '7654321',
+            type: 'systems/system',
+            attributes: {},
+            relationships: { partitions: { data: [] }, sensors: { data: [] } },
+          },
+        })
 
       await expect(client.getSystemDevices('7654321')).resolves.toEqual({
         partitionIds: [],
         sensorIds: [],
       })
+    })
+
+    // A partial answer, not an empty system: read as "no devices", it
+    // unregistered every accessory and every automation built on them.
+    it('refuses a system that came back without its device list', async () => {
+      const { client } = createClient()
+      nock(BASE_URL)
+        .get('/web/api/systems/systems/7654321')
+        .reply(200, { data: { id: '7654321', type: 'systems/system', attributes: {} } })
+
+      await expect(client.getSystemDevices('7654321')).rejects.toThrow(SystemUnavailableError)
     })
 
     it('accepts a relationship holding a single linkage rather than a list', async () => {

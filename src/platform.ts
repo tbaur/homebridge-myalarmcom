@@ -34,7 +34,7 @@ import { DiagnosticsReporter } from './diagnostics/reporter'
 import { refuseUntilFirstRead } from './devices/awaiting-read'
 import { PartitionAccessory, type PartitionAccessoryContext } from './devices/partition'
 import { SensorAccessory, type SensorAccessoryContext } from './devices/sensor'
-import { ConfigurationError } from './errors'
+import { ConfigurationError, SystemUnavailableError } from './errors'
 import {
   KEEPALIVE_INTERVAL_MS,
   MANUFACTURER,
@@ -126,6 +126,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    */
   #unreadPartitionIds = new Set<string>()
   #unreadSensorIds = new Set<string>()
+  /**
+   * Categories the last discovery found emptied, waiting for a second look.
+   *
+   * See {@link #confirmEmptiedCategories}. `null` when nothing is waiting.
+   */
+  #unconfirmedEmptying: string | null = null
 
   #eventStream: EventStream | null = null
   #pollTimer: NodeJS.Timeout | null = null
@@ -462,6 +468,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     this.#systemId ??= await this.client.getSystemId(signal)
     const devices = await this.client.getSystemDevices(this.#systemId, signal)
 
+    this.#confirmEmptiedCategories(devices)
     this.#logInventory(devices, reason)
 
     // Pruned as soon as the authoritative list is in hand, before the detail
@@ -492,6 +499,39 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     }
 
     await this.#publishDevices(requestedPartitionIds, requestedSensorIds, reason, signal)
+  }
+
+  /**
+   * Hold off when a whole category of accessories comes back empty.
+   *
+   * One device missing is pruned at once, and should be. But an empty sensor
+   * or partition list is far more likely a partial answer than a panel
+   * stripped of every device, and acting on it unregisters every accessory in
+   * that category, with its room, name and automations. So the first empty
+   * answer is retried, and only a second one in a row is believed.
+   *
+   * @throws {SystemUnavailableError} The emptying has not been confirmed yet.
+   */
+  #confirmEmptiedCategories(devices: SystemDevices): void {
+    const kinds = [...this.#cachedAccessories.values()]
+      .map((accessory) => (accessory.context as Partial<AccessoryContext>).kind)
+    const emptied: string[] = []
+    if (devices.partitionIds.length === 0 && kinds.some((kind) => kind === 'partition')) {
+      emptied.push('partitions')
+    }
+    if (devices.sensorIds.length === 0 && kinds.some((kind) => kind !== undefined && kind !== 'partition')) {
+      emptied.push('sensors')
+    }
+
+    const signature = emptied.join(' and ')
+    if (signature === '' || signature === this.#unconfirmedEmptying) {
+      this.#unconfirmedEmptying = null
+      return
+    }
+    this.#unconfirmedEmptying = signature
+    throw new SystemUnavailableError(
+      `Alarm.com listed no ${signature} for this system. Keeping their accessories until a second check says the same.`,
+    )
   }
 
   #withoutIgnored(deviceIds: readonly string[]): string[] {

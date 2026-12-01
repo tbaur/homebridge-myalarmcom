@@ -366,6 +366,12 @@ class AlarmComClient {
     async getSystemDevices(systemId, signal) {
         const url = `${settings_1.SYSTEM_URL}${encodeURIComponent(systemId)}`;
         const response = await this.#request(url, signal ? { signal } : {});
+        // A system with no relationships at all is a partial answer, not a system
+        // with no devices. Read as "no devices", it unregistered every accessory,
+        // and with them every room, name and automation the user had set up.
+        if (!response?.data?.relationships) {
+            throw new errors_1.SystemUnavailableError('Alarm.com returned the system without its device list');
+        }
         return {
             partitionIds: readRelationshipIds(response.data, 'partitions'),
             sensorIds: readRelationshipIds(response.data, 'sensors'),

@@ -84,6 +84,12 @@ class MyAlarmComPlatform {
      */
     #unreadPartitionIds = new Set();
     #unreadSensorIds = new Set();
+    /**
+     * Categories the last discovery found emptied, waiting for a second look.
+     *
+     * See {@link #confirmEmptiedCategories}. `null` when nothing is waiting.
+     */
+    #unconfirmedEmptying = null;
     #eventStream = null;
     #pollTimer = null;
     #keepAliveTimer = null;
@@ -375,6 +381,7 @@ class MyAlarmComPlatform {
         const { reason, signal } = options;
         this.#systemId ??= await this.client.getSystemId(signal);
         const devices = await this.client.getSystemDevices(this.#systemId, signal);
+        this.#confirmEmptiedCategories(devices);
         this.#logInventory(devices, reason);
         // Pruned as soon as the authoritative list is in hand, before the detail
         // reads that can still fail. Leaving it to the end meant a failure part
@@ -398,6 +405,35 @@ class MyAlarmComPlatform {
             this.#signals?.noteReached();
         }
         await this.#publishDevices(requestedPartitionIds, requestedSensorIds, reason, signal);
+    }
+    /**
+     * Hold off when a whole category of accessories comes back empty.
+     *
+     * One device missing is pruned at once, and should be. But an empty sensor
+     * or partition list is far more likely a partial answer than a panel
+     * stripped of every device, and acting on it unregisters every accessory in
+     * that category, with its room, name and automations. So the first empty
+     * answer is retried, and only a second one in a row is believed.
+     *
+     * @throws {SystemUnavailableError} The emptying has not been confirmed yet.
+     */
+    #confirmEmptiedCategories(devices) {
+        const kinds = [...this.#cachedAccessories.values()]
+            .map((accessory) => accessory.context.kind);
+        const emptied = [];
+        if (devices.partitionIds.length === 0 && kinds.some((kind) => kind === 'partition')) {
+            emptied.push('partitions');
+        }
+        if (devices.sensorIds.length === 0 && kinds.some((kind) => kind !== undefined && kind !== 'partition')) {
+            emptied.push('sensors');
+        }
+        const signature = emptied.join(' and ');
+        if (signature === '' || signature === this.#unconfirmedEmptying) {
+            this.#unconfirmedEmptying = null;
+            return;
+        }
+        this.#unconfirmedEmptying = signature;
+        throw new errors_1.SystemUnavailableError(`Alarm.com listed no ${signature} for this system. Keeping their accessories until a second check says the same.`);
     }
     #withoutIgnored(deviceIds) {
         return deviceIds.filter((id) => !this.#config.ignoredDeviceIds.has(id));
