@@ -72,6 +72,35 @@ function buildBatchUrl(baseUrl, ids) {
 function isUsableId(value) {
     return typeof value === 'string' && value.length > 0;
 }
+/** Whether a parsed value is an object, not null, an array or a primitive. */
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+/** Whether a value has what every reader of a resource relies on: an id and attributes. */
+function isResource(value) {
+    return isRecord(value) && isUsableId(value.id) && isRecord(value.attributes);
+}
+/**
+ * The resources in a collection answer.
+ *
+ * A body of `null`, or a `data` that is not a list, used to throw a TypeError.
+ * That is not an Alarm.com error, so startup treated it as a defect in the
+ * plugin and stopped for good. An entry without an id or attributes is left
+ * out, so it counts as a device Alarm.com did not describe.
+ */
+function readCollection(response, url) {
+    if (!isRecord(response)) {
+        throw new errors_1.ApiParseError(`Alarm.com sent an empty or unreadable answer for ${(0, sanitizers_1.sanitizeUrl)(url)}`);
+    }
+    const data = response.data;
+    if (data === undefined || data === null) {
+        return [];
+    }
+    if (!Array.isArray(data)) {
+        throw new errors_1.ApiParseError(`Alarm.com sent device details in a form this plugin cannot read for ${(0, sanitizers_1.sanitizeUrl)(url)}`);
+    }
+    return data.filter((entry) => isResource(entry));
+}
 /** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
 function isLapsedSession(error) {
     return error instanceof errors_1.SessionExpiredError || error instanceof errors_1.ApiParseError;
@@ -86,21 +115,27 @@ function isRejectedOutright(error) {
     return error instanceof errors_1.SessionExpiredError;
 }
 /**
- * Extract the linkage list from a JSON:API relationship.
+ * The ids in a system's list of partitions or sensors, or null if the list
+ * cannot be read whole.
  *
- * Ids are filtered rather than trusted. Responses are parsed without runtime
- * validation, and a malformed linkage previously produced `[undefined]`, which
- * became the literal query parameter `ids[]=undefined` and a handler keyed on
- * the string `"undefined"`.
+ * A list that is missing, is neither a list nor a single linkage, or holds an
+ * entry without a usable id is a partial answer. Reading it as fewer devices removed the ones left out
+ * from HomeKit, with every room, name and automation bound to them, and a
+ * `null` entry threw a TypeError that stopped startup for good. Ids are checked
+ * rather than trusted: an id of `undefined` once became the query parameter
+ * `ids[]=undefined` and a handler keyed on the string `"undefined"`.
  */
-function readRelationshipIds(resource, name) {
-    const data = resource?.relationships?.[name]?.data;
-    const identifiers = Array.isArray(data)
-        ? data
-        : data
-            ? [data]
-            : [];
-    return identifiers.map((entry) => entry.id).filter(isUsableId);
+function readRelationshipIds(system, name) {
+    const relationships = isRecord(system) ? system.relationships : undefined;
+    const relationship = isRecord(relationships) ? relationships[name] : undefined;
+    const data = isRecord(relationship) ? relationship.data : undefined;
+    // A single linkage in place of a list is accepted; JSON:API allows it.
+    const entries = Array.isArray(data) ? data : isRecord(data) ? [data] : null;
+    if (entries === null) {
+        return null;
+    }
+    const ids = entries.map((entry) => (isRecord(entry) ? entry.id : undefined));
+    return ids.every(isUsableId) ? ids : null;
 }
 /** Reads and commands Alarm.com devices. */
 class AlarmComClient {
@@ -351,7 +386,7 @@ class AlarmComClient {
     /** Resolve the system this account has selected. */
     async getSystemId(signal) {
         const response = await this.#request(settings_1.IDENTITIES_URL, signal ? { signal } : {});
-        const identity = response.data?.[0];
+        const identity = Array.isArray(response?.data) ? response.data[0] : undefined;
         const selected = identity?.relationships?.selectedSystem?.data;
         if (!selected || Array.isArray(selected) || !isUsableId(selected.id)) {
             // Distinct from ConfigurationError, which means the *user's* config is
@@ -367,22 +402,17 @@ class AlarmComClient {
     async getSystemDevices(systemId, signal) {
         const url = `${settings_1.SYSTEM_URL}${encodeURIComponent(systemId)}`;
         const response = await this.#request(url, signal ? { signal } : {});
-        // A system without its partition or sensor list is a partial answer, not
-        // a system with no devices. Read as "no devices", it unregistered every
+        // A system without a whole partition and sensor list is a partial answer,
+        // not a system with no devices. Read as "no devices", it unregistered every
         // accessory, and with them every room, name and automation. An empty list
         // arrives as `data: []`, so a missing list is never the same thing.
-        const relationships = response?.data?.relationships;
-        const hasList = (name) => {
-            const data = relationships?.[name]?.data;
-            return data !== undefined && data !== null;
-        };
-        if (!response || !hasList('partitions') || !hasList('sensors')) {
-            throw new errors_1.SystemUnavailableError('Alarm.com returned the system without its device list');
+        const system = isRecord(response) ? response.data : undefined;
+        const partitionIds = readRelationshipIds(system, 'partitions');
+        const sensorIds = readRelationshipIds(system, 'sensors');
+        if (partitionIds === null || sensorIds === null) {
+            throw new errors_1.SystemUnavailableError('Alarm.com returned the system without its whole device list');
         }
-        return {
-            partitionIds: readRelationshipIds(response.data, 'partitions'),
-            sensorIds: readRelationshipIds(response.data, 'sensors'),
-        };
+        return { partitionIds, sensorIds };
     }
     /** Fetch a collection in batches the API will accept. */
     async #getBatched(baseUrl, ids, signal) {
@@ -393,8 +423,9 @@ class AlarmComClient {
         // Sequential, not parallel: concurrent bursts are what the pacing exists to
         // prevent, and discovery is not latency-sensitive.
         for (const chunk of chunkIds(ids)) {
-            const response = await this.#request(buildBatchUrl(baseUrl, chunk), signal ? { signal } : {});
-            results.push(...(response.data ?? []));
+            const url = buildBatchUrl(baseUrl, chunk);
+            const response = await this.#request(url, signal ? { signal } : {});
+            results.push(...readCollection(response, url));
         }
         return results;
     }
@@ -460,7 +491,12 @@ class AlarmComClient {
                 isSent = false;
                 return attempt();
             }, `during command [${tag}]`, isRejectedOutright);
-            return response.data;
+            // A 200 that is not a document cannot say whether the panel acted. It is
+            // reported as unknown, like a reply that is not JSON at all.
+            if (!isRecord(response)) {
+                throw new errors_1.ApiParseError(`Alarm.com accepted the command [${tag}], but its reply could not be read`);
+            }
+            return isResource(response.data) ? response.data : undefined;
         }
         catch (error) {
             throw isSent ? error : new errors_1.CommandNotSentError(error);
@@ -474,14 +510,16 @@ class AlarmComClient {
      */
     async getEventStreamToken() {
         const response = await this.#request(settings_1.WEBSOCKET_TOKEN_URL);
-        if (!response.value) {
+        const token = isRecord(response) ? response.value : undefined;
+        if (typeof token !== 'string' || token === '') {
             throw new errors_1.ApiParseError('Alarm.com did not return an event stream token');
         }
         // The endpoint is nested under metaData, not alongside the token.
-        const endpoint = response.metaData?.endpoint;
+        const metaData = isRecord(response) ? response.metaData : undefined;
+        const endpoint = isRecord(metaData) && typeof metaData.endpoint === 'string' ? metaData.endpoint : undefined;
         return endpoint
-            ? { token: response.value, endpoint }
-            : { token: response.value };
+            ? { token, endpoint }
+            : { token };
     }
     /** Diagnostics for the resilience layers. */
     getStatus() {

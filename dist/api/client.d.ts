@@ -100,7 +100,7 @@ export declare class AlarmComClient {
      * retry), matching read paths, so dead cookies do not fail a user command
      * that the next poll would have survived.
      */
-    commandPartition(partitionId: string, action: PartitionAction, options?: PartitionCommandOptions): Promise<Resource<PartitionAttributes>>;
+    commandPartition(partitionId: string, action: PartitionAction, options?: PartitionCommandOptions): Promise<Resource<PartitionAttributes> | undefined>;
     /**
      * Obtain a short-lived token for the push event stream.
      *
