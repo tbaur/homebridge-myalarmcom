@@ -369,8 +369,17 @@ export class SessionManager {
     }
   }
 
-  /** Discard the current session so the next call re-authenticates. */
-  invalidate(): void {
+  /**
+   * Discard the session so the next call re-authenticates.
+   *
+   * @param failed The session a request was refused with. When a newer one has
+   *   already replaced it, nothing is discarded: that request simply set out
+   *   before the re-login, and the same rule protects {@link touch}.
+   */
+  invalidate(failed?: Session): void {
+    if (failed !== undefined && failed !== this.#session) {
+      return
+    }
     this.#session = null
     this.#sessionVerifiedAt = 0
     this.#keepAliveFailures = 0

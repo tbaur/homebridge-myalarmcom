@@ -122,6 +122,16 @@ class AlarmComClient {
      * failed request into three sign-in attempts.
      */
     #signInFailures = new WeakSet();
+    /**
+     * The session each failed request was sent with.
+     *
+     * Recovery discards only that session. A request that set out before a
+     * re-login can fail on the old session after the new one is in place, and
+     * discarding the new one forced another sign-in inside the login floor,
+     * which refused it: every read, command and stream reconnect then failed
+     * until the floor passed.
+     */
+    #sessionOf = new WeakMap();
     constructor(options) {
         this.#sessionManager = options.sessionManager;
         this.#log = options.log;
@@ -226,6 +236,9 @@ class AlarmComClient {
                 return await this.#timedAttempt(() => this.#limiter.execute(() => this.#breaker.execute(() => this.#send(session, url, options)), signal));
             }
             catch (error) {
+                if (typeof error === 'object' && error !== null) {
+                    this.#sessionOf.set(error, session);
+                }
                 // Signed in, but the API refuses the trust cookie. Signing in again
                 // would get the same answer, so the session manager stops for good.
                 if (error instanceof errors_1.TwoFactorRequiredError) {
@@ -262,7 +275,7 @@ class AlarmComClient {
             const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error);
             if (isReplayable(error) && !isSignInFailure) {
                 this.#log.debug(`session rejected ${context}: re-authenticating once before giving up`);
-                this.#sessionManager.invalidate();
+                this.#sessionManager.invalidate(typeof error === 'object' && error !== null ? this.#sessionOf.get(error) : undefined);
                 return attempt();
             }
             throw error;
