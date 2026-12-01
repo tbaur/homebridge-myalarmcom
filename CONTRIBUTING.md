@@ -17,16 +17,9 @@ Thank you for your interest in contributing! This guide will help you get starte
 
 ## Development Workflow
 
-### Running Tests
+### Checks
 
-```bash
-npm test              # Run all tests with coverage
-npm run typecheck     # Typecheck src/ and the test project
-npm run lint          # Check code style
-npm run lint:fix      # Auto-fix style issues
-```
-
-Node 22 or newer for development, matching what `homebridge` 2.x requires. `nvm use` picks that up from `.nvmrc`. The published plugin promises `^22 || ^24 || ^26`, the same set Homebridge 2 supports, and CI verifies it by running the whole toolchain on each of the three. Node 20 was dropped when it went end-of-life, because Homebridge 2 cannot start on it.
+Run `npm run lint`, `npm run typecheck` and `npm test` before opening a pull request. The full command list, supported Node versions and testing rules are in [DEVELOPMENT.md](DEVELOPMENT.md#commands).
 
 ### Code Style
 
@@ -47,9 +40,9 @@ Probe output lands in `probe-output/`, which is git-ignored and must never be co
 
 ### Making Changes
 
-1. Create a feature branch:
+1. Create a branch named with the same type as your pull request title (`fix`, `feat`, `docs`, …):
    ```bash
-   git checkout -b feature/your-feature-name
+   git checkout -b fix/short-description
    ```
 2. Make your changes
 3. Add/update tests
@@ -89,7 +82,7 @@ Example: `feat: add night arming support for partitions`
 
 ## Adding Device Support
 
-See [DEVELOPMENT.md](DEVELOPMENT.md#adding-new-device-support) for details on adding support for new Alarm.com device types.
+See [DEVELOPMENT.md](DEVELOPMENT.md#adding-device-support) for details on adding support for new Alarm.com device types.
 
 ## Reporting Bugs
 

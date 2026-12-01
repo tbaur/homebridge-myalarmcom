@@ -7,144 +7,103 @@
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Expose your [Alarm.com](https://www.alarm.com) security panel and sensors in Apple HomeKit through Homebridge.
+Puts your [Alarm.com](https://www.alarm.com) security panel and its contact, motion and smoke sensors in Apple HomeKit through Homebridge.
 
-## Features
+## What it does
 
-### Device Support
-- **Security System:** panel arm / disarm when `allowHomeKitArming` is on (the default), including a true triggered-alarm state
-- **Contact, motion, and smoke sensors**
-- **Night arming** offered when the panel advertises `ArmedNight`, and still displayed when a panel is night-armed at its keypad
-- **Display-only tile:** turn off `allowHomeKitArming`, or use a login that cannot change arming state
+- Shows the panel's arming state, including a real "triggered" state during an alarm, and lets the Home app arm and disarm it. Turn off `allowHomeKitArming` for a display-only tile.
+- Shows contact, motion and smoke sensors.
+- Gets changes within seconds over Alarm.com's push event stream, and polls as a safety net.
+- Never shows a guess as fact. A tile whose state is unknown or too old shows "No Response" and a fault instead of a safe-looking value.
+- Treats your Alarm.com account carefully. Alarm.com locks accounts that sign in or poll too often, so the plugin keeps one session alive, paces its requests, and stops signing in if Alarm.com rejects your password or two-factor cookie.
+- Can page you through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty) when the panel is in alarm, a smoke detector trips, sign-in stops, or Alarm.com cannot be reached. Off by default.
+- Keeps secrets out of the log and sends nothing anywhere but Alarm.com.
 
-### Reliability
-- **Push events over WebSocket** (on by default), with polling as a safety net
-- **Session keepalive** instead of logging in on every cycle
-- **Paced requests:** one per second and 60 per minute, with floors on poll and re-auth intervals. Alarm.com locks accounts that misbehave
-- **Circuit breaker** during a sustained outage
-- **Hourly rediscovery** so sensors added or removed at the panel show up without a Homebridge restart
-- **Fail-closed mapping:** an unrecognised panel state keeps the previous tile and raises a fault
-- **Diagnostics** *(optional):* health heartbeats in the Homebridge log
-- **PagerDuty** *(optional, off by default):* page when the system is in alarm, a smoke detector is active, sign-in has stopped, or Alarm.com has been unreachable for 5 minutes
+## Quick start
 
-### Quality
-- **Jest suite** gated at 95% statements and 87% branches, against captured fixtures, no network
-- **Secret hygiene:** passwords, session cookies, and the two-factor cookie are redacted from every log line
-- **No analytics**
+1. **Install.** In the Homebridge UI, open Plugins and search for `myalarmcom`. Or run:
 
-Every option, log line, and troubleshooting step is in [Detailed documentation](docs/README-DETAILED.md).
+   ```bash
+   npm install -g homebridge-myalarmcom
+   ```
 
-## Quick Start
+2. **Get your credentials.** You need your Alarm.com username and password and, if two-factor is on (it should be), the `twoFactorAuthenticationId` browser cookie. That is a long cookie value, not a six-digit code. [docs/AUTH.md](docs/AUTH.md) shows how to copy it. Prefer a separate Alarm.com login for this plugin, with only the permissions it needs.
 
-### 1. Install
+3. **Configure.** Use the Homebridge UI, or add this to `config.json`:
 
-**Homebridge UI** (recommended): Plugins → Search `myalarmcom` → Install
+   ```json
+   {
+     "platforms": [
+       {
+         "platform": "MyAlarmCom",
+         "name": "MyAlarmCom",
+         "username": "you@example.com",
+         "password": "your-alarm-dot-com-password",
+         "twoFactorAuthenticationId": "the-cookie-value-you-copied"
+       }
+     ]
+   }
+   ```
 
-```bash
-npm install -g homebridge-myalarmcom
-```
+4. **Restart Homebridge.** Your panel and sensors appear in the Home app.
 
-### 2. Get credentials
+## Supported devices
 
-You need your Alarm.com username, password, and — if two-factor is enabled (it should be) — the `twoFactorAuthenticationId` browser cookie. That is a long cookie value, not a six-digit authenticator code.
+| Alarm.com device | HomeKit accessory |
+| --- | --- |
+| Partition (panel) | Security System |
+| Contact sensor (doors, windows, garage door position) | Contact Sensor |
+| Motion sensor | Motion Sensor |
+| Smoke detector | Smoke Sensor |
 
-How to capture it, and why to treat it like a password: [docs/AUTH.md](docs/AUTH.md).
+Lights, locks, thermostats, garage door openers, cameras and doorbells are not supported. They were left out on purpose rather than written blind against hardware nobody tested.
 
-Prefer a dedicated Alarm.com login for this plugin, with only the permissions you need.
+## Configuration
 
-### 3. Configure
-
-Use the Homebridge UI, or add the platform to `config.json`:
-
-```json
-{
-  "platforms": [
-    {
-      "platform": "MyAlarmCom",
-      "name": "MyAlarmCom",
-      "username": "you@example.com",
-      "password": "your-alarm-dot-com-password",
-      "twoFactorAuthenticationId": "the-cookie-value-you-copied"
-    }
-  ]
-}
-```
-
-### 4. Restart Homebridge
-
-Your panel and sensors appear in the Home app.
-
-## Supported Devices
-
-| Alarm.com device | HomeKit accessory | Notes |
+| Option | Default | What it does |
 | --- | --- | --- |
-| Partition (panel) | Security System | Arm/disarm when `allowHomeKitArming` is on, plus a triggered-alarm state |
-| Contact sensor | Contact Sensor | Doors, windows, garage door position |
-| Motion sensor | Motion Sensor | |
-| Smoke detector | Smoke Sensor | |
+| `name` | `MyAlarmCom` | Homebridge's log prefix. The plugin does not read it. |
+| `username` | — | **Required.** Your Alarm.com username, usually an email address. |
+| `password` | — | **Required.** Your Alarm.com password. |
+| `twoFactorAuthenticationId` | — | The browser cookie from [docs/AUTH.md](docs/AUTH.md). Required when two-factor is on. |
+| `pollIntervalSeconds` | `60` | How often to read every device. `60` to `86400`. |
+| `authIntervalMinutes` | `10` | How long a session may go without a confirming keep-alive before the plugin signs in again. `10` to `1440`. |
+| `useEventStream` | `true` | Get changes from Alarm.com's push event stream. Polling continues either way. |
+| `allowHomeKitArming` | `true` | Let the Home app arm and disarm. HomeKit has no PIN prompt. |
+| `allowSensorBypass` | `false` | Let an arm bypass open sensors instead of being refused. |
+| `includeUnmonitoredSensors` | `false` | Also show sensors Alarm.com reports as unmonitored. |
+| `ignoredDeviceIds` | `[]` | Alarm.com device IDs to leave out of HomeKit. |
+| `diagnosticsInterval` | `0` | Seconds between health lines in the log. `0` is off. |
+| `pagerdutySignals` | `false` | Send alarm, smoke, sign-in and outage conditions to homebridge-pagerduty. |
+| `debug` | `false` | Verbose logging. Also needs Homebridge Debug Mode. |
 
-Lights, locks, thermostats, garage door *openers*, cameras, and doorbells are not supported. They were left out on purpose, not written blind against untested hardware.
+What each option means in practice, and how bad values are handled: [configuration details](docs/README-DETAILED.md#configuration-details).
 
-## Configuration Options
+## Not working?
 
-`name` belongs to Homebridge, which uses it as the log prefix; this plugin never reads it. Everything else is validated at startup. Invalid configuration never takes the bridge down.
-
-| Option | Default | Description |
-| --- | --- | --- |
-| `name` | `MyAlarmCom` | Optional. Homebridge log prefix. |
-| `username` | — | **Required.** Alarm.com username, usually an email address. |
-| `password` | — | **Required.** Alarm.com password. |
-| `twoFactorAuthenticationId` | — | Browser cookie from [docs/AUTH.md](docs/AUTH.md). Required when 2FA is enabled. |
-| `pollIntervalSeconds` | `60` | Full state refresh. Clamped to `60`–`86400`. |
-| `authIntervalMinutes` | `10` | How long a session may go without a confirming keep-alive before the plugin signs in again. Also the longest gap between sign-ins when Alarm.com keeps dropping sessions. Clamped to `10`–`1440`. |
-| `useEventStream` | `true` | Subscribe to push events. Polling continues regardless. |
-| `allowHomeKitArming` | `true` | Let the Home app arm and disarm. HomeKit has no PIN prompt. Turn off for a display-only tile. |
-| `allowSensorBypass` | `false` | Let arming bypass open sensors instead of failing. Arms the house with that zone unmonitored, without asking. |
-| `includeUnmonitoredSensors` | `false` | Expose sensors Alarm.com reports as unmonitored (marked inactive). |
-| `ignoredDeviceIds` | `[]` | Device IDs to leave out of HomeKit. |
-| `diagnosticsInterval` | `0` | Seconds between health heartbeats; `0` off, else `30`–`86400`. |
-| `pagerdutySignals` | `false` | Page through homebridge-pagerduty. Off until turned on. See [PagerDuty](docs/README-DETAILED.md#pagerduty). |
-| `debug` | `false` | Verbose logging. Also requires Homebridge Debug Mode (`-D`). |
-
-Clamp rules, the unmonitored-sensor warning, and the `debug` flag are explained in the [detailed documentation](docs/README-DETAILED.md#full-configuration-reference).
-
-## Not Working?
-
-1. **`TwoFactorRequiredError`:** cookie missing, expired, or for a different account. Capture a fresh one ([docs/AUTH.md](docs/AUTH.md)) and restart.
-2. **Rejected username or password:** fix credentials before restarting repeatedly. Alarm.com locks accounts after failed sign-ins.
-3. **Sensor missing:** unsupported type, monitoring disabled, or listed in `ignoredDeviceIds`.
-4. **Panel is read-only:** the login cannot change arming state, or `allowHomeKitArming` is off.
-5. **Circuit breaker OPEN:** repeated failures, so requests are refused locally for 30 seconds at a time.
-
-The [full troubleshooting list](docs/README-DETAILED.md#troubleshooting) covers thirteen cases, how to collect a `Health:` log, and how to read that line.
+See [troubleshooting](docs/README-DETAILED.md#troubleshooting), which lists the log lines worth searching for and what each one means.
 
 ## Security
 
-This plugin holds your Alarm.com password and a long-lived two-factor bypass cookie in Homebridge's plaintext `config.json`. Secure the host, prefer a dedicated login, and never paste credentials into issues or logs.
+Homebridge keeps your Alarm.com password and the two-factor cookie in plain text in `config.json`. Anyone who can read that file can sign in as you. Secure the host, use a separate login, and never paste credentials into issues or logs. The plugin talks only to Alarm.com, over TLS, and sends no telemetry. Details: [SECURITY.md](SECURITY.md).
 
-Everything the plugin sends leaves for `https://www.alarm.com` and `wss://webskt.alarm.com:8443`. There is no telemetry.
-
-See [SECURITY.md](SECURITY.md) and [docs/AUTH.md](docs/AUTH.md).
-
-Alarm.com publishes no consumer API and can change or lock accounts without notice. This plugin paces itself accordingly. Do not try to work around those limits.
+Alarm.com publishes no consumer API and can change things or lock accounts without notice. Do not try to work around the plugin's pacing.
 
 ## Requirements
 
-- Node.js 22, 24, or 26
-- Homebridge 2.x
+- Node.js 22, 24 or 26
+- Homebridge 2
 - An Alarm.com account
 
-## More Info
+## More
 
-- [Detailed documentation](docs/README-DETAILED.md)
-- [Authentication](docs/AUTH.md)
-- [Protocol notes](docs/PROTOCOL.md)
-- [Development](DEVELOPMENT.md)
-- [Contributing](CONTRIBUTING.md)
+- [Detailed documentation](docs/README-DETAILED.md): configuration details, device behavior, PagerDuty, troubleshooting, diagnostics
+- [Authentication](docs/AUTH.md): copying the two-factor cookie
+- [Protocol notes](docs/PROTOCOL.md): what Alarm.com actually does, as measured
 - [Security policy](SECURITY.md)
+- [Development](DEVELOPMENT.md), [Contributing](CONTRIBUTING.md), [Development scripts](scripts/README.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)
-- [Development scripts](scripts/README.md)
-- [Report issues](https://github.com/tbaur/homebridge-myalarmcom/issues)
+- [Report an issue](https://github.com/tbaur/homebridge-myalarmcom/issues)
 
 ## Trademarks
 
@@ -154,4 +113,4 @@ homebridge-myalarmcom is an independent project. It is not affiliated with or en
 
 Copyright 2026 tbaur
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) file for details.
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.

@@ -7,7 +7,7 @@
 | Latest release   | ✅ Active support                 |
 | Anything earlier | ❌ Upgrade to the latest release  |
 
-While the plugin is pre-1.0, only the most recent release is supported. Fixes are shipped forward rather than backported.
+Only the most recent release is supported. Fixes ship forward and are not backported.
 
 ## Reporting a Vulnerability
 
@@ -52,8 +52,8 @@ This plugin implements:
 - **Request timeouts** - Every request has a bounded deadline covering the response *body*, not only its headers, so a stalled body read cannot wedge the poll loop. In-flight work is cancelled on shutdown
 - **Bounded backoff** - A server-supplied `Retry-After` is respected but capped, and floored against the computed backoff, so neither an implausible value nor clock skew can park a poll cycle or remove the delay entirely. The plugin's own computed backoff is clamped *after* jitter, so it cannot exceed the same ceiling
 - **No retry on rejected credentials** - Once Alarm.com refuses the password or the two-factor cookie, the plugin does not sign in again until Homebridge restarts, since repeated login attempts are what get accounts locked. Every *other* sign-in failure waits before the next attempt, and the wait doubles with each further failure, so an outage cannot turn into a stream of logins
-- **No replay of a command that may have been accepted** - A read may be retried after an unparseable response, because that usually means the session lapsed. An arming command may not: the plugin only raises that error after a `2xx`, so the panel very likely accepted the command, and a replay would arm twice
-- **No shell, no dynamic code, no writes to disk** - The plugin never spawns a process, never writes a file, and contains no `eval`. The only file it reads is its own `package.json`, for the version it reports in the `User-Agent` and in diagnostics. It has one runtime dependency (`ws`) and no install lifecycle scripts
+- **No replay of a command that may have been accepted** - A read may be retried after an unparseable response, because that usually means the session lapsed. An arming command may not: the plugin only raises that error after a `2xx`, so the panel may already have acted, and a replay could arm twice
+- **No shell, no dynamic code, almost no disk** - The plugin never spawns a process and contains no `eval`. It reads its own `package.json`, for the version it reports in the `User-Agent` and in diagnostics. The only file it writes is the homebridge-pagerduty signal store in Homebridge's storage directory, and only when `pagerdutySignals` is on; the store holds fixed alert sentences, never credentials. It has one runtime dependency (`ws`) and no install lifecycle scripts
 - **Dependency auditing** - `npm audit --omit=dev` runs on every push to `main` and every pull request; OSV-Scanner runs on pull requests, merge queues, pushes to `main`, and weekly. Every GitHub Action is pinned to a full commit SHA
 
 ## Credential Handling
@@ -77,7 +77,7 @@ Every request identifies itself as `homebridge-myalarmcom/<version>` in its `Use
 
 Nothing else: no telemetry, no analytics, no crash reporting, no third party.
 
-Outbound traffic is paced at **one request per second and 60 per minute**, with a 30-second ceiling on how long a caller will be made to wait before the request is refused outright. A circuit breaker opens after 5 failures within 5 minutes and then refuses requests locally for 30 seconds at a time. Failures within 15 seconds of each other count once, so one request retried three times against a fast-failing service is one signal rather than three; a request that fails by timing out takes longer than that and still counts each attempt, which opens the breaker sooner on a service that stops answering entirely.
+How outbound requests are paced, and when the circuit breaker refuses them, is in [How the plugin talks to Alarm.com](docs/README-DETAILED.md#how-the-plugin-talks-to-alarmcom).
 
 ## Account Lockout
 
@@ -103,7 +103,7 @@ This is an availability risk rather than a confidentiality one, but it is the fa
 
 ## Response Timeline
 
-This is a single-maintainer, pre-1.0 project, so these are best-effort targets rather than commitments:
+This is a single-maintainer project, so these are best-effort targets rather than commitments:
 
 - **Acknowledgment**: within a few days
 - **Initial assessment**: within about a week

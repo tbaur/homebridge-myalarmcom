@@ -52,7 +52,7 @@ module.exports = {
     // A ratchet set just under the current figures, not an aspiration. What is
     // still uncovered is the disabled-config construction path and a handful of
     // one-line collaborator callbacks; the ones that carry a message a user would
-    // see — the keep-alive tick and the stream-unavailable warning — are covered
+    // see — the keep-alive tick and the stream-unavailable line — are covered
     // by tests/unit/platform.callbacks.test.ts. Raise these as that improves;
     // never lower them to make a change pass.
     './src/platform.ts': {
