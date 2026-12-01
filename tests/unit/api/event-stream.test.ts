@@ -554,6 +554,22 @@ describe('EventStream', () => {
       expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
     })
 
+    // Alarm.com may close it first; that close belongs to the drop path alone.
+    it('leaves a socket that closed just before its expiry to the drop path', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockReturnValue(new Promise(() => undefined))
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS - 2_000)
+
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(3_000)
+
+      const debug = messagesAt(log, 'debug').join('\n')
+      expect(debug).not.toMatch(/outlived its token/)
+      expect(debug.match(/reconnecting to the event stream in/g)).toHaveLength(1)
+    })
+
     it('keeps a socket that a refresh replaced in time', async () => {
       jest.spyOn(Math, 'random').mockReturnValue(0)
       await startOpen()

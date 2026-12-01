@@ -246,8 +246,9 @@ export class EventStream {
     const socket = this.#socket
     this.#expiryTimer = setTimeout(() => {
       this.#expiryTimer = null
-      // Only the socket it was armed for. A reconnect in progress is not expired.
-      if (this.#socket === socket) {
+      // Only the socket it was armed for, and only while it is open. A socket
+      // that already closed is the drop path's, and a reconnect is not expired.
+      if (this.#socket === socket && socket?.readyState === WebSocket.OPEN) {
         this.#dropExpiredSocket()
       }
     }, WEBSOCKET_TOKEN_LIFETIME_MS)
@@ -826,6 +827,7 @@ export class EventStream {
     }
     this.#isConnecting = false
     this.#noteDisconnect()
+    this.#clearExpiryTimer()
     this.#log.debug(`event stream closed with code ${code}`)
     // Drop path owns the next connect. Cancel a pending proactive refresh or
     // refresh-retry so neither can race the backoff into a second socket.
