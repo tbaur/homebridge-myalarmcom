@@ -213,10 +213,11 @@ export declare const KEEPALIVE_INTERVAL_MS: number;
 /**
  * Longest the login floor will make a caller wait inline before giving up.
  *
- * The floor itself can be up to a day (`MAX_AUTH_INTERVAL_MIN`). Sleeping that
- * long inside `getSession()` blocks the poll cycle and any HomeKit arm/disarm
- * behind it, so beyond this bound the request is refused with a retryable error
- * carrying the remaining wait and the caller's own backoff decides what to do.
+ * The floor itself is minutes long, and longer when Alarm.com asks. Sleeping
+ * through that inside `getSession()` blocks the poll cycle and any HomeKit arm
+ * or disarm behind it, so beyond this bound the request is refused with a
+ * retryable error carrying the remaining wait, and the caller decides when to
+ * come back.
  */
 export declare const MAX_LOGIN_FLOOR_WAIT_MS: number;
 /**

@@ -50,7 +50,7 @@
         "description": "How often to re-read all device state. Allowed range 60–86400 (24h). Values outside that range are clamped."
       },
       "authIntervalMinutes": {
-        "title": "Re-authentication Interval (minutes)",
+        "title": "Session limit without keep-alive (minutes)",
         "type": "integer",
         "default": 10,
         "minimum": 10,
@@ -58,7 +58,7 @@
         "x-schema-form": {
           "type": "number"
         },
-        "description": "How long a session is reused before signing in again. Allowed range 10–1440 (24h). Values outside that range are clamped."
+        "description": "How long a session may go without a confirming keep-alive before the plugin signs in again. After a successful sign-in the plugin waits at least 10 minutes before the next, and longer, up to this value, if Alarm.com keeps dropping sessions. Allowed range 10–1440 (24h). Values outside that range are clamped."
       },
       "useEventStream": {
         "title": "Use push events",
