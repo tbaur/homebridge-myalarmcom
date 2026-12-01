@@ -10,6 +10,8 @@
 import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge'
 import {
   ApiParseError,
+  ApiResponseError,
+  CommandNotSentError,
   NetworkError,
   OperationAbortedError,
   ReadOnlyPartitionError,
@@ -41,7 +43,7 @@ import {
   toPartitionAction,
   toSecurityStateLabel,
 } from '../utils/mappers'
-import { sanitizeError } from '../utils/sanitizers'
+import { sanitizeError, sanitizeString } from '../utils/sanitizers'
 import type { MyAlarmComPlatform } from '../platform'
 
 /** What the platform stores on a partition accessory between restarts. */
@@ -60,12 +62,23 @@ type CommandOutcome = { isOk: true } | { isOk: false, error: unknown }
  * Not every failure means nothing happened. Alarm.com holds an arming request
  * open until the panel acknowledges, so a reply that is lost or unreadable can
  * belong to a command the panel carried out. Saying "could not reach" there
- * told the user an arm failed when the house may well be armed.
+ * told the user an arm failed when the house may well be armed. The reverse
+ * is not assumed either: an unreadable reply is as often a lapsed session as
+ * an acknowledgement, so nothing is reported as done without a read.
  */
 interface CommandFailure {
-  /** `refused`: not carried out. `unknown`: may or may not have been. `probably-done`: Alarm.com said yes. */
-  kind: 'refused' | 'unknown' | 'probably-done'
+  /** Whether the panel may have acted despite the failure. */
+  isOutcomeUnknown: boolean
   detail: string
+}
+
+/** The innermost reason in a chain of wrapped errors, without the request URL. */
+function rootCause(error: unknown): string {
+  let current: unknown = error
+  while (current instanceof Error && current.cause instanceof Error) {
+    current = current.cause
+  }
+  return current instanceof Error ? sanitizeString(current.message) : sanitizeError(current)
 }
 
 /**
@@ -712,9 +725,7 @@ export class PartitionAccessory {
 
     this.#settle(settled, attempt)
 
-    // Alarm.com said yes and only its reply was unreadable, so HomeKit is not
-    // told the arm failed: the pending target stands and the read-back decides.
-    if (!settled.isOk && describeCommandFailure(settled.error, 0).kind !== 'probably-done') {
+    if (!settled.isOk) {
       throw new this.#platform.api.hap.HapStatusError(
         settled.error instanceof TimeoutError
           ? this.#platform.api.hap.HAPStatus.OPERATION_TIMED_OUT
@@ -836,18 +847,12 @@ export class PartitionAccessory {
 
     if (!outcome.isOk) {
       const failure = describeCommandFailure(outcome.error, elapsedMs)
-      if (failure.kind === 'probably-done') {
-        // The pending target stays: the read-back below confirms it, or the
-        // settle window retires it with a "did not reach" line.
-        this.#log.warn(`${this.#name}: ${label} was very likely carried out — ${failure.detail}`)
-      } else {
-        this.#targetState = null
-        this.#log.error(
-          failure.kind === 'unknown'
-            ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
-            : `${this.#name}: could not reach ${label} — ${failure.detail}`,
-        )
-      }
+      this.#targetState = null
+      this.#log.error(
+        failure.isOutcomeUnknown
+          ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
+          : `${this.#name}: could not reach ${label} — ${failure.detail}`,
+      )
       // Read back even on failure. HomeKit may already have been told the
       // request was accepted, so the panel's real state is the only thing that
       // corrects the tile before the next poll comes round. Nothing can be
@@ -895,33 +900,43 @@ function formatNameList(names: readonly string[]): string {
  * the request is sent, so what reaches here is otherwise unexplained.
  */
 function describeCommandFailure(error: unknown, elapsedMs: number): CommandFailure {
-  if (error instanceof ApiParseError) {
-    return {
-      kind: 'probably-done',
-      detail: 'Alarm.com accepted the request but its reply could not be read. The next read will confirm.',
-    }
+  const checkTheApp = 'Check the Alarm.com app before retrying.'
+  if (error instanceof CommandNotSentError) {
+    return { isOutcomeUnknown: false, detail: `it was not sent (${rootCause(error)}).` }
   }
   if (error instanceof TimeoutError) {
     return {
-      kind: 'unknown',
-      detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. `
-        + 'The panel may still be acting on the request; check the Alarm.com app before retrying.',
+      isOutcomeUnknown: true,
+      detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. The panel may still be acting on the request. ${checkTheApp}`,
+    }
+  }
+  if (error instanceof ApiParseError) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `Alarm.com's reply could not be read, so whether the panel acted is unknown. ${checkTheApp}`,
     }
   }
   if (error instanceof NetworkError) {
     return {
-      kind: 'unknown',
-      detail: `the connection failed (${sanitizeError(error)}). `
-        + 'The panel may or may not have received the request; check the Alarm.com app before retrying.',
+      isOutcomeUnknown: true,
+      detail: `the connection failed (${rootCause(error)}) after the request was sent. ${checkTheApp}`,
     }
   }
   if (error instanceof OperationAbortedError) {
     return {
-      kind: 'unknown',
+      isOutcomeUnknown: true,
       detail: 'Homebridge stopped while the request was out. The panel may still act on it.',
     }
   }
-  return { kind: 'refused', detail: sanitizeError(error) }
+  // A gateway that gives up can do so while Alarm.com holds the request open
+  // for the panel, so the panel may still act. A 500 is the endpoint refusing.
+  if (error instanceof ApiResponseError && (error.status === 502 || error.status === 504)) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `Alarm.com's gateway gave up (HTTP ${error.status}) while the panel may still have been acting. ${checkTheApp}`,
+    }
+  }
+  return { isOutcomeUnknown: false, detail: sanitizeError(error) }
 }
 
 /**

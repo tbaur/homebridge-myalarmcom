@@ -153,7 +153,7 @@ Summaries are fixed sentences. They do not include a zone name, an account, or a
 14. **`issued a new two-factor trust token`.** The configured `twoFactorAuthenticationId` was not accepted and Alarm.com handed back a different one. Requests still work for now. Capture a fresh cookie ([AUTH.md](AUTH.md)) before they start failing.
 15. **`keep-alive failed repeatedly`.** Three consecutive session touches failed, so the session was discarded and the next request signs in again. Usually a network blip. Persistent occurrences point at an expired cookie.
 16. **`Alarm.com has not been read for N minutes`** or **`has not returned "<name>"`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. A matching `being read again` line follows when they recover.
-17. **`no confirmation for <state>`.** The reply to an arm or disarm was lost, so the plugin cannot tell whether the panel acted. Check the Alarm.com app before trying again. `was very likely carried out` means Alarm.com accepted the request but its reply could not be read; the next read confirms it.
+17. **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again. `could not reach <state>` means the command was refused or never sent.
 
 ## Collecting diagnostics
 

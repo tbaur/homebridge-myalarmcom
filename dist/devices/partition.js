@@ -16,6 +16,14 @@ const change_log_1 = require("./change-log");
 const status_fault_1 = require("./status-fault");
 const mappers_1 = require("../utils/mappers");
 const sanitizers_1 = require("../utils/sanitizers");
+/** The innermost reason in a chain of wrapped errors, without the request URL. */
+function rootCause(error) {
+    let current = error;
+    while (current instanceof Error && current.cause instanceof Error) {
+        current = current.cause;
+    }
+    return current instanceof Error ? (0, sanitizers_1.sanitizeString)(current.message) : (0, sanitizers_1.sanitizeError)(current);
+}
 /** A HomeKit security system backed by one Alarm.com partition. */
 class PartitionAccessory {
     #platform;
@@ -530,9 +538,7 @@ class PartitionAccessory {
             return;
         }
         this.#settle(settled, attempt);
-        // Alarm.com said yes and only its reply was unreadable, so HomeKit is not
-        // told the arm failed: the pending target stands and the read-back decides.
-        if (!settled.isOk && describeCommandFailure(settled.error, 0).kind !== 'probably-done') {
+        if (!settled.isOk) {
             throw new this.#platform.api.hap.HapStatusError(settled.error instanceof errors_1.TimeoutError
                 ? this.#platform.api.hap.HAPStatus.OPERATION_TIMED_OUT
                 : this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
@@ -633,17 +639,10 @@ class PartitionAccessory {
         }
         if (!outcome.isOk) {
             const failure = describeCommandFailure(outcome.error, elapsedMs);
-            if (failure.kind === 'probably-done') {
-                // The pending target stays: the read-back below confirms it, or the
-                // settle window retires it with a "did not reach" line.
-                this.#log.warn(`${this.#name}: ${label} was very likely carried out — ${failure.detail}`);
-            }
-            else {
-                this.#targetState = null;
-                this.#log.error(failure.kind === 'unknown'
-                    ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
-                    : `${this.#name}: could not reach ${label} — ${failure.detail}`);
-            }
+            this.#targetState = null;
+            this.#log.error(failure.isOutcomeUnknown
+                ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
+                : `${this.#name}: could not reach ${label} — ${failure.detail}`);
             // Read back even on failure. HomeKit may already have been told the
             // request was accepted, so the panel's real state is the only thing that
             // corrects the tile before the next poll comes round. Nothing can be
@@ -687,33 +686,43 @@ function formatNameList(names) {
  * the request is sent, so what reaches here is otherwise unexplained.
  */
 function describeCommandFailure(error, elapsedMs) {
-    if (error instanceof errors_1.ApiParseError) {
-        return {
-            kind: 'probably-done',
-            detail: 'Alarm.com accepted the request but its reply could not be read. The next read will confirm.',
-        };
+    const checkTheApp = 'Check the Alarm.com app before retrying.';
+    if (error instanceof errors_1.CommandNotSentError) {
+        return { isOutcomeUnknown: false, detail: `it was not sent (${rootCause(error)}).` };
     }
     if (error instanceof errors_1.TimeoutError) {
         return {
-            kind: 'unknown',
-            detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. `
-                + 'The panel may still be acting on the request; check the Alarm.com app before retrying.',
+            isOutcomeUnknown: true,
+            detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. The panel may still be acting on the request. ${checkTheApp}`,
+        };
+    }
+    if (error instanceof errors_1.ApiParseError) {
+        return {
+            isOutcomeUnknown: true,
+            detail: `Alarm.com's reply could not be read, so whether the panel acted is unknown. ${checkTheApp}`,
         };
     }
     if (error instanceof errors_1.NetworkError) {
         return {
-            kind: 'unknown',
-            detail: `the connection failed (${(0, sanitizers_1.sanitizeError)(error)}). `
-                + 'The panel may or may not have received the request; check the Alarm.com app before retrying.',
+            isOutcomeUnknown: true,
+            detail: `the connection failed (${rootCause(error)}) after the request was sent. ${checkTheApp}`,
         };
     }
     if (error instanceof errors_1.OperationAbortedError) {
         return {
-            kind: 'unknown',
+            isOutcomeUnknown: true,
             detail: 'Homebridge stopped while the request was out. The panel may still act on it.',
         };
     }
-    return { kind: 'refused', detail: (0, sanitizers_1.sanitizeError)(error) };
+    // A gateway that gives up can do so while Alarm.com holds the request open
+    // for the panel, so the panel may still act. A 500 is the endpoint refusing.
+    if (error instanceof errors_1.ApiResponseError && (error.status === 502 || error.status === 504)) {
+        return {
+            isOutcomeUnknown: true,
+            detail: `Alarm.com's gateway gave up (HTTP ${error.status}) while the panel may still have been acting. ${checkTheApp}`,
+        };
+    }
+    return { isOutcomeUnknown: false, detail: (0, sanitizers_1.sanitizeError)(error) };
 }
 /**
  * Choose the modifiers to send with an arming command.

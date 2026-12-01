@@ -13,8 +13,10 @@ import { PartitionAccessory, type PartitionAccessoryContext } from '../../../src
 import {
   ApiParseError,
   ApiResponseError,
+  CommandNotSentError,
   NetworkError,
   OperationAbortedError,
+  TimeoutError,
 } from '../../../src/errors'
 import type { PartitionAttributes, Resource } from '../../../src/types/alarm'
 import { HomeKitSecurityState, HomeKitSecurityTarget } from '../../../src/utils/mappers'
@@ -881,6 +883,17 @@ describe('PartitionAccessory', () => {
       expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
     })
 
+    it('says the panel may still be acting when Alarm.com does not reply in time', async () => {
+      const command = deferCommand()
+      await armPastTheDeadline()
+
+      command.reject(new TimeoutError('Request timed out after 60000ms'))
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(messagesAt(log, 'error').join('\n'))
+        .toMatch(/^Home: no confirmation for Armed Away — Alarm.com did not reply within [\d.]+s\. The panel may still be acting/)
+    })
+
     // The request was out when Homebridge stopped; the panel may still act on it.
     it('says the panel may still act when Homebridge stops mid-request', async () => {
       const command = deferCommand()
@@ -1097,29 +1110,59 @@ describe('PartitionAccessory', () => {
      * the user an arm failed when the house may well have been armed.
      */
     describe('when the outcome is not a refusal', () => {
-      it('keeps the pending target when Alarm.com said yes but its reply could not be read', async () => {
-        accessory.update(controllable)
+      // An unreadable reply is as often a lapsed session as an acknowledgement,
+      // so a disarm at the door must not be reported to Siri as done.
+      it.each([
+        [HomeKitSecurityTarget.AWAY_ARM, 'Armed Away'],
+        [HomeKitSecurityTarget.DISARM, 'Disarmed'],
+      ])('reports %p as unknown, and as failed to HomeKit, when the reply cannot be read', async (target, label) => {
+        accessory.update(withAttributes({ state: 3, hasPermissionToChangeState: true }))
         bed.commandPartition.mockRejectedValue(new ApiParseError('Alarm.com returned a non-JSON response'))
 
-        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).resolves.toBeUndefined()
+        await expect(requestTarget(target)).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
 
-        accessory.update(controllable)
-        expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
-          .toBe(HomeKitSecurityTarget.AWAY_ARM)
-        expect(messagesAt(log, 'warn').join('\n')).toMatch(/^Home: Armed Away was very likely carried out — /)
-        expect(messagesAt(log, 'error')).toEqual([])
+        expect(messagesAt(log, 'error').join('\n'))
+          .toMatch(new RegExp(`^Home: no confirmation for ${label} — Alarm.com's reply could not be read`))
         expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
       })
 
-      it('says the outcome is unknown when the connection fails', async () => {
+      it('says the outcome is unknown when the connection fails, naming only the root cause', async () => {
         accessory.update(controllable)
-        bed.commandPartition.mockRejectedValue(new NetworkError('socket hang up'))
+        bed.commandPartition.mockRejectedValue(new NetworkError(
+          'Request to https://www.alarm.com/web/api/devices/partitions/1234567-127/armAway failed: fetch failed',
+          { cause: new Error('other side closed') },
+        ))
 
         await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM))
           .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
 
+        const error = messagesAt(log, 'error').join('\n')
+        expect(error).toMatch(/^Home: no confirmation for Armed Away — the connection failed \(other side closed\) after the request was sent/)
+        expect(error).not.toContain('https://')
+        accessory.update(controllable)
+        expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
+          .toBe(HomeKitSecurityTarget.DISARM)
+        expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
+      })
+
+      // A gateway can give up while Alarm.com still holds the request for the panel.
+      it('says the outcome is unknown for a gateway timeout', async () => {
+        accessory.update(controllable)
+        bed.commandPartition.mockRejectedValue(new ApiResponseError(504, 'Alarm.com returned 504'))
+
+        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).rejects.toBeDefined()
+
+        expect(messagesAt(log, 'error').join('\n')).toMatch(/^Home: no confirmation for Armed Away — Alarm.com's gateway gave up \(HTTP 504\)/)
+      })
+
+      it('says could not reach when the command never left', async () => {
+        accessory.update(controllable)
+        bed.commandPartition.mockRejectedValue(new CommandNotSentError(new Error('Circuit breaker is open')))
+
+        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).rejects.toBeDefined()
+
         expect(messagesAt(log, 'error').join('\n'))
-          .toMatch(/^Home: no confirmation for Armed Away — the connection failed \(socket hang up\)\. The panel may or may not/)
+          .toMatch(/^Home: could not reach Armed Away — it was not sent \(Circuit breaker is open\)/)
       })
 
       it('still says could not reach for a refusal', async () => {

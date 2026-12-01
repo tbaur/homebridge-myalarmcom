@@ -193,6 +193,7 @@ class AlarmComClient {
         if (body !== undefined) {
             headers['Content-Type'] = settings_1.REQUEST_CONTENT_TYPE;
         }
+        options.onSend?.();
         const startedAt = Date.now();
         const response = await (0, http_1.httpRequest)(url, toTransportOptions(headers, options, this.#signal));
         const durationMs = Date.now() - startedAt;
@@ -441,14 +442,29 @@ class AlarmComClient {
         }
         const tag = nextRequestTag();
         this.#log.debug(`Sending "${action}" to partition ${partitionId} [${tag}]`);
+        // Whether the last attempt got as far as sending. A failure before that
+        // (sign-in, pacing, an open breaker) cannot have reached the panel, and
+        // the caller tells the user so instead of "check whether it happened".
+        let isSent = false;
         const attempt = this.#guardedAttempt(url, {
             method: 'POST',
             body,
             tag,
             timeoutMs: settings_1.PARTITION_COMMAND_TIMEOUT_MS,
+            onSend: () => {
+                isSent = true;
+            },
         });
-        const response = await this.#withSessionRecovery(attempt, `during command [${tag}]`, isRejectedOutright);
-        return response.data;
+        try {
+            const response = await this.#withSessionRecovery(() => {
+                isSent = false;
+                return attempt();
+            }, `during command [${tag}]`, isRejectedOutright);
+            return response.data;
+        }
+        catch (error) {
+            throw isSent ? error : new errors_1.CommandNotSentError(error);
+        }
     }
     /**
      * Obtain a short-lived token for the push event stream.
