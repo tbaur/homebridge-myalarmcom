@@ -67,6 +67,8 @@ export interface DiagnosticsReaders {
   pollingCadenceSec: () => number
   /** When false, a down WebSocket is not a degradation reason (polling only). */
   eventStreamExpected: () => boolean
+  /** Whether HomeKit is being told the last full read is too old to show. */
+  isStateStale: () => boolean
 }
 
 interface CollectorOptions {
@@ -95,6 +97,7 @@ interface ReaderSnapshot {
   status: ClientStatus
   ws: EventStreamStatus | null
   isEventStreamExpected: boolean
+  isStateStale: boolean
 }
 
 /** Read every reader exactly once. */
@@ -103,6 +106,7 @@ function readSnapshot(readers: DiagnosticsReaders): ReaderSnapshot {
     status: readers.clientStatus(),
     ws: readers.wsStatus(),
     isEventStreamExpected: readers.eventStreamExpected(),
+    isStateStale: readers.isStateStale(),
   }
 }
 
@@ -245,8 +249,9 @@ export class DiagnosticsCollector {
   /**
    * Classify current health from live readers.
    *
-   * Degraded when the circuit breaker is open, the expected event stream has
-   * been down longer than the threshold, or the recent API error rate is high.
+   * Degraded when HomeKit is being told the state is stale, the circuit
+   * breaker is open, the expected event stream has been down longer than the
+   * threshold, or the recent API error rate is high.
    */
   rollup(readers: DiagnosticsReaders, prefetched?: ReaderSnapshot): HealthRollup {
     const reasons: string[] = []
@@ -254,7 +259,11 @@ export class DiagnosticsCollector {
     // and pacing snapshots, and both prune their timestamp arrays as a side
     // effect. `#buildReport` already has these, so it passes them in rather than
     // making every report do two full status builds.
-    const { status, ws, isEventStreamExpected } = prefetched ?? readSnapshot(readers)
+    const { status, ws, isEventStreamExpected, isStateStale } = prefetched ?? readSnapshot(readers)
+
+    if (isStateStale) {
+      reasons.push('stateStale')
+    }
 
     if (status.circuitBreaker.state === CircuitState.OPEN) {
       reasons.push('circuitBreakerOpen')

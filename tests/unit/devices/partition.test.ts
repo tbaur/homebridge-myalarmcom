@@ -79,6 +79,49 @@ describe('PartitionAccessory', () => {
     bed.commandPartition.mockResolvedValue(livePartition)
   })
 
+  /**
+   * A reading from long ago is no more trustworthy than none. A panel shown as
+   * disarmed from an hour back looks exactly like one that is disarmed now.
+   */
+  describe('when the platform marks the reading stale', () => {
+    function faultValue(): unknown {
+      return characteristicValue(service(), Characteristic.StatusFault)
+    }
+
+    it('answers "No Response" and raises a fault', async () => {
+      accessory.update(withAttributes({ state: 1 }))
+
+      accessory.setStale(true)
+
+      await expect(service().getCharacteristic(Characteristic.SecuritySystemCurrentState).handleGetRequest())
+        .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+      await expect(targetCharacteristic().handleGetRequest())
+        .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+      expect(faultValue()).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+    })
+
+    it('keeps the fault through a reading that arrives while still stale', () => {
+      accessory.setStale(true)
+      accessory.update(withAttributes({ state: 1 }))
+
+      expect(faultValue()).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+    })
+
+    it('answers again, with Alarm.com\'s own fault flag, once current', async () => {
+      accessory.update(withAttributes({ state: 3, isMalfunctioning: true }))
+      accessory.setStale(true)
+
+      accessory.setStale(false)
+
+      await expect(service().getCharacteristic(Characteristic.SecuritySystemCurrentState).handleGetRequest())
+        .resolves.toBe(HomeKitSecurityState.AWAY_ARM)
+      expect(faultValue()).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+
+      accessory.update(withAttributes({ state: 3, isMalfunctioning: false }))
+      expect(faultValue()).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+  })
+
   describe('publishing the service', () => {
     it('publishes a security system named after the partition', () => {
       expect(service().UUID).toBe(Service.SecuritySystem.UUID)

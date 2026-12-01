@@ -123,6 +123,8 @@ export class PartitionAccessory {
   #hasReportedAlarm = false
   /** Inputs behind the characteristic props, so they are only reapplied on change. */
   #propsSignature: string | null = null
+  /** Set while the platform considers the last reading too old to show. */
+  #isStale = false
 
   constructor(
     platform: MyAlarmComPlatform,
@@ -185,6 +187,11 @@ export class PartitionAccessory {
   /** The panel's name, falling back to its ID when Alarm.com omits one. */
   get #name(): string {
     return this.#attributes?.description ?? this.deviceId
+  }
+
+  /** The panel's name, for messages about it. */
+  get name(): string {
+    return this.#name
   }
 
   /**
@@ -265,6 +272,9 @@ export class PartitionAccessory {
    * that cached value by HAP, undoing it.
    */
   #requireDisplayedState(): number {
+    if (this.#isStale) {
+      throw new this.#platform.api.hap.HapStatusError(this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    }
     const displayedState = this.#displayedState()
     if (displayedState === undefined) {
       throw new this.#platform.api.hap.HapStatusError(this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
@@ -420,9 +430,38 @@ export class PartitionAccessory {
       )
     }
 
-    applyStatusFault(this.#service, Characteristic, attributes.isMalfunctioning)
+    this.#applyFault()
 
     this.#logChange.report(this.#name, toSecurityStateLabel(displayedState))
+  }
+
+  /**
+   * Mark the last reading as too old to show, or current again.
+   *
+   * While stale, HomeKit reads answer "No Response" and StatusFault is raised.
+   * An old reading is no more trustworthy than none: a panel shown as disarmed
+   * from an hour ago is the false-safety signal {@link #requireDisplayedState}
+   * exists to prevent. The platform decides when the reading is too old.
+   */
+  setStale(isStale: boolean): void {
+    if (this.#isStale === isStale) {
+      return
+    }
+    this.#isStale = isStale
+    this.#applyFault()
+  }
+
+  /** StatusFault from what is known: stale, unrecognised, or Alarm.com's own flag. */
+  #applyFault(): void {
+    const { Characteristic } = this.#platform
+    if (this.#isStale || this.#displayedState() === undefined) {
+      this.#service.updateCharacteristic(
+        Characteristic.StatusFault,
+        Characteristic.StatusFault.GENERAL_FAULT,
+      )
+      return
+    }
+    applyStatusFault(this.#service, Characteristic, this.#attributes?.isMalfunctioning)
   }
 
   /**

@@ -51,6 +51,10 @@ export class SensorAccessory {
   #hasReportedAmbiguity = false
   /** Clears a momentary event pulse if the confirming read never arrives. */
   #transientResetTimer: NodeJS.Timeout | null = null
+  /** Alarm.com's malfunction flag from the latest reading. */
+  #isMalfunctioning: boolean | undefined = undefined
+  /** Set while the platform considers the last reading too old to show. */
+  #isStale = false
 
   constructor(
     platform: MyAlarmComPlatform,
@@ -92,10 +96,12 @@ export class SensorAccessory {
    *
    * Only contacts. An active motion sensor does not prevent arming, and neither
    * does a smoke detector, so counting them would refuse arms that would have
-   * worked. Unknown until the first reading, and unknown means no.
+   * worked. Unknown until the first reading, and unknown means no. A stale
+   * reading is unknown too: refusing an arm because a door was open hours ago
+   * names a fault that may not exist, so the panel is left to decide.
    */
   get isOpenContact(): boolean {
-    return this.#kind === 'contact' && this.#isTriggered === true
+    return this.#kind === 'contact' && !this.#isStale && this.#isTriggered === true
   }
 
   /**
@@ -179,7 +185,7 @@ export class SensorAccessory {
    * A sensor with no reading yet must not report "closed" or "no smoke".
    */
   #readPrimary(): SensorCharacteristicValue {
-    if (this.#isTriggered === null) {
+    if (this.#isStale || this.#isTriggered === null) {
       const { HapStatusError, HAPStatus } = this.#platform.api.hap
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     }
@@ -293,8 +299,36 @@ export class SensorAccessory {
       attributes.isMonitoringEnabled !== false,
     )
 
-    applyStatusFault(this.#service, Characteristic, attributes.isMalfunctioning)
+    this.#isMalfunctioning = attributes.isMalfunctioning
+    this.#applyFault()
 
     this.#logChange.report(name, mapped.label)
+  }
+
+  /**
+   * Mark the last reading as too old to show, or current again.
+   *
+   * While stale, HomeKit reads answer "No Response" and StatusFault is raised,
+   * because "closed" or "no smoke" from an hour ago is not a safe answer. The
+   * platform decides when the reading is too old.
+   */
+  setStale(isStale: boolean): void {
+    if (this.#isStale === isStale) {
+      return
+    }
+    this.#isStale = isStale
+    this.#applyFault()
+  }
+
+  #applyFault(): void {
+    const { Characteristic } = this.#platform
+    if (this.#isStale) {
+      this.#service.updateCharacteristic(
+        Characteristic.StatusFault,
+        Characteristic.StatusFault.GENERAL_FAULT,
+      )
+      return
+    }
+    applyStatusFault(this.#service, Characteristic, this.#isMalfunctioning)
   }
 }

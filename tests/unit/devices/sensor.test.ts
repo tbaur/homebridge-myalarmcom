@@ -308,6 +308,46 @@ describe('SensorAccessory', () => {
     })
   })
 
+  // "No smoke" from an hour ago is not a safe answer.
+  describe('when the platform marks the reading stale', () => {
+    it('answers "No Response" and raises a fault until it is current again', async () => {
+      const accessory = mount(sensorNamed('Upstairs Smoke'), 'smoke')
+      accessory.update(sensorNamed('Upstairs Smoke'))
+
+      accessory.setStale(true)
+
+      await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+        .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+      expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+
+      accessory.setStale(false)
+
+      await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+        .resolves.toBe(Characteristic.SmokeDetected.SMOKE_NOT_DETECTED)
+      expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    // An old "open" would refuse an arm over a door that may well be shut now.
+    it('does not count as an open contact while stale', () => {
+      const accessory = mount(sensorNamed('Kitchen Window'), 'contact')
+      accessory.update(sensorNamed('Kitchen Window'))
+      expect(accessory.isOpenContact).toBe(true)
+
+      accessory.setStale(true)
+
+      expect(accessory.isOpenContact).toBe(false)
+    })
+
+    it('keeps the fault through a reading that arrives while still stale', () => {
+      const accessory = mount(sensorNamed('Front Door'), 'contact')
+      accessory.setStale(true)
+
+      accessory.update(sensorNamed('Front Door'))
+
+      expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+    })
+  })
+
   describe('answering a HomeKit read', () => {
     // "Closed" or "no smoke" is not a safe guess for a sensor nobody has read.
     it('answers "No Response" before the first reading', async () => {

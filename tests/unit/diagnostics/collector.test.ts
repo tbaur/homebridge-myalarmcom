@@ -41,6 +41,7 @@ interface MutableReaders {
   rateLimiterRemaining: { value: number }
   hasSession: { value: boolean }
   eventStreamExpected: { value: boolean }
+  isStateStale: { value: boolean }
 }
 
 const makeReaders = (): MutableReaders => {
@@ -57,6 +58,7 @@ const makeReaders = (): MutableReaders => {
   const rateLimiterRemaining = { value: 50 }
   const hasSession = { value: true }
   const eventStreamExpected = { value: true }
+  const isStateStale = { value: false }
 
   const readers: DiagnosticsReaders = {
     clientStatus: () => ({
@@ -73,6 +75,7 @@ const makeReaders = (): MutableReaders => {
     }),
     pollingCadenceSec: () => 60,
     eventStreamExpected: () => eventStreamExpected.value,
+    isStateStale: () => isStateStale.value,
   }
 
   return {
@@ -82,6 +85,7 @@ const makeReaders = (): MutableReaders => {
     rateLimiterRemaining,
     hasSession,
     eventStreamExpected,
+    isStateStale,
   }
 }
 
@@ -207,6 +211,13 @@ describe('DiagnosticsCollector', () => {
         health: 'degraded',
         reasons: ['circuitBreakerOpen'],
       })
+    })
+
+    it('degrades when HomeKit is being told the state is stale', () => {
+      const m = makeReaders()
+      m.isStateStale.value = true
+      const collector = new DiagnosticsCollector({ pluginVersion: '0.1.0', config: baseConfig() })
+      expect(collector.rollup(m.readers)).toEqual({ health: 'degraded', reasons: ['stateStale'] })
     })
 
     it('degrades when the expected event stream has been down long enough', () => {

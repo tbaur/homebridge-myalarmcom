@@ -46,6 +46,8 @@ export interface DiagnosticsReaders {
     pollingCadenceSec: () => number;
     /** When false, a down WebSocket is not a degradation reason (polling only). */
     eventStreamExpected: () => boolean;
+    /** Whether HomeKit is being told the last full read is too old to show. */
+    isStateStale: () => boolean;
 }
 interface CollectorOptions {
     pluginVersion: string;
@@ -58,6 +60,7 @@ interface ReaderSnapshot {
     status: ClientStatus;
     ws: EventStreamStatus | null;
     isEventStreamExpected: boolean;
+    isStateStale: boolean;
 }
 /** Health classification result. */
 export interface HealthRollup {
@@ -95,8 +98,9 @@ export declare class DiagnosticsCollector {
     /**
      * Classify current health from live readers.
      *
-     * Degraded when the circuit breaker is open, the expected event stream has
-     * been down longer than the threshold, or the recent API error rate is high.
+     * Degraded when HomeKit is being told the state is stale, the circuit
+     * breaker is open, the expected event stream has been down longer than the
+     * threshold, or the recent API error rate is high.
      */
     rollup(readers: DiagnosticsReaders, prefetched?: ReaderSnapshot): HealthRollup;
     /**

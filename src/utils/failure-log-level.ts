@@ -28,8 +28,8 @@ import {
  * failed: 403" at error adds noise without a new remedy.
  *
  * This is a per-occurrence decision only. A failure that keeps happening is
- * escalated by the caller (see the platform's failure tracking), because a
- * sustained outage logged only at debug is invisible at default log levels.
+ * surfaced by the platform's stale-state warning, because a sustained outage
+ * logged only at debug is invisible at default log levels.
  */
 export function failureLogLevel(error: unknown): 'debug' | 'error' {
   // Cancellation is not a failure. Shutdown aborts in-flight work, so an

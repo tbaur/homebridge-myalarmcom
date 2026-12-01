@@ -65,6 +65,8 @@ class PartitionAccessory {
     #hasReportedAlarm = false;
     /** Inputs behind the characteristic props, so they are only reapplied on change. */
     #propsSignature = null;
+    /** Set while the platform considers the last reading too old to show. */
+    #isStale = false;
     constructor(platform, accessory, log) {
         this.#platform = platform;
         this.#accessory = accessory;
@@ -111,6 +113,10 @@ class PartitionAccessory {
     /** The panel's name, falling back to its ID when Alarm.com omits one. */
     get #name() {
         return this.#attributes?.description ?? this.deviceId;
+    }
+    /** The panel's name, for messages about it. */
+    get name() {
+        return this.#name;
     }
     /**
      * The state to show, or `undefined` when there is no reading yet or the
@@ -186,6 +192,9 @@ class PartitionAccessory {
      * that cached value by HAP, undoing it.
      */
     #requireDisplayedState() {
+        if (this.#isStale) {
+            throw new this.#platform.api.hap.HapStatusError(this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
         const displayedState = this.#displayedState();
         if (displayedState === undefined) {
             throw new this.#platform.api.hap.HapStatusError(this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
@@ -308,8 +317,32 @@ class PartitionAccessory {
             this.#lastShownTarget = targetToShow;
             this.#service.updateCharacteristic(Characteristic.SecuritySystemTargetState, targetToShow);
         }
-        (0, status_fault_1.applyStatusFault)(this.#service, Characteristic, attributes.isMalfunctioning);
+        this.#applyFault();
         this.#logChange.report(this.#name, (0, mappers_1.toSecurityStateLabel)(displayedState));
+    }
+    /**
+     * Mark the last reading as too old to show, or current again.
+     *
+     * While stale, HomeKit reads answer "No Response" and StatusFault is raised.
+     * An old reading is no more trustworthy than none: a panel shown as disarmed
+     * from an hour ago is the false-safety signal {@link #requireDisplayedState}
+     * exists to prevent. The platform decides when the reading is too old.
+     */
+    setStale(isStale) {
+        if (this.#isStale === isStale) {
+            return;
+        }
+        this.#isStale = isStale;
+        this.#applyFault();
+    }
+    /** StatusFault from what is known: stale, unrecognised, or Alarm.com's own flag. */
+    #applyFault() {
+        const { Characteristic } = this.#platform;
+        if (this.#isStale || this.#displayedState() === undefined) {
+            this.#service.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
+            return;
+        }
+        (0, status_fault_1.applyStatusFault)(this.#service, Characteristic, this.#attributes?.isMalfunctioning);
     }
     /**
      * Stop overriding the target once the panel confirms it, or gives up.

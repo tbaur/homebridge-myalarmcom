@@ -34,7 +34,9 @@ export declare class SensorAccessory {
      *
      * Only contacts. An active motion sensor does not prevent arming, and neither
      * does a smoke detector, so counting them would refuse arms that would have
-     * worked. Unknown until the first reading, and unknown means no.
+     * worked. Unknown until the first reading, and unknown means no. A stale
+     * reading is unknown too: refusing an arm because a door was open hours ago
+     * names a fault that may not exist, so the panel is left to decide.
      */
     get isOpenContact(): boolean;
     /**
@@ -77,5 +79,13 @@ export declare class SensorAccessory {
      * because its type was unrecognised.
      */
     update(resource: Resource<SensorAttributes>): void;
+    /**
+     * Mark the last reading as too old to show, or current again.
+     *
+     * While stale, HomeKit reads answer "No Response" and StatusFault is raised,
+     * because "closed" or "no smoke" from an hour ago is not a safe answer. The
+     * platform decides when the reading is too old.
+     */
+    setStale(isStale: boolean): void;
 }
 //# sourceMappingURL=sensor.d.ts.map
