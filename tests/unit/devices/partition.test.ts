@@ -492,7 +492,7 @@ describe('PartitionAccessory', () => {
      */
     describe('with a contact standing open and bypass turned off', () => {
       it('refuses immediately instead of sending a command that cannot succeed', async () => {
-        mount({ openContacts: ['Living Room Patio Door'] })
+        mount({ openContacts: ['Zone One'] })
         accessory.update(controllable)
 
         await expect(requestTarget(HomeKitSecurityTarget.STAY_ARM))
@@ -502,31 +502,31 @@ describe('PartitionAccessory', () => {
       })
 
       it('names the sensor, because "close the sensor" does not say which', async () => {
-        mount({ openContacts: ['Living Room Patio Door'] })
+        mount({ openContacts: ['Zone One'] })
         accessory.update(controllable)
 
         await expect(requestTarget(HomeKitSecurityTarget.STAY_ARM)).rejects.toBeDefined()
 
         expect(messagesAt(log, 'error')).toEqual([
-          'Home: cannot reach Armed Stay because Living Room Patio Door is open. '
+          'Home: cannot reach Armed Stay because Zone One is open. '
           + 'Close it, or turn on "Allow arming with open sensors" to have the panel bypass them.',
         ])
       })
 
       it('lists several of them as a person would', async () => {
-        mount({ openContacts: ['Garage Door', 'Office Windows', 'Patio Door'] })
+        mount({ openContacts: ['Zone One', 'Zone Three', 'Zone Two'] })
         accessory.update(controllable)
 
         await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).rejects.toBeDefined()
 
         expect(messagesAt(log, 'error').join('')).toContain(
-          'because Garage Door, Office Windows and Patio Door are open. Close them,',
+          'because Zone One, Zone Three and Zone Two are open. Close them,',
         )
       })
 
       // Disarming over an open sensor is exactly how someone gets back in.
       it('still allows a disarm', async () => {
-        mount({ openContacts: ['Living Room Patio Door'] })
+        mount({ openContacts: ['Zone One'] })
         bed.commandPartition.mockResolvedValue(livePartition)
         accessory.update(controllable)
 
@@ -536,7 +536,7 @@ describe('PartitionAccessory', () => {
       })
 
       it('sends the command anyway once bypass is turned on', async () => {
-        mount({ openContacts: ['Living Room Patio Door'], isSensorBypassAllowed: true })
+        mount({ openContacts: ['Zone One'], isSensorBypassAllowed: true })
         bed.commandPartition.mockResolvedValue(livePartition)
         accessory.update(controllable)
 
@@ -558,7 +558,7 @@ describe('PartitionAccessory', () => {
        * sixty seconds, which is the failure the refusal exists to prevent.
        */
       it('still refuses when the panel will not bypass, however the setting is set', async () => {
-        mount({ openContacts: ['Living Room Patio Door'], isSensorBypassAllowed: true })
+        mount({ openContacts: ['Zone One'], isSensorBypassAllowed: true })
         bed.commandPartition.mockResolvedValue(livePartition)
         accessory.update({
           ...controllable,
@@ -577,7 +577,7 @@ describe('PartitionAccessory', () => {
       // "Turn on the setting you already turned on" reads as the plugin not
       // listening. The reason it cannot bypass is the panel, so say that.
       it('does not advise turning on a setting that is already on', async () => {
-        mount({ openContacts: ['Patio Door'], isSensorBypassAllowed: true })
+        mount({ openContacts: ['Zone Two'], isSensorBypassAllowed: true })
         accessory.update({
           ...controllable,
           attributes: { ...controllable.attributes, extendedArmingOptions: { ArmedAway: [] } },

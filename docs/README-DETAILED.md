@@ -133,9 +133,7 @@ Summaries are fixed sentences. They do not include a zone name, an account, or a
 10. **Arming is refused because a sensor is open.** With `allowSensorBypass` off, an arm is refused straight away and the open contacts are named, rather than being sent to a panel that would never answer:
 
     ```
-    [myalarmcom] Alarm Panel: cannot reach Armed Stay because Living Room Patio Door
-    is open. Close it, or turn on "Allow arming with open sensors" to have the panel
-    bypass them.
+    [myalarmcom] Alarm Panel: cannot reach Armed Stay because Zone One is open. Close it, or turn on "Allow arming with open sensors" to have the panel bypass them.
     ```
 
     Only contact sensors count. An active motion sensor does not stop a panel arming. On an account with more than one partition the check is skipped entirely, because Alarm.com reports sensors per system rather than per partition and there is no way to tell which partition an open door belongs to.
