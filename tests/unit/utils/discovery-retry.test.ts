@@ -9,12 +9,19 @@ import {
   AuthenticationError,
   CircuitBreakerError,
   ConfigurationError,
+  LoginThrottledError,
   NetworkError,
 } from '../../../src/errors'
 import { INITIAL_DISCOVERY_RETRY_BASE_MS } from '../../../src/settings'
 import { initialDiscoveryRetryDelayMs } from '../../../src/utils/discovery-retry'
 
 describe('initialDiscoveryRetryDelayMs', () => {
+  // Waking before sign-in is allowed again only meets the same refusal.
+  it('waits out a sign-in throttle rather than guessing', () => {
+    expect(initialDiscoveryRetryDelayMs(new LoginThrottledError(384_000), 8)).toBe(384_000)
+    expect(initialDiscoveryRetryDelayMs(new LoginThrottledError(1_000), 1)).toBe(INITIAL_DISCOVERY_RETRY_BASE_MS)
+  })
+
   it('returns null for permanent credential and configuration failures', () => {
     expect(initialDiscoveryRetryDelayMs(new AuthenticationError(), 1)).toBeNull()
     expect(initialDiscoveryRetryDelayMs(new ConfigurationError('no system'), 1)).toBeNull()

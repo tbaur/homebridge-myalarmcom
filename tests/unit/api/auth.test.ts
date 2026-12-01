@@ -230,6 +230,16 @@ describe('authenticate', () => {
     expect((error as RateLimitError).retryAfterMs).toBe(30_000)
   })
 
+  it('carries a Retry-After from a throttled sign-in post', async () => {
+    interceptLoginPage()
+    nock(BASE_URL).post('/web/Default.aspx').reply(429, 'slow down', { 'Retry-After': '45' })
+
+    const error = await captureRejection(authenticate(CREDENTIALS, log))
+
+    expect(error).toBeInstanceOf(RateLimitError)
+    expect((error as RateLimitError).retryAfterMs).toBe(45_000)
+  })
+
   it('does not treat a server error on the sign-in post as a rejected password', async () => {
     interceptLoginPage()
     nock(BASE_URL).post('/web/Default.aspx').reply(503, 'unavailable')

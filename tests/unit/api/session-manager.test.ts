@@ -326,6 +326,46 @@ describe('SessionManager', () => {
       expect((throttled as LoginThrottledError).retryAfterMs).toBe(120_000)
       expect(mockedAuthenticate).toHaveBeenCalledTimes(1)
     })
+
+    // A long wait is refused rather than slept, so it blocks nothing; signing
+    // in again before the server's deadline is what it asked us not to do.
+    it('honours a Retry-After longer than its own ten-minute ceiling', async () => {
+      const manager = createManager()
+      mockedAuthenticate.mockRejectedValue(new RateLimitError('slow down', { retryAfterMs: 3_600_000 }))
+
+      await expect(manager.getSession()).rejects.toThrow('slow down')
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect((throttled as LoginThrottledError).retryAfterMs).toBe(3_600_000)
+    })
+
+    it('says why it is waiting, by carrying the failed sign-in as the cause', async () => {
+      const manager = createManager()
+      const failure = new Error('getaddrinfo ENOTFOUND www.alarm.com')
+      mockedAuthenticate.mockRejectedValue(failure)
+
+      await expect(manager.getSession()).rejects.toBe(failure)
+      await expect(manager.getSession()).rejects.toBe(failure)
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect(throttled).toBeInstanceOf(LoginThrottledError)
+      expect((throttled as LoginThrottledError).cause).toBe(failure)
+    })
+
+    // An old diagnosis must not come back once a different failure has happened.
+    it('stops re-raising a sign-in failure that needs a person after a newer, different failure', async () => {
+      const manager = createManager()
+      mockedAuthenticate
+        .mockRejectedValueOnce(new AuthenticationError('no anti-CSRF cookie'))
+        .mockRejectedValue(new Error('socket hang up'))
+
+      await expect(manager.getSession()).rejects.toThrow('no anti-CSRF cookie')
+      jest.advanceTimersByTime(10 * 60_000 + 1)
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      const next = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect(next).toBeInstanceOf(LoginThrottledError)
+    })
   })
 
   /**

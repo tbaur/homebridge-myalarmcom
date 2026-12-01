@@ -257,7 +257,10 @@ class AlarmComClient {
             return await attempt();
         }
         catch (error) {
-            if (isReplayable(error)) {
+            // A sign-in that failed is paced by the session manager, not recovered
+            // here: replaying it meant a second sign-in inside the same request.
+            const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error);
+            if (isReplayable(error) && !isSignInFailure) {
                 this.#log.debug(`session rejected ${context}: re-authenticating once before giving up`);
                 this.#sessionManager.invalidate();
                 return attempt();

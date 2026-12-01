@@ -27,6 +27,7 @@ import {
   TwoFactorRequiredError,
 } from '../errors'
 import {
+  MAX_AUTH_INTERVAL_MIN,
   MAX_LOGIN_FLOOR_WAIT_MS,
   MIN_AUTH_INTERVAL_MIN,
   MS_PER_MINUTE,
@@ -68,8 +69,17 @@ const KEEPALIVE_FAILURE_LIMIT = 3
  */
 const FAILED_LOGIN_FLOOR_MS = 3 * MS_PER_SECOND
 
-/** Longest gap between failed sign-ins: the documented re-authentication floor. */
+/** Longest the growing gap gets on its own: the documented re-authentication floor. */
 const MAX_FAILED_LOGIN_FLOOR_MS = MIN_AUTH_INTERVAL_MIN * MS_PER_MINUTE
+
+/**
+ * Longest a `Retry-After` from Alarm.com is honoured on sign-in.
+ *
+ * Far above the growing gap on purpose. Any wait over a few seconds is refused
+ * rather than slept, so a long one blocks nothing, and signing in again before
+ * the server's own deadline is exactly what it asked us not to do.
+ */
+const MAX_REQUESTED_LOGIN_WAIT_MS = MAX_AUTH_INTERVAL_MIN * MS_PER_MINUTE
 
 const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" '
   + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.'
@@ -91,6 +101,13 @@ export class SessionManager {
   #loginNotBefore = 0
   /** Failed sign-ins since the last success, for the growing gap. */
   #failedSignIns = 0
+  /**
+   * Why the last sign-in failed, until one succeeds.
+   *
+   * Carried as the cause of a throttle, so a log line about waiting still says
+   * what went wrong rather than only that the plugin is waiting.
+   */
+  #lastSignInError: Error | undefined = undefined
   /**
    * Alarm.com refused the password or the two-factor cookie.
    *
@@ -175,7 +192,10 @@ export class SessionManager {
     }
 
     if (remainingMs > MAX_LOGIN_FLOOR_WAIT_MS) {
-      throw new LoginThrottledError(remainingMs)
+      throw new LoginThrottledError(
+        remainingMs,
+        this.#lastSignInError ? { cause: this.#lastSignInError } : undefined,
+      )
     }
 
     this.#log.debug(
@@ -195,7 +215,8 @@ export class SessionManager {
     }
 
     // Every sign-in sets the earliest time for the next: the full interval
-    // after a success, a gap that grows with each failure otherwise.
+    // after a success or a failure that needs a person, and a gap that grows
+    // with each failure otherwise.
     await this.#awaitLoginFloor()
 
     this.#log.debug('Signing in to Alarm.com')
@@ -204,6 +225,7 @@ export class SessionManager {
       this.#session = await authenticate(this.#credentials, this.#log, this.#signal)
       this.#loginNotBefore = Date.now() + this.#sessionLifetimeMs
       this.#failedSignIns = 0
+      this.#lastSignInError = undefined
       this.#sessionVerifiedAt = Date.now()
       this.#keepAliveFailures = 0
       this.#permanentFailure = null
@@ -216,6 +238,7 @@ export class SessionManager {
       this.#keepAliveFailures = 0
 
       this.#failedSignIns++
+      this.#lastSignInError = error instanceof Error ? error : undefined
       this.#loginNotBefore = Date.now() + this.#failedLoginGapMs(error)
       if (!(error instanceof AuthenticationError)) {
         // A newer, different failure: the floor must not re-raise an older
@@ -266,8 +289,8 @@ export class SessionManager {
   /**
    * How long to wait after a failed sign-in.
    *
-   * Grows with each consecutive failure. A `Retry-After` from Alarm.com is
-   * honoured when it asks for longer, within the same ceiling.
+   * Grows with each consecutive failure. A `Retry-After` from Alarm.com wins
+   * when it asks for longer.
    */
   #failedLoginGapMs(error: unknown): number {
     const backoffMs = Math.min(
@@ -275,7 +298,7 @@ export class SessionManager {
       MAX_FAILED_LOGIN_FLOOR_MS,
     )
     const requestedMs = error instanceof RateLimitError ? error.retryAfterMs ?? 0 : 0
-    return Math.max(backoffMs, Math.min(requestedMs, MAX_FAILED_LOGIN_FLOOR_MS))
+    return Math.max(backoffMs, Math.min(requestedMs, MAX_REQUESTED_LOGIN_WAIT_MS))
   }
 
   #recordPermanentFailure(error: AuthenticationError): void {

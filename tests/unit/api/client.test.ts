@@ -18,6 +18,7 @@ import {
   ApiParseError,
   ForbiddenError,
   NetworkError,
+  SessionExpiredError,
   SystemUnavailableError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
@@ -629,6 +630,18 @@ describe('AlarmComClient', () => {
 
       expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
       expect(wait).not.toHaveBeenCalled()
+    })
+
+    // A 401 on the sign-in page reads as a lapsed session; recovering from it
+    // would sign in a second time inside the same request.
+    it('is not taken for a lapsed session and recovered', async () => {
+      const { client, sessionManager } = createClient()
+      sessionManager.getSession.mockRejectedValue(new SessionExpiredError('sign-in page answered 401'))
+
+      await expect(client.getSystemId()).rejects.toThrow('sign-in page answered 401')
+
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
     })
 
     it('does not stop the same error type from the request itself being retried', async () => {
