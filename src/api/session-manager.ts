@@ -19,7 +19,12 @@
  * exists.
  */
 
-import { AuthenticationError, LoginThrottledError, TwoFactorRequiredError } from '../errors'
+import {
+  AuthenticationError,
+  CredentialsRejectedError,
+  LoginThrottledError,
+  TwoFactorRequiredError,
+} from '../errors'
 import { MAX_LOGIN_FLOOR_WAIT_MS, MS_PER_MINUTE, MS_PER_SECOND } from '../settings'
 import type { Logger } from '../utils/logger'
 import { sleep } from '../utils/retry'
@@ -56,6 +61,11 @@ const KEEPALIVE_FAILURE_LIMIT = 3
  */
 const FAILED_LOGIN_FLOOR_MS = 3 * MS_PER_SECOND
 
+const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" '
+  + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.'
+
+const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.'
+
 /** Establishes, reuses, and refreshes the Alarm.com session. */
 export class SessionManager {
   readonly #credentials: Credentials
@@ -69,11 +79,20 @@ export class SessionManager {
   #sessionVerifiedAt = 0
   #lastLoginAttempt = 0
   /**
-   * A credential failure that will not clear on its own.
+   * Alarm.com refused the password or the two-factor cookie.
    *
-   * Held so the floor re-reports the real problem instead of masking a bad
-   * password as a generic throttle, which would leave a user with nothing in
-   * the log to act on after the single original error scrolled away.
+   * Once set, the plugin never signs in again in this process. Waiting does
+   * not fix either problem, and repeated attempts against a refused sign-in are
+   * what lock an Alarm.com account, which also locks the owner out of the
+   * Alarm.com app. A restart re-reads the configuration and clears it.
+   */
+  #rejection: AuthenticationError | null = null
+  /**
+   * A sign-in failure that needs a human but is not a refusal of the
+   * credentials, such as a sign-in that returned no anti-CSRF cookie.
+   *
+   * Held so the floor re-reports the real problem instead of masking it as a
+   * generic throttle. Tried again once the floor has passed.
    */
   #permanentFailure: AuthenticationError | null = null
   /** In-flight login, so concurrent callers share one attempt. */
@@ -127,7 +146,7 @@ export class SessionManager {
    * the poll cycle and any HomeKit arm/disarm queued behind it, with the
    * caller's in-flight guard held the whole time.
    *
-   * @throws {AuthenticationError} The last attempt failed permanently.
+   * @throws {AuthenticationError} The last sign-in failed in a way that needs a person.
    * @throws {LoginThrottledError} The remaining wait is too long to hold inline.
    */
   async #awaitLoginFloor(): Promise<void> {
@@ -140,9 +159,8 @@ export class SessionManager {
       return
     }
 
-    // Re-raise the real diagnosis rather than reporting a throttle. Nothing
-    // about waiting longer fixes a rejected password, and the user needs to
-    // keep seeing why.
+    // Re-raise the real diagnosis rather than reporting a throttle, so the
+    // user keeps seeing why.
     if (this.#permanentFailure) {
       throw this.#permanentFailure
     }
@@ -163,6 +181,10 @@ export class SessionManager {
   }
 
   async #login(): Promise<Session> {
+    if (this.#rejection) {
+      throw this.#rejection
+    }
+
     // The floor applies after a successful sign-in or a permanent credential
     // rejection. Transient failures intentionally leave it alone so a boot-time
     // network blip can be retried on the discovery backoff instead.
@@ -193,29 +215,50 @@ export class SessionManager {
       // that path, and this floor is shorter than its first retry.
       this.#lastLoginAttempt = Date.now() - (this.#sessionLifetimeMs - FAILED_LOGIN_FLOOR_MS)
 
-      // These two are permanent until the user changes something. Say so
-      // plainly, because the alternative is a log full of identical retries.
-      // Stamp the full floor so we do not hammer Alarm.com with the same rejection.
       if (error instanceof TwoFactorRequiredError) {
-        this.#recordPermanentFailure(
-          error,
-          'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" cookie from a signed-in browser into the plugin config.',
-        )
+        this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
+      } else if (error instanceof CredentialsRejectedError) {
+        this.#recordRejection(error, PASSWORD_GUIDANCE)
       } else if (error instanceof AuthenticationError) {
-        this.#recordPermanentFailure(
-          error,
-          'Alarm.com rejected the configured credentials. Fix them before restarting; repeated failed sign-ins can lock the account.',
-        )
+        // Not a refusal of the credentials, so it is tried again after the
+        // full floor rather than stopping for good.
+        this.#recordPermanentFailure(error)
       }
 
       throw error
     }
   }
 
-  #recordPermanentFailure(error: AuthenticationError, guidance: string): void {
+  /**
+   * Stop signing in for good after an API request was refused for two-factor.
+   *
+   * With a trust cookie Alarm.com does not honour, the sign-in itself can
+   * succeed while every route past `identities` answers 409 (see
+   * docs/PROTOCOL.md). Signing in again with the same cookie cannot fix that,
+   * and every attempt counts against the account.
+   */
+  stopSigningIn(error: TwoFactorRequiredError): void {
+    this.#session = null
+    this.#sessionVerifiedAt = 0
+    this.#keepAliveFailures = 0
+    this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
+  }
+
+  /** Stop signing in, and say why once. */
+  #recordRejection(error: AuthenticationError, guidance: string): void {
+    if (this.#rejection) {
+      return
+    }
+    this.#rejection = error
+    this.#log.error(
+      `${guidance} The plugin will not sign in again until then, because repeated attempts can lock the account.`,
+    )
+  }
+
+  #recordPermanentFailure(error: AuthenticationError): void {
     this.#lastLoginAttempt = Date.now()
     this.#permanentFailure = error
-    this.#log.error(guidance)
+    this.#log.error(error.message)
   }
 
   /**

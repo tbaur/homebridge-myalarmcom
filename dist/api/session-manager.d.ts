@@ -18,6 +18,7 @@
  * would have no effect on login frequency at all, which is the entire reason it
  * exists.
  */
+import { TwoFactorRequiredError } from '../errors';
 import type { Logger } from '../utils/logger';
 import { type Credentials, type Session } from './auth';
 export interface SessionManagerOptions {
@@ -42,6 +43,15 @@ export declare class SessionManager {
      * pattern that trips abuse detection.
      */
     getSession(): Promise<Session>;
+    /**
+     * Stop signing in for good after an API request was refused for two-factor.
+     *
+     * With a trust cookie Alarm.com does not honour, the sign-in itself can
+     * succeed while every route past `identities` answers 409 (see
+     * docs/PROTOCOL.md). Signing in again with the same cookie cannot fix that,
+     * and every attempt counts against the account.
+     */
+    stopSigningIn(error: TwoFactorRequiredError): void;
     /**
      * Refresh the session without a full login.
      *

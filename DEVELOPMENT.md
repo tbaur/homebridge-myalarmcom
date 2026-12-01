@@ -93,7 +93,7 @@ Two constraints shape almost every design decision here, and neither is optional
 
 - **Re-authentication is rationed.** An established session is held open with periodic `KeepAlive.aspx` touches rather than logging in again; a full re-authentication has a hard floor (`MIN_AUTH_INTERVAL_MIN`, 10 minutes) enforced in code, not merely defaulted.
 - **Polling has a floor** (`MIN_POLL_INTERVAL_SEC`, 60 seconds). Stale state is a much better outcome than a disabled account.
-- **Rejected credentials are never retried.** `AuthenticationError`, `TwoFactorRequiredError`, and `LoginFormError` all report `isRetryable: false`, because hammering a two-factor challenge is precisely what triggers a lockout. A transient sign-in failure (network blip) does **not** start the login floor, so discovery backoff can retry promptly; only a successful login or a permanent credential rejection stamps the floor.
+- **Rejected credentials stop sign-in.** When Alarm.com refuses the password or the two-factor cookie, the plugin does not sign in again until Homebridge restarts, because repeated attempts against a refused sign-in are what trigger a lockout.
 
 **This is a live security system,** so state-changing requests are deliberate and narrow. Capability discovery in `scripts/probe.mjs` issues `GET` requests only; it is structurally incapable of arming, disarming, or unlocking anything.
 

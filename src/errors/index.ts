@@ -66,7 +66,13 @@ export class ConfigurationError extends AlarmComError {
   readonly isRetryable = false
 }
 
-/** Credentials were rejected. Retrying with the same credentials cannot help. */
+/**
+ * Sign-in failed in a way that needs a person to look.
+ *
+ * The two refusals, {@link CredentialsRejectedError} and
+ * {@link TwoFactorRequiredError}, stop sign-in for good. Used directly, as for a
+ * sign-in that returned no anti-CSRF cookie, it is tried again after the floor.
+ */
 export class AuthenticationError extends AlarmComError {
   readonly code: ErrorCode = 'AUTH_ERROR'
   readonly isRetryable = false
@@ -75,6 +81,15 @@ export class AuthenticationError extends AlarmComError {
     super(message, options)
   }
 }
+
+/**
+ * Alarm.com refused the username or password.
+ *
+ * Kept apart from {@link AuthenticationError} because the session manager
+ * stops signing in for good on this one, and must not on a sign-in that failed
+ * for some other reason.
+ */
+export class CredentialsRejectedError extends AuthenticationError {}
 
 /**
  * Alarm.com demanded two-factor verification for this session.

@@ -24,6 +24,7 @@ import {
   RequestPacingError,
   SessionExpiredError,
   SystemUnavailableError,
+  TwoFactorRequiredError,
 } from '../errors'
 import {
   CSRF_HEADER_NAME,
@@ -353,11 +354,20 @@ export class AlarmComClient {
     return async () => {
       const session = await this.#sessionManager.getSession()
 
-      return this.#timedAttempt(() =>
-        this.#limiter.execute(
-          () => this.#breaker.execute(() => this.#send<T>(session, url, options)),
-          signal,
-        ))
+      try {
+        return await this.#timedAttempt(() =>
+          this.#limiter.execute(
+            () => this.#breaker.execute(() => this.#send<T>(session, url, options)),
+            signal,
+          ))
+      } catch (error) {
+        // Signed in, but the API refuses the trust cookie. Signing in again
+        // would get the same answer, so the session manager stops for good.
+        if (error instanceof TwoFactorRequiredError) {
+          this.#sessionManager.stopSigningIn(error)
+        }
+        throw error
+      }
     }
   }
 

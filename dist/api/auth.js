@@ -83,7 +83,8 @@ function buildLoginBody(username, password, hiddenFields) {
  * @param signal Cancels both requests when the platform shuts down.
  * @throws {LoginFormError} The login page could not be parsed.
  * @throws {TwoFactorRequiredError} Alarm.com demanded two-factor verification.
- * @throws {AuthenticationError} The credentials were rejected.
+ * @throws {CredentialsRejectedError} The username or password was rejected.
+ * @throws {AuthenticationError} Signed in, but without the cookie the API needs.
  */
 async function authenticate(credentials, log, signal) {
     const pageResponse = await (0, http_1.httpRequest)(settings_1.LOGIN_PAGE_URL, {
@@ -150,7 +151,7 @@ function assertLoginSucceeded(status) {
         throw new errors_1.TwoFactorRequiredError();
     }
     if (status === 200) {
-        throw new errors_1.AuthenticationError('Alarm.com rejected the username or password. Note that repeated failures will lock the account.');
+        throw new errors_1.CredentialsRejectedError('Alarm.com rejected the username or password. Repeated failures can lock the account.');
     }
     // Success is a redirect. Any other status is the service answering with
     // something other than a rejected password, and must not be reported as one.
