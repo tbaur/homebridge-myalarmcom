@@ -300,11 +300,20 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     expect(row('smoke-active')).toBeUndefined()
   })
 
+  // Startup keeps trying, since a maintenance page has no form either, but the page goes out now.
   it('uses the update sentence when the sign-in page cannot be read', async () => {
     nock(BASE_URL).get('/login').reply(200, '<html></html>')
+    // The retry waits here, so the test can look before shutdown cancels it.
+    nock(BASE_URL).persist().get('/login').delay(60_000).reply(200, '<html></html>')
 
-    await launch()
+    new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    api.emit('didFinishLaunching')
+    await waitFor(
+      () => log.warnings.some((message) => message.startsWith('Initial discovery failed: Could not find the login form fields')),
+      { description: 'the failed sign-in to be retried' },
+    )
 
+    expect(log.errors.filter((message) => message.includes('will not be retried'))).toEqual([])
     expect(row('auth-failed')).toMatchObject({
       active: 1,
       summary: AUTH_LOGIN_FORM_SUMMARY,

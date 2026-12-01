@@ -69,8 +69,8 @@ export interface SignalWriter {
  *
  * `undefined` means the failure says nothing about reaching Alarm.com:
  * shutdown cancelled the work, or Alarm.com answered with an incomplete
- * account. A rejected sign-in and an unreadable login page both stop the
- * plugin. Everything else is one more moment without a device read.
+ * account. A rejected sign-in and an unreadable login page both raise
+ * `auth-failed`. Everything else is one more moment without a device read.
  */
 export function signalFailureFrom(error: unknown): SignalFailure | undefined {
   if (error instanceof OperationAbortedError || error instanceof SystemUnavailableError) {
@@ -169,7 +169,11 @@ export class AlarmComSignals {
   }
 
   /**
-   * Sign-in has stopped and will not be retried.
+   * Sign-in failed in a way that may need a person.
+   *
+   * A refused password or two-factor cookie stops sign-in for good. A sign-in
+   * page without its form, or a sign-in without the API cookie, is retried, and
+   * the first successful read clears the signal (see {@link noteReached}).
    *
    * Alarm.com answered, so `cloud-offline` clears. Alarm and smoke are left
    * untouched: this call does not know whether the panel is in alarm.

@@ -164,7 +164,8 @@ export async function authenticate(
 
   if (missing.length > 0) {
     throw new LoginFormError(
-      `Could not find the login form fields ${missing.join(', ')}. Alarm.com may have changed its sign-in page; this plugin needs an update.`,
+      `Could not find the login form fields ${missing.join(', ')}. Alarm.com may be down for maintenance, `
+      + 'or may have changed its sign-in page. If this continues, this plugin needs an update.',
     )
   }
 

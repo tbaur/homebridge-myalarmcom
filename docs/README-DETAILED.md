@@ -79,7 +79,7 @@ Each condition opens an alert while it holds and resolves it when it clears:
 | --- | --- | --- |
 | `alarm-active` | critical | A partition this plugin shows is in alarm. |
 | `smoke-active` | critical | A smoke detector this plugin shows is tripped. |
-| `auth-failed` | error | Sign-in failed in a way that needs a person, such as a rejected password or two-factor cookie, or a sign-in page the plugin cannot read. |
+| `auth-failed` | error | Sign-in failed in a way that needs a person, such as a rejected password or two-factor cookie, or a sign-in page the plugin cannot read. The plugin keeps trying an unreadable sign-in page, and the signal clears once a read succeeds. |
 | `cloud-offline` | error | No successful device read within 5 minutes of launch, or of the first failed read. |
 
 - **Alarm and smoke** are written from completed reads only. An open door, motion, or an arm or disarm does not page. A fire can open both alerts; mute one in homebridge-pagerduty if you want only one. A smoke detector the plugin does not show, such as an unmonitored one, does not page.
@@ -99,7 +99,7 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
 - **`Initial discovery failed and will not be retried`.** The line says why, and an earlier line usually says what to do. Fix the problem and restart Homebridge.
 - **`requires two-factor verification`.** The `twoFactorAuthenticationId` cookie is missing, expired, for a different account, or was copied from a sign-in where "remember/trust this device" was not ticked. That last one is the common case, because Alarm.com sets the cookie either way. Copy a fresh one ([AUTH.md](AUTH.md)) and restart Homebridge.
 - **`rejected the configured username or password`.** Fix them and restart Homebridge.
-- **`Could not find the login form fields`.** Alarm.com changed its sign-in page. Please open an issue.
+- **`Could not find the login form fields`.** Alarm.com served a sign-in page without the form the plugin fills in. A maintenance page can do this, so the plugin keeps trying. If it continues, Alarm.com changed its sign-in page: please open an issue.
 - **`issued a new two-factor trust token`.** Alarm.com did not accept the configured cookie and handed back a different one. Requests still work for now. Copy a fresh cookie before they stop.
 - **`Skipping "<name>"`.** That sensor is an unsupported type, or Alarm.com reports it as unmonitored (see `includeUnmonitoredSensors`). A device in `ignoredDeviceIds` is left out without a line of its own.
 - **`cannot change the arming state`** or **`HomeKit arming is turned off`.** The panel is display-only. Use a login that may arm and disarm, or turn `allowHomeKitArming` back on.

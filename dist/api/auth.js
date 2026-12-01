@@ -102,7 +102,8 @@ async function authenticate(credentials, log, signal) {
     }
     const { found: hiddenFields, missing } = scrapeHiddenFields(pageResponse.text);
     if (missing.length > 0) {
-        throw new errors_1.LoginFormError(`Could not find the login form fields ${missing.join(', ')}. Alarm.com may have changed its sign-in page; this plugin needs an update.`);
+        throw new errors_1.LoginFormError(`Could not find the login form fields ${missing.join(', ')}. Alarm.com may be down for maintenance, `
+            + 'or may have changed its sign-in page. If this continues, this plugin needs an update.');
     }
     const loginResponse = await (0, http_1.httpRequest)(settings_1.LOGIN_POST_URL, {
         method: 'POST',
