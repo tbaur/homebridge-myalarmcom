@@ -60,7 +60,8 @@ export declare function buildLoginBody(username: string, password: string, hidde
  * @param signal Cancels both requests when the platform shuts down.
  * @throws {LoginFormError} The login page could not be parsed.
  * @throws {TwoFactorRequiredError} Alarm.com demanded two-factor verification.
- * @throws {AuthenticationError} The credentials were rejected.
+ * @throws {CredentialsRejectedError} The username or password was rejected.
+ * @throws {AuthenticationError} Signed in, but without the cookie the API needs.
  */
 export declare function authenticate(credentials: Credentials, log: Logger, signal?: AbortSignal): Promise<Session>;
 /**

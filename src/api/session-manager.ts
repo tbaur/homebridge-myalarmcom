@@ -19,7 +19,12 @@
  * exists.
  */
 
-import { AuthenticationError, LoginThrottledError, TwoFactorRequiredError } from '../errors'
+import {
+  AuthenticationError,
+  CredentialsRejectedError,
+  LoginThrottledError,
+  TwoFactorRequiredError,
+} from '../errors'
 import { MAX_LOGIN_FLOOR_WAIT_MS, MS_PER_MINUTE, MS_PER_SECOND } from '../settings'
 import type { Logger } from '../utils/logger'
 import { sleep } from '../utils/retry'
@@ -69,11 +74,20 @@ export class SessionManager {
   #sessionVerifiedAt = 0
   #lastLoginAttempt = 0
   /**
-   * A credential failure that will not clear on its own.
+   * Alarm.com refused the password or the two-factor cookie.
    *
-   * Held so the floor re-reports the real problem instead of masking a bad
-   * password as a generic throttle, which would leave a user with nothing in
-   * the log to act on after the single original error scrolled away.
+   * Once set, the plugin never signs in again in this process. Waiting does
+   * not fix either problem, and repeated attempts against a refused sign-in are
+   * what lock an Alarm.com account, which also locks the owner out of the
+   * Alarm.com app. A restart re-reads the configuration and clears it.
+   */
+  #rejection: AuthenticationError | null = null
+  /**
+   * A sign-in failure that needs a human but is not a refusal of the
+   * credentials, such as a sign-in that returned no anti-CSRF cookie.
+   *
+   * Held so the floor re-reports the real problem instead of masking it as a
+   * generic throttle. Tried again once the floor has passed.
    */
   #permanentFailure: AuthenticationError | null = null
   /** In-flight login, so concurrent callers share one attempt. */
@@ -163,6 +177,10 @@ export class SessionManager {
   }
 
   async #login(): Promise<Session> {
+    if (this.#rejection) {
+      throw this.#rejection
+    }
+
     // The floor applies after a successful sign-in or a permanent credential
     // rejection. Transient failures intentionally leave it alone so a boot-time
     // network blip can be retried on the discovery backoff instead.
@@ -193,23 +211,31 @@ export class SessionManager {
       // that path, and this floor is shorter than its first retry.
       this.#lastLoginAttempt = Date.now() - (this.#sessionLifetimeMs - FAILED_LOGIN_FLOOR_MS)
 
-      // These two are permanent until the user changes something. Say so
-      // plainly, because the alternative is a log full of identical retries.
-      // Stamp the full floor so we do not hammer Alarm.com with the same rejection.
       if (error instanceof TwoFactorRequiredError) {
-        this.#recordPermanentFailure(
+        this.#stopSigningIn(
           error,
-          'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" cookie from a signed-in browser into the plugin config.',
+          'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" cookie from a signed-in browser into the plugin config, then restart Homebridge.',
+        )
+      } else if (error instanceof CredentialsRejectedError) {
+        this.#stopSigningIn(
+          error,
+          'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.',
         )
       } else if (error instanceof AuthenticationError) {
-        this.#recordPermanentFailure(
-          error,
-          'Alarm.com rejected the configured credentials. Fix them before restarting; repeated failed sign-ins can lock the account.',
-        )
+        // Not a refusal of the credentials, so it is tried again after the
+        // full floor rather than stopping for good.
+        this.#recordPermanentFailure(error, `${error.message} Signing in again after the sign-in interval.`)
       }
 
       throw error
     }
+  }
+
+  #stopSigningIn(error: AuthenticationError, guidance: string): void {
+    this.#rejection = error
+    this.#log.error(
+      `${guidance} The plugin will not sign in again until then, because repeated attempts can lock the account.`,
+    )
   }
 
   #recordPermanentFailure(error: AuthenticationError, guidance: string): void {

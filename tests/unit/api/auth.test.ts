@@ -20,6 +20,7 @@ import {
 import {
   ApiResponseError,
   AuthenticationError,
+  CredentialsRejectedError,
   LoginFormError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
@@ -213,7 +214,7 @@ describe('authenticate', () => {
 
     const error = await captureRejection(authenticate(CREDENTIALS, log))
 
-    expect(error).toBeInstanceOf(AuthenticationError)
+    expect(error).toBeInstanceOf(CredentialsRejectedError)
     expect(error.message).toMatch(/rejected the username or password/)
     expect(error.message).toMatch(/lock the account/)
   })
@@ -251,7 +252,11 @@ describe('authenticate', () => {
       .post('/web/Default.aspx')
       .reply(302, '', ['Set-Cookie', `ASP.NET_SessionId=${SESSION_COOKIE}; path=/`])
 
-    await expect(authenticate(CREDENTIALS, log)).rejects.toThrow(/did not return the "afg" cookie/)
+    const error = await captureRejection(authenticate(CREDENTIALS, log))
+
+    expect(error.message).toMatch(/did not return the "afg" cookie/)
+    // Not a refused password, so it must not stop sign-in for good.
+    expect(error).not.toBeInstanceOf(CredentialsRejectedError)
   })
 
   it('warns when Alarm.com hands back a trust token different from the configured one', async () => {

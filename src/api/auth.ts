@@ -15,6 +15,7 @@
 import {
   AuthenticationError,
   createApiError,
+  CredentialsRejectedError,
   LoginFormError,
   TwoFactorRequiredError,
 } from '../errors'
@@ -131,7 +132,8 @@ export function buildLoginBody(
  * @param signal Cancels both requests when the platform shuts down.
  * @throws {LoginFormError} The login page could not be parsed.
  * @throws {TwoFactorRequiredError} Alarm.com demanded two-factor verification.
- * @throws {AuthenticationError} The credentials were rejected.
+ * @throws {CredentialsRejectedError} The username or password was rejected.
+ * @throws {AuthenticationError} Signed in, but without the cookie the API needs.
  */
 export async function authenticate(
   credentials: Credentials,
@@ -225,7 +227,7 @@ function assertLoginSucceeded(status: number): void {
     throw new TwoFactorRequiredError()
   }
   if (status === 200) {
-    throw new AuthenticationError(
+    throw new CredentialsRejectedError(
       'Alarm.com rejected the username or password. Note that repeated failures will lock the account.',
     )
   }

@@ -77,6 +77,15 @@ export class AuthenticationError extends AlarmComError {
 }
 
 /**
+ * Alarm.com refused the username or password.
+ *
+ * Kept apart from {@link AuthenticationError} because the session manager
+ * stops signing in for good on this one, and must not on a sign-in that failed
+ * for some other reason.
+ */
+export class CredentialsRejectedError extends AuthenticationError {}
+
+/**
  * Alarm.com demanded two-factor verification for this session.
  *
  * Surfaces as `409` with a `TwoFactorAuthenticationRequired` body. The user's

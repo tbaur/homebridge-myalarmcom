@@ -8,7 +8,7 @@
  * @fileoverview Structured error hierarchy for predictable error handling.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
+exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
 exports.parseRetryAfterMs = parseRetryAfterMs;
 exports.createApiError = createApiError;
 const settings_1 = require("../settings");
@@ -49,6 +49,16 @@ class AuthenticationError extends AlarmComError {
     }
 }
 exports.AuthenticationError = AuthenticationError;
+/**
+ * Alarm.com refused the username or password.
+ *
+ * Kept apart from {@link AuthenticationError} because the session manager
+ * stops signing in for good on this one, and must not on a sign-in that failed
+ * for some other reason.
+ */
+class CredentialsRejectedError extends AuthenticationError {
+}
+exports.CredentialsRejectedError = CredentialsRejectedError;
 /**
  * Alarm.com demanded two-factor verification for this session.
  *
