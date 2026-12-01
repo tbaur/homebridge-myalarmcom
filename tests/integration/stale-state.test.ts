@@ -59,6 +59,8 @@ describe('state that has gone unread too long', () => {
   let log: RecordingLogging
   /** While true, every device read is refused. */
   let isFailing: boolean
+  /** Sensor ids Alarm.com leaves out of an otherwise good answer. */
+  let omittedSensorIds: string[]
   /** Added to the real clock, to move time forward without waiting. */
   let clockOffsetMs: number
 
@@ -70,16 +72,15 @@ describe('state that has gone unread too long', () => {
     ])
     nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
     nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, systemFixture)
-    for (const [path, fixture] of [
-      ['/web/api/devices/partitions', partitionsFixture],
-      ['/web/api/devices/sensors', sensorsFixture],
-    ] as const) {
-      nock(BASE_URL).persist().get(path).query(true)
-        .reply(() => (isFailing ? [403, 'forbidden'] : [200, fixture]))
-    }
+    nock(BASE_URL).persist().get('/web/api/devices/partitions').query(true)
+      .reply(() => (isFailing ? [403, 'forbidden'] : [200, partitionsFixture]))
+    nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+      .reply(() => (isFailing ? [403, 'forbidden'] : [200, {
+        data: sensorsFixture.data.filter((sensor) => !omittedSensorIds.includes(sensor.id)),
+      }]))
   }
 
-  async function launch(): Promise<void> {
+  async function launch(overrides: Partial<MyAlarmComPlatformConfig> = {}): Promise<MyAlarmComPlatform> {
     jest.useFakeTimers({
       doNotFake: [
         'setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate',
@@ -89,37 +90,52 @@ describe('state that has gone unread too long', () => {
     const realNow = Date.now.bind(Date)
     jest.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs)
 
-    new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    const platform = new MyAlarmComPlatform(log, { ...CONFIG, ...overrides }, api.asApi())
     api.emit('didFinishLaunching')
     await waitFor(
       () => log.infoMessages.some((message) => message.includes('Ready')),
       { description: 'the platform to reach Ready' },
     )
+    return platform
   }
 
   /** Fire the poll timer until a condition holds; a tick is skipped while one is in flight. */
-  async function pollUntil(predicate: () => boolean, description: string): Promise<void> {
+  async function pollUntil(
+    predicate: () => boolean,
+    description: string,
+    intervalSec = POLL_INTERVAL_SEC,
+  ): Promise<void> {
     const deadline = performance.now() + 5_000
     while (!predicate()) {
       if (performance.now() > deadline) {
         throw new Error(`Timed out polling for ${description}`)
       }
-      jest.advanceTimersByTime(POLL_INTERVAL_SEC * 1_000)
+      jest.advanceTimersByTime(intervalSec * 1_000)
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
   }
 
-  function panel(): Service {
+  /** The published service of a given type, optionally on a named accessory. */
+  function published(type: typeof Service.SecuritySystem, displayName?: string): Service {
     for (const accessory of api.registered) {
-      const service = accessory.getService(Service.SecuritySystem)
-      if (service) {
+      const service = accessory.getService(type)
+      if (service && (displayName === undefined || accessory.displayName === displayName)) {
         return service
       }
     }
-    throw new Error('No security system was published')
+    throw new Error(`No ${displayName ?? 'matching'} service was published`)
   }
 
-  const staleWarnings = (): string[] => log.warnings.filter((message) => message.includes('has not been read for'))
+  const panel = (): Service => published(Service.SecuritySystem)
+  const frontDoor = (): Service => published(Service.ContactSensor, 'Front Door')
+  const readFrontDoor = (): Promise<unknown> =>
+    frontDoor().getCharacteristic(Characteristic.ContactSensorState).handleGetRequest()
+  const readPanel = (): Promise<unknown> =>
+    panel().getCharacteristic(Characteristic.SecuritySystemCurrentState).handleGetRequest()
+
+  const staleWarnings = (): string[] => log.warnings.filter((message) => (
+    message.includes('has not been read for') || message.includes('has not returned')
+  ))
   const failedPolls = (): number => log.debugMessages.filter((message) => message.includes('Poll failed')).length
 
   beforeEach(() => {
@@ -127,6 +143,7 @@ describe('state that has gone unread too long', () => {
     api = new FakeHomebridgeApi()
     log = createHomebridgeLogging()
     isFailing = false
+    omittedSensorIds = []
     clockOffsetMs = 0
     intercept()
   })
@@ -159,8 +176,8 @@ describe('state that has gone unread too long', () => {
 
     expect(staleWarnings()).toHaveLength(1)
     expect(staleWarnings()[0]).toMatch(/has not been read for 6 minutes \(last error: .*403/)
-    await expect(panel().getCharacteristic(Characteristic.SecuritySystemCurrentState).handleGetRequest())
-      .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    await expect(readPanel()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    await expect(readFrontDoor()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     expect(panel().getCharacteristic(Characteristic.StatusFault).value)
       .toBe(Characteristic.StatusFault.GENERAL_FAULT)
 
@@ -177,5 +194,74 @@ describe('state that has gone unread too long', () => {
       .resolves.toBeDefined()
     expect(panel().getCharacteristic(Characteristic.StatusFault).value)
       .toBe(Characteristic.StatusFault.NO_FAULT)
+  })
+
+  // A long poll interval the user chose must not make a quiet house stale between polls.
+  it('waits twice the poll interval when that is longer than the minimum', async () => {
+    await launch({ pollIntervalSeconds: 300 })
+    isFailing = true
+
+    clockOffsetMs = 7 * MINUTE_MS
+    await pollUntil(() => failedPolls() > 0, 'a failed poll', 300)
+    expect(staleWarnings()).toEqual([])
+
+    clockOffsetMs = 11 * MINUTE_MS
+    await pollUntil(() => staleWarnings().length > 0, 'the stale warning', 300)
+    await expect(readPanel()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+  })
+
+  /**
+   * A 200 that leaves a device out is not an error, so nothing failed. That
+   * device's last reading still grows old, and it alone goes stale.
+   */
+  it('marks only the device Alarm.com keeps leaving out', async () => {
+    const platform = await launch()
+    omittedSensorIds = ['1234567-1']
+    clockOffsetMs = 6 * MINUTE_MS
+
+    await pollUntil(() => staleWarnings().length > 0, 'the stale warning')
+
+    expect(staleWarnings()[0]).toMatch(/has not returned "Front Door" for 6 minutes/)
+    await expect(readFrontDoor()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    await expect(readPanel()).resolves.toBeDefined()
+
+    // A targeted read clears it at once, without waiting for the next poll.
+    omittedSensorIds = []
+    platform.requestDeviceRefresh('1234567-1')
+    await waitFor(
+      () => log.infoMessages.some((message) => message.includes('being read again')),
+      { description: 'recovery from the targeted read' },
+    )
+    await expect(readFrontDoor()).resolves.toBeDefined()
+  })
+
+  /**
+   * Startup read the panel, then stopped for good on the sensors. Nothing will
+   * read the panel again in this process, so its one reading must not stand
+   * as current for as long as Homebridge runs.
+   */
+  it('marks what startup did read as stale when startup stops for good', async () => {
+    nock.cleanAll()
+    nock(BASE_URL).get('/login').reply(200, LOGIN_PAGE_HTML)
+    nock(BASE_URL).post('/web/Default.aspx').reply(302, '', [
+      'Set-Cookie', 'ASP.NET_SessionId=session-value; path=/; HttpOnly',
+      'Set-Cookie', 'afg=csrf-value; path=/',
+    ])
+    nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, systemFixture)
+    nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, partitionsFixture)
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true)
+      .reply(409, '{"errors":["TwoFactorAuthenticationRequired"]}')
+
+    new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    api.emit('didFinishLaunching')
+    await waitFor(
+      () => log.errors.some((message) => message.includes('will not be retried')),
+      { description: 'startup to stop' },
+    )
+
+    await expect(readPanel()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    expect(panel().getCharacteristic(Characteristic.StatusFault).value)
+      .toBe(Characteristic.StatusFault.GENERAL_FAULT)
   })
 })

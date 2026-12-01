@@ -111,9 +111,15 @@ class MyAlarmComPlatform {
     #hasWarnedAboutOutage = false;
     /** Last user-actionable failure reported loudly, so it is not repeated. */
     #lastReportedError = null;
-    /** When every device was last read successfully, by startup or a poll. */
-    #lastFullReadAt = 0;
-    /** Whether HomeKit is being told the state is too old to show. */
+    /**
+     * When each published device was last read, by the time the read was sent.
+     *
+     * Per device, so one Alarm.com leaves out of an otherwise good answer goes
+     * stale on its own. The send time, not the answer time, so a poll that fails
+     * two intervals after the last good one finds that reading old enough.
+     */
+    #readAt = new Map();
+    /** Whether any published device is being shown to HomeKit as stale. */
     #isStateStale = false;
     /** The most recent failure, so the stale warning can say what is wrong. */
     #lastFailureDetail = null;
@@ -295,7 +301,7 @@ class MyAlarmComPlatform {
             }
             try {
                 await this.#discover({ reason: 'startup' });
-                this.#noteFullRead();
+                this.#evaluateStaleness();
                 return true;
             }
             catch (error) {
@@ -312,8 +318,15 @@ class MyAlarmComPlatform {
                 if (delayMs === null) {
                     this.#log.error(`Initial discovery failed and will not be retried: ${detail}. `
                         + 'Correct the problem and restart Homebridge.');
+                    // Nothing will read these again in this process. A device read before
+                    // the failure would otherwise show that one reading, with no fault,
+                    // for as long as Homebridge runs.
+                    this.#isStateStale = true;
+                    this.#setAccessoriesStale();
                     return false;
                 }
+                // A partial discovery can leave handlers behind; they age like any other.
+                this.#evaluateStaleness();
                 attempt++;
                 this.#log.warn(`Initial discovery failed: ${detail}. Retrying in ${Math.round(delayMs / settings_1.MS_PER_SECOND)}s.`);
                 if (!(await this.#sleepUnlessShuttingDown(delayMs))) {
@@ -414,13 +427,16 @@ class MyAlarmComPlatform {
         /** Read successfully but deliberately not published, by policy. */
         const skipped = new Set();
         let reached = false;
+        const sentAt = Date.now();
         try {
             for (const partition of await this.client.getPartitions(partitionIds, signal)) {
+                this.#readAt.set(partition.id, sentAt);
                 this.#syncPartition(partition);
                 readPartitions.add(partition.id);
             }
             reached = partitionIds.length > 0;
             for (const sensor of await this.client.getSensors(sensorIds, signal)) {
+                this.#readAt.set(sensor.id, sentAt);
                 if (!this.#syncSensor(sensor, reason)) {
                     skipped.add(sensor.id);
                 }
@@ -722,7 +738,10 @@ class MyAlarmComPlatform {
             })
                 .catch((error) => {
                 this.#reportFailure(`Targeted refresh of ${ids.length} device(s) failed`, error);
-            });
+            })
+                // A read here clears that device's staleness at once, rather than
+                // leaving it "No Response" until the next poll.
+                .finally(() => this.#evaluateStaleness());
         }, settings_1.REFRESH_DEBOUNCE_MS);
         this.#refreshTimer.unref?.();
     }
@@ -750,13 +769,16 @@ class MyAlarmComPlatform {
         const readPartitions = new Set();
         const readSensors = new Set();
         let reached = false;
+        const sentAt = Date.now();
         try {
             for (const resource of await this.client.getPartitions(partitionIds, signal)) {
+                this.#readAt.set(resource.id, sentAt);
                 this.#partitions.get(resource.id)?.update(resource);
                 readPartitions.add(resource.id);
             }
             reached = partitionIds.length > 0;
             for (const resource of await this.client.getSensors(sensorIds, signal)) {
+                this.#readAt.set(resource.id, sentAt);
                 this.#sensors.get(resource.id)?.update(resource);
                 readSensors.add(resource.id);
             }
@@ -792,7 +814,6 @@ class MyAlarmComPlatform {
         let didFail = false;
         try {
             devicesRefreshed = await this.#withCycleDeadline((signal) => this.#runRefreshCycle(isRediscoveryDue, signal));
-            this.#noteFullRead();
             if (devicesRefreshed > 0) {
                 this.#reportSuccess();
             }
@@ -802,8 +823,8 @@ class MyAlarmComPlatform {
             this.#reportFailure(isRediscoveryDue ? 'Rediscovery failed' : 'Poll failed', error);
         }
         finally {
-            this.#checkStaleness();
             this.#refreshAllInFlight = false;
+            this.#evaluateStaleness();
             this.#diagnostics.pollCycle(didFail ? 0 : 1, didFail ? 1 : 0, Date.now() - started);
         }
     }
@@ -848,9 +869,9 @@ class MyAlarmComPlatform {
     /**
      * Log a failure at a level matching whether the user can act on it.
      *
-     * Transient trouble — including a sustained outage the circuit breaker is
-     * already announcing — stays at debug. A bad password or a stale two-factor
-     * cookie is logged loudly, because nothing will improve until it is fixed.
+     * Transient trouble stays at debug: a sustained outage is announced by the
+     * stale-state warning instead. A bad password or a stale two-factor cookie
+     * is logged loudly, because nothing will improve until it is fixed.
      */
     #reportFailure(context, error) {
         this.#noteSignalFailure(error);
@@ -879,8 +900,8 @@ class MyAlarmComPlatform {
         // changes during a real outage: the first few are network or 5xx failures,
         // and once the circuit breaker opens they become CircuitBreakerError. A
         // counter keyed on the message would reset at exactly that point and never
-        // reach the threshold. Debug only — CLOSED -> OPEN is the default-visible
-        // outage signal.
+        // reach the threshold. Debug only: the stale-state warning is what an
+        // outage shows at default log levels.
         if (this.#consecutiveFailures >= settings_1.POLL_FAILURE_WARN_THRESHOLD && !this.#hasWarnedAboutOutage) {
             this.#hasWarnedAboutOutage = true;
             this.#log.debug(`Alarm.com has failed ${this.#consecutiveFailures} times in a row (most recently: ${detail}). `
@@ -897,53 +918,82 @@ class MyAlarmComPlatform {
         this.#lastReportedError = null;
     }
     /**
-     * How long without a successful full read before the state counts as stale.
+     * How long a device may go unread before HomeKit is told its state is stale.
      *
-     * Twice the poll interval, so one slow or failed poll is not enough, but at
-     * least {@link STALE_STATE_MIN_MS}.
+     * Twice the poll interval, so one failed poll is not enough unless it ran
+     * to its deadline, and never less than {@link STALE_STATE_MIN_MS}.
      */
     get #staleAfterMs() {
         return Math.max(settings_1.STALE_STATE_MIN_MS, 2 * this.#config.pollIntervalSeconds * settings_1.MS_PER_SECOND);
     }
     /**
-     * Tell HomeKit, and the log, once the last full read is too old to trust.
+     * Mark each device stale or current by the age of its last read, and say so
+     * once on the way in and once on the way out.
      *
      * Without this an outage left every tile showing its last value with no
      * fault, indefinitely: "disarmed" or "no smoke" from hours ago looked exactly
      * like the real thing. Keyed on time rather than on which error arrived, so
      * it covers failures the circuit breaker never sees, such as sign-in being
-     * refused or throttled.
+     * refused or throttled. Runs after every poll, refresh and startup attempt,
+     * and never throws: it runs where a throw would stop polling for good.
      */
-    #checkStaleness() {
-        if (this.#isStateStale || this.#lastFullReadAt === 0 || this.#isShuttingDown) {
+    #evaluateStaleness() {
+        if (this.#isShuttingDown) {
             return;
         }
-        const ageMs = Date.now() - this.#lastFullReadAt;
-        if (ageMs < this.#staleAfterMs) {
-            return;
+        try {
+            this.#applyStaleness();
         }
-        this.#isStateStale = true;
-        this.#setAccessoriesStale(true);
-        const cause = this.#lastFailureDetail === null ? '' : ` (last error: ${this.#lastFailureDetail})`;
-        this.#log.warn(`Alarm.com has not been read for ${Math.round(ageMs / settings_1.MS_PER_MINUTE)} minutes${cause}. `
-            + 'HomeKit shows the panel and sensors as not responding until it is read again.');
+        catch (error) {
+            this.#log.debug(`Could not update stale state: ${(0, sanitizers_1.sanitizeError)(error)}`);
+        }
     }
-    /** Record a successful full read, and end a stale period if there was one. */
-    #noteFullRead() {
-        this.#lastFullReadAt = Date.now();
-        if (!this.#isStateStale) {
-            return;
+    #applyStaleness() {
+        const now = Date.now();
+        const limitMs = this.#staleAfterMs;
+        const stale = [];
+        let total = 0;
+        const visit = (deviceId, handler) => {
+            total++;
+            const ageMs = now - (this.#readAt.get(deviceId) ?? 0);
+            const isStale = ageMs >= limitMs;
+            handler.setStale(isStale);
+            if (isStale) {
+                stale.push({ name: handler.name, ageMs });
+            }
+        };
+        for (const [deviceId, partition] of this.#partitions) {
+            visit(deviceId, partition);
         }
-        this.#isStateStale = false;
-        this.#setAccessoriesStale(false);
-        this.#log.info('Alarm.com is being read again; HomeKit shows the current state.');
+        for (const [deviceId, sensor] of this.#sensors) {
+            visit(deviceId, sensor);
+        }
+        const wasStale = this.#isStateStale;
+        this.#isStateStale = stale.length > 0;
+        if (!wasStale && this.#isStateStale) {
+            const minutes = Math.round(Math.max(...stale.map((entry) => entry.ageMs)) / settings_1.MS_PER_MINUTE);
+            if (stale.length === total) {
+                const cause = this.#lastFailureDetail === null ? '' : ` (last error: ${this.#lastFailureDetail})`;
+                this.#log.warn(`Alarm.com has not been read for ${minutes} minutes${cause}. `
+                    + 'HomeKit shows the panel and sensors as not responding until it is read again.');
+            }
+            else {
+                const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ');
+                this.#log.warn(`Alarm.com has not returned ${names} for ${minutes} minutes. `
+                    + 'HomeKit shows them as not responding until it does.');
+            }
+        }
+        else if (wasStale && !this.#isStateStale) {
+            this.#log.info('Alarm.com is being read again; HomeKit shows the current state.');
+        }
     }
-    #setAccessoriesStale(isStale) {
+    /** Mark every published device stale, when no further read will come. */
+    #setAccessoriesStale() {
         for (const partition of this.#partitions.values()) {
-            partition.setStale(isStale);
+            partition.setStale(true);
         }
         for (const sensor of this.#sensors.values()) {
-            sensor.setStale(isStale);
+            sensor.setStale(true);
         }
     }
     #buildDiagnosticsReaders() {

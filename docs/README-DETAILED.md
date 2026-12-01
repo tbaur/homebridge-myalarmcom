@@ -77,7 +77,7 @@ After a restart, every tile shows "No Response" and a fault until Alarm.com has 
 
 An unrecognised panel state keeps the previous tile and raises a fault rather than showing a safe-looking "disarmed". An unrecognised sensor state is cross-checked against Alarm.com's normalised open/closed reading and the ambiguity is logged.
 
-If Alarm.com has not been read for 5 minutes, or twice the poll interval if that is longer, every tile shows "No Response" and a fault until a read succeeds again. The log says so once, with the last error.
+If a device has not been read for 5 minutes, or twice the poll interval if that is longer, its tile shows "No Response" and a fault until it is read again. The log says so once.
 
 Sensors added or removed at the panel are picked up on the hourly rediscovery pass. You do not need to restart Homebridge for that.
 
@@ -152,7 +152,7 @@ Summaries are fixed sentences. They do not include a zone name, an account, or a
 13. **`is now reporting as a <kind> sensor`.** An Alarm.com device ID is reporting a different hardware type than the accessory published for it. Its state is left alone rather than written to the wrong characteristic. Restart Homebridge to republish it.
 14. **`issued a new two-factor trust token`.** The configured `twoFactorAuthenticationId` was not accepted and Alarm.com handed back a different one. Requests still work for now. Capture a fresh cookie ([AUTH.md](AUTH.md)) before they start failing.
 15. **`keep-alive failed repeatedly`.** Three consecutive session touches failed, so the session was discarded and the next request signs in again. Usually a network blip. Persistent occurrences point at an expired cookie.
-16. **`Alarm.com has not been read for N minutes`.** HomeKit shows the panel and sensors as not responding, because their last values are too old to trust. The line names the last error. A matching `being read again` line follows when it recovers.
+16. **`Alarm.com has not been read for N minutes`** or **`has not returned "<name>"`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. A matching `being read again` line follows when they recover.
 
 ## Collecting diagnostics
 

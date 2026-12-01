@@ -37,6 +37,8 @@ export declare class PartitionAccessory {
      * writing the new one into the accessory context.
      */
     updateName(displayName: string): void;
+    /** The panel's name, for messages about it. */
+    get name(): string;
     /** Push fresh partition attributes into HomeKit. */
     update(resource: Resource<PartitionAttributes>): void;
     /**

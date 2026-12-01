@@ -327,6 +327,17 @@ describe('SensorAccessory', () => {
       expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
     })
 
+    // An old "open" would refuse an arm over a door that may well be shut now.
+    it('does not count as an open contact while stale', () => {
+      const accessory = mount(sensorNamed('Kitchen Window'), 'contact')
+      accessory.update(sensorNamed('Kitchen Window'))
+      expect(accessory.isOpenContact).toBe(true)
+
+      accessory.setStale(true)
+
+      expect(accessory.isOpenContact).toBe(false)
+    })
+
     it('keeps the fault through a reading that arrives while still stale', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.setStale(true)

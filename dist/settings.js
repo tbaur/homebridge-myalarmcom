@@ -263,7 +263,6 @@ exports.POLL_FAILURE_WARN_THRESHOLD = 3;
  *
  * The plugin uses twice the poll interval when that is longer, so a long
  * interval the user chose does not mark a quiet house stale between polls.
- * Equal to PagerDuty's outage grace, so the log and the page agree.
  */
 exports.STALE_STATE_MIN_MS = 5 * exports.MS_PER_MINUTE;
 /**

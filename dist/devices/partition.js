@@ -114,6 +114,10 @@ class PartitionAccessory {
     get #name() {
         return this.#attributes?.description ?? this.deviceId;
     }
+    /** The panel's name, for messages about it. */
+    get name() {
+        return this.#name;
+    }
     /**
      * The state to show, or `undefined` when there is no reading yet or the
      * panel's state is unrecognised.

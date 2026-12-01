@@ -96,10 +96,12 @@ export class SensorAccessory {
    *
    * Only contacts. An active motion sensor does not prevent arming, and neither
    * does a smoke detector, so counting them would refuse arms that would have
-   * worked. Unknown until the first reading, and unknown means no.
+   * worked. Unknown until the first reading, and unknown means no. A stale
+   * reading is unknown too: refusing an arm because a door was open hours ago
+   * names a fault that may not exist, so the panel is left to decide.
    */
   get isOpenContact(): boolean {
-    return this.#kind === 'contact' && this.#isTriggered === true
+    return this.#kind === 'contact' && !this.#isStale && this.#isTriggered === true
   }
 
   /**
