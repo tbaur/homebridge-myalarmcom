@@ -1,6 +1,6 @@
 # Authentication
 
-Install and options: [README](../README.md). Full options, log lines, and troubleshooting: [README-DETAILED.md](README-DETAILED.md).
+Install and options: [README](../README.md). What the options mean, log lines and troubleshooting: [README-DETAILED.md](README-DETAILED.md).
 
 Alarm.com publishes no consumer API. This plugin signs in the way the website does: username, password, and — when two-factor is enabled — a browser cookie named `twoFactorAuthenticationId`.
 
@@ -24,7 +24,7 @@ The plugin refuses to start — with an error naming the field, and without affe
 
 ## Treat it as a password
 
-Anyone who has the cookie can sign in as you without your password and without a two-factor prompt. Homebridge stores it in plaintext in `config.json` next to your username and password. This plugin does not copy it to another file: [SECURITY.md](../SECURITY.md) promises the plugin never writes to disk, and the cookie has to be entered somewhere the settings page can persist.
+Anyone who has the cookie can sign in as you without your password and without a two-factor prompt. Homebridge stores it in plaintext in `config.json` next to your username and password. This plugin does not copy it anywhere else and never writes it to disk.
 
 - Do not paste it into issues, logs, screenshots, or chat.
 - Prefer a dedicated Alarm.com login for Homebridge, with only the permissions you need.
@@ -32,7 +32,7 @@ Anyone who has the cookie can sign in as you without your password and without a
 
 ## When it expires
 
-The log says Alarm.com requires two-factor verification and tells you to copy a fresh cookie. The plugin will not keep retrying — repeated attempts against a two-factor challenge are what get Alarm.com accounts locked — so it re-reports the same problem rather than quietly backing off.
+The log says Alarm.com requires two-factor verification and tells you to copy a fresh cookie. The plugin stops signing in until Homebridge restarts, because repeated attempts against a two-factor challenge get Alarm.com accounts locked.
 
 Repeat the steps above, then **restart Homebridge**. Configuration is read once at startup, so a new cookie in `config.json` has no effect until then.
 
