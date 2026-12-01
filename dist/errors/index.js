@@ -8,7 +8,7 @@
  * @fileoverview Structured error hierarchy for predictable error handling.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
+exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
 exports.parseRetryAfterMs = parseRetryAfterMs;
 exports.createApiError = createApiError;
 const settings_1 = require("../settings");
@@ -153,6 +153,21 @@ class OperationAbortedError extends AlarmComError {
     }
 }
 exports.OperationAbortedError = OperationAbortedError;
+/**
+ * An arming command failed before it was sent, so the panel cannot have acted.
+ *
+ * Signing in, pacing, an open circuit breaker or a cancellation stopped it
+ * first. Kept apart from a failure after sending, where the panel may well
+ * have acted and the user must check before trying again. The cause says why.
+ */
+class CommandNotSentError extends AlarmComError {
+    code = 'COMMAND_NOT_SENT';
+    isRetryable = false;
+    constructor(cause) {
+        super('The command was not sent', cause instanceof Error ? { cause } : undefined);
+    }
+}
+exports.CommandNotSentError = CommandNotSentError;
 /** Authenticated but not permitted (403). Re-authenticating cannot fix it. */
 class ForbiddenError extends AlarmComError {
     code = 'FORBIDDEN_ERROR';

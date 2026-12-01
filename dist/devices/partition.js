@@ -16,6 +16,14 @@ const change_log_1 = require("./change-log");
 const status_fault_1 = require("./status-fault");
 const mappers_1 = require("../utils/mappers");
 const sanitizers_1 = require("../utils/sanitizers");
+/** The innermost reason in a chain of wrapped errors, without the request URL. */
+function rootCause(error) {
+    let current = error;
+    while (current instanceof Error && current.cause instanceof Error) {
+        current = current.cause;
+    }
+    return current instanceof Error ? (0, sanitizers_1.sanitizeString)(current.message) : (0, sanitizers_1.sanitizeError)(current);
+}
 /** A HomeKit security system backed by one Alarm.com partition. */
 class PartitionAccessory {
     #platform;
@@ -630,8 +638,11 @@ class PartitionAccessory {
             return;
         }
         if (!outcome.isOk) {
+            const failure = describeCommandFailure(outcome.error, elapsedMs);
             this.#targetState = null;
-            this.#log.error(`${this.#name}: could not reach ${label} — ${describeCommandFailure(outcome.error, elapsedMs)}`);
+            this.#log.error(failure.isOutcomeUnknown
+                ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
+                : `${this.#name}: could not reach ${label} — ${failure.detail}`);
             // Read back even on failure. HomeKit may already have been told the
             // request was accepted, so the panel's real state is the only thing that
             // corrects the tile before the next poll comes round. Nothing can be
@@ -666,20 +677,52 @@ function formatNameList(names) {
     return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 /**
- * Say what went wrong in terms of what the user can do about it.
+ * Say what a failed command means for the panel, in terms the user can act on.
  *
- * The raw error said none of that: it reported the timeout twice, once wrapped
- * in the other, alongside the full request URL. Nor does this call a timeout a
- * refusal any more. The refusal the plugin can see coming — an open contact
- * with bypass off — is now answered before the request is sent, so what reaches
- * here is genuinely unexplained and says so instead of guessing.
+ * A lost reply (timeout, dropped connection, shutdown) leaves the outcome
+ * unknown, and an unreadable reply to a request Alarm.com accepted means it
+ * was very likely carried out; neither is "could not reach". The refusal the
+ * plugin can see coming, an open contact with bypass off, is answered before
+ * the request is sent, so what reaches here is otherwise unexplained.
  */
 function describeCommandFailure(error, elapsedMs) {
-    if (error instanceof errors_1.TimeoutError) {
-        return `Alarm.com did not reply within ${toSeconds(elapsedMs)}. `
-            + 'The panel may still be acting on the request; check the Alarm.com app before retrying.';
+    const checkTheApp = 'Check the Alarm.com app before retrying.';
+    if (error instanceof errors_1.CommandNotSentError) {
+        return { isOutcomeUnknown: false, detail: `it was not sent (${rootCause(error)}).` };
     }
-    return (0, sanitizers_1.sanitizeError)(error);
+    if (error instanceof errors_1.TimeoutError) {
+        return {
+            isOutcomeUnknown: true,
+            detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. The panel may still be acting on the request. ${checkTheApp}`,
+        };
+    }
+    if (error instanceof errors_1.ApiParseError) {
+        return {
+            isOutcomeUnknown: true,
+            detail: `Alarm.com's reply could not be read, so whether the panel acted is unknown. ${checkTheApp}`,
+        };
+    }
+    if (error instanceof errors_1.NetworkError) {
+        return {
+            isOutcomeUnknown: true,
+            detail: `the connection failed (${rootCause(error)}) after the request was sent. ${checkTheApp}`,
+        };
+    }
+    if (error instanceof errors_1.OperationAbortedError) {
+        return {
+            isOutcomeUnknown: true,
+            detail: 'Homebridge stopped while the request was out. The panel may still act on it.',
+        };
+    }
+    // A gateway that gives up can do so while Alarm.com holds the request open
+    // for the panel, so the panel may still act. A 500 is the endpoint refusing.
+    if (error instanceof errors_1.ApiResponseError && (error.status === 502 || error.status === 504)) {
+        return {
+            isOutcomeUnknown: true,
+            detail: `Alarm.com's gateway gave up (HTTP ${error.status}) while the panel may still have been acting. ${checkTheApp}`,
+        };
+    }
+    return { isOutcomeUnknown: false, detail: (0, sanitizers_1.sanitizeError)(error) };
 }
 /**
  * Choose the modifiers to send with an arming command.

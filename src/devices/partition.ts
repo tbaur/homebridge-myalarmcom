@@ -8,7 +8,15 @@
  */
 
 import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge'
-import { ReadOnlyPartitionError, TimeoutError } from '../errors'
+import {
+  ApiParseError,
+  ApiResponseError,
+  CommandNotSentError,
+  NetworkError,
+  OperationAbortedError,
+  ReadOnlyPartitionError,
+  TimeoutError,
+} from '../errors'
 import {
   MS_PER_SECOND,
   PARTITION_COMMAND_DEADLINE_MS,
@@ -35,7 +43,7 @@ import {
   toPartitionAction,
   toSecurityStateLabel,
 } from '../utils/mappers'
-import { sanitizeError } from '../utils/sanitizers'
+import { sanitizeError, sanitizeString } from '../utils/sanitizers'
 import type { MyAlarmComPlatform } from '../platform'
 
 /** What the platform stores on a partition accessory between restarts. */
@@ -47,6 +55,31 @@ export interface PartitionAccessoryContext {
 
 /** How a command finished, once it eventually did. */
 type CommandOutcome = { isOk: true } | { isOk: false, error: unknown }
+
+/**
+ * What a failed command means for the panel.
+ *
+ * Not every failure means nothing happened. Alarm.com holds an arming request
+ * open until the panel acknowledges, so a reply that is lost or unreadable can
+ * belong to a command the panel carried out. Saying "could not reach" there
+ * told the user an arm failed when the house may well be armed. The reverse
+ * is not assumed either: an unreadable reply is as often a lapsed session as
+ * an acknowledgement, so nothing is reported as done without a read.
+ */
+interface CommandFailure {
+  /** Whether the panel may have acted despite the failure. */
+  isOutcomeUnknown: boolean
+  detail: string
+}
+
+/** The innermost reason in a chain of wrapped errors, without the request URL. */
+function rootCause(error: unknown): string {
+  let current: unknown = error
+  while (current instanceof Error && current.cause instanceof Error) {
+    current = current.cause
+  }
+  return current instanceof Error ? sanitizeString(current.message) : sanitizeError(current)
+}
 
 /**
  * One command attempt, carried so its outcome can be reported whenever it lands.
@@ -813,9 +846,12 @@ export class PartitionAccessory {
     }
 
     if (!outcome.isOk) {
+      const failure = describeCommandFailure(outcome.error, elapsedMs)
       this.#targetState = null
       this.#log.error(
-        `${this.#name}: could not reach ${label} — ${describeCommandFailure(outcome.error, elapsedMs)}`,
+        failure.isOutcomeUnknown
+          ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
+          : `${this.#name}: could not reach ${label} — ${failure.detail}`,
       )
       // Read back even on failure. HomeKit may already have been told the
       // request was accepted, so the panel's real state is the only thing that
@@ -855,21 +891,52 @@ function formatNameList(names: readonly string[]): string {
 }
 
 /**
- * Say what went wrong in terms of what the user can do about it.
+ * Say what a failed command means for the panel, in terms the user can act on.
  *
- * The raw error said none of that: it reported the timeout twice, once wrapped
- * in the other, alongside the full request URL. Nor does this call a timeout a
- * refusal any more. The refusal the plugin can see coming — an open contact
- * with bypass off — is now answered before the request is sent, so what reaches
- * here is genuinely unexplained and says so instead of guessing.
+ * A lost reply (timeout, dropped connection, shutdown) leaves the outcome
+ * unknown, and an unreadable reply to a request Alarm.com accepted means it
+ * was very likely carried out; neither is "could not reach". The refusal the
+ * plugin can see coming, an open contact with bypass off, is answered before
+ * the request is sent, so what reaches here is otherwise unexplained.
  */
-function describeCommandFailure(error: unknown, elapsedMs: number): string {
-  if (error instanceof TimeoutError) {
-    return `Alarm.com did not reply within ${toSeconds(elapsedMs)}. `
-      + 'The panel may still be acting on the request; check the Alarm.com app before retrying.'
+function describeCommandFailure(error: unknown, elapsedMs: number): CommandFailure {
+  const checkTheApp = 'Check the Alarm.com app before retrying.'
+  if (error instanceof CommandNotSentError) {
+    return { isOutcomeUnknown: false, detail: `it was not sent (${rootCause(error)}).` }
   }
-
-  return sanitizeError(error)
+  if (error instanceof TimeoutError) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `Alarm.com did not reply within ${toSeconds(elapsedMs)}. The panel may still be acting on the request. ${checkTheApp}`,
+    }
+  }
+  if (error instanceof ApiParseError) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `Alarm.com's reply could not be read, so whether the panel acted is unknown. ${checkTheApp}`,
+    }
+  }
+  if (error instanceof NetworkError) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `the connection failed (${rootCause(error)}) after the request was sent. ${checkTheApp}`,
+    }
+  }
+  if (error instanceof OperationAbortedError) {
+    return {
+      isOutcomeUnknown: true,
+      detail: 'Homebridge stopped while the request was out. The panel may still act on it.',
+    }
+  }
+  // A gateway that gives up can do so while Alarm.com holds the request open
+  // for the panel, so the panel may still act. A 500 is the endpoint refusing.
+  if (error instanceof ApiResponseError && (error.status === 502 || error.status === 504)) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `Alarm.com's gateway gave up (HTTP ${error.status}) while the panel may still have been acting. ${checkTheApp}`,
+    }
+  }
+  return { isOutcomeUnknown: false, detail: sanitizeError(error) }
 }
 
 /**

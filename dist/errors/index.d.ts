@@ -13,7 +13,7 @@
  * longer exists is a compile error instead of a branch that silently stops
  * matching.
  */
-export type ErrorCode = 'CONFIG_ERROR' | 'AUTH_ERROR' | 'TWO_FACTOR_REQUIRED' | 'LOGIN_FORM_ERROR' | 'LOGIN_THROTTLED' | 'SESSION_EXPIRED' | 'FORBIDDEN_ERROR' | 'READ_ONLY_PARTITION' | 'SYSTEM_UNAVAILABLE' | 'NETWORK_ERROR' | 'TIMEOUT_ERROR' | 'RATE_LIMIT_ERROR' | 'REQUEST_PACING' | 'API_RESPONSE_ERROR' | 'API_PARSE_ERROR' | 'CIRCUIT_OPEN' | 'OPERATION_ABORTED';
+export type ErrorCode = 'CONFIG_ERROR' | 'AUTH_ERROR' | 'TWO_FACTOR_REQUIRED' | 'LOGIN_FORM_ERROR' | 'LOGIN_THROTTLED' | 'SESSION_EXPIRED' | 'FORBIDDEN_ERROR' | 'READ_ONLY_PARTITION' | 'SYSTEM_UNAVAILABLE' | 'NETWORK_ERROR' | 'TIMEOUT_ERROR' | 'RATE_LIMIT_ERROR' | 'REQUEST_PACING' | 'API_RESPONSE_ERROR' | 'API_PARSE_ERROR' | 'CIRCUIT_OPEN' | 'OPERATION_ABORTED' | 'COMMAND_NOT_SENT';
 /**
  * Base class for all plugin errors.
  *
@@ -141,6 +141,18 @@ export declare class OperationAbortedError extends AlarmComError {
     constructor(message?: string, options?: {
         cause?: Error;
     });
+}
+/**
+ * An arming command failed before it was sent, so the panel cannot have acted.
+ *
+ * Signing in, pacing, an open circuit breaker or a cancellation stopped it
+ * first. Kept apart from a failure after sending, where the panel may well
+ * have acted and the user must check before trying again. The cause says why.
+ */
+export declare class CommandNotSentError extends AlarmComError {
+    readonly code = "COMMAND_NOT_SENT";
+    readonly isRetryable = false;
+    constructor(cause: unknown);
 }
 /** Authenticated but not permitted (403). Re-authenticating cannot fix it. */
 export declare class ForbiddenError extends AlarmComError {

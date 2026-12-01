@@ -16,6 +16,7 @@ import { RateLimiter } from '../../../src/api/rate-limiter'
 import type { SessionManager } from '../../../src/api/session-manager'
 import {
   ApiParseError,
+  CommandNotSentError,
   ForbiddenError,
   NetworkError,
   SessionExpiredError,
@@ -373,6 +374,42 @@ describe('AlarmComClient', () => {
       await expect(client.commandPartition(partitionId, 'armAway')).resolves.toMatchObject({
         id: partitionId,
       })
+    })
+
+    /**
+     * A command that never left cannot have reached the panel, and the user is
+     * told so plainly instead of being asked to check whether it happened.
+     */
+    it('marks a command that failed before sending as not sent', async () => {
+      const { client, sessionManager } = createClient()
+      sessionManager.getSession.mockRejectedValue(new NetworkError('sign-in page timed out'))
+
+      const error = await captureRejection(client.commandPartition(partitionId, 'armAway'))
+
+      expect(error).toBeInstanceOf(CommandNotSentError)
+      expect(error.cause).toBeInstanceOf(NetworkError)
+    })
+
+    it('leaves a failure after sending as it is', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).post(`/web/api/devices/partitions/${partitionId}/armAway`).reply(504, 'gateway timeout')
+
+      const error = await captureRejection(client.commandPartition(partitionId, 'armAway'))
+
+      expect(error).not.toBeInstanceOf(CommandNotSentError)
+    })
+
+    // The 401 was a refusal, so only the replay counts, and it never left.
+    it('marks a replay that could not sign in as not sent', async () => {
+      const { client, sessionManager } = createClient()
+      sessionManager.getSession
+        .mockResolvedValueOnce(SESSION)
+        .mockRejectedValueOnce(new NetworkError('sign-in page timed out'))
+      nock(BASE_URL).post(`/web/api/devices/partitions/${partitionId}/armAway`).reply(401, '{"errors":["Unauthorized"]}')
+
+      const error = await captureRejection(client.commandPartition(partitionId, 'armAway'))
+
+      expect(error).toBeInstanceOf(CommandNotSentError)
     })
 
     it('re-authenticates once when a command hits a lapsed session', async () => {

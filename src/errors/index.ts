@@ -34,6 +34,7 @@ export type ErrorCode =
   | 'API_PARSE_ERROR'
   | 'CIRCUIT_OPEN'
   | 'OPERATION_ABORTED'
+  | 'COMMAND_NOT_SENT'
 
 /**
  * Base class for all plugin errors.
@@ -192,6 +193,22 @@ export class OperationAbortedError extends AlarmComError {
 
   constructor(message = 'Operation aborted', options?: { cause?: Error }) {
     super(message, options)
+  }
+}
+
+/**
+ * An arming command failed before it was sent, so the panel cannot have acted.
+ *
+ * Signing in, pacing, an open circuit breaker or a cancellation stopped it
+ * first. Kept apart from a failure after sending, where the panel may well
+ * have acted and the user must check before trying again. The cause says why.
+ */
+export class CommandNotSentError extends AlarmComError {
+  readonly code = 'COMMAND_NOT_SENT'
+  readonly isRetryable = false
+
+  constructor(cause: unknown) {
+    super('The command was not sent', cause instanceof Error ? { cause } : undefined)
   }
 }
 

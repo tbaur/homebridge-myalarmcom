@@ -18,6 +18,7 @@ import {
   AlarmComError,
   ApiParseError,
   CircuitBreakerError,
+  CommandNotSentError,
   createApiError,
   LoginThrottledError,
   parseRetryAfterMs,
@@ -130,6 +131,8 @@ interface RequestOptions {
    * it started rather than merely stop waiting for it.
    */
   signal?: AbortSignal
+  /** Called just before the request goes out, after sign-in and pacing. */
+  onSend?: () => void
 }
 
 /**
@@ -330,6 +333,7 @@ export class AlarmComClient {
       headers['Content-Type'] = REQUEST_CONTENT_TYPE
     }
 
+    options.onSend?.()
     const startedAt = Date.now()
     const response = await httpRequest(url, toTransportOptions(headers, options, this.#signal))
     const durationMs = Date.now() - startedAt
@@ -649,19 +653,33 @@ export class AlarmComClient {
     const tag = nextRequestTag()
     this.#log.debug(`Sending "${action}" to partition ${partitionId} [${tag}]`)
 
+    // Whether the last attempt got as far as sending. A failure before that
+    // (sign-in, pacing, an open breaker) cannot have reached the panel, and
+    // the caller tells the user so instead of "check whether it happened".
+    let isSent = false
     const attempt = this.#guardedAttempt<SingleResponse<PartitionAttributes>>(url, {
       method: 'POST',
       body,
       tag,
       timeoutMs: PARTITION_COMMAND_TIMEOUT_MS,
+      onSend: () => {
+        isSent = true
+      },
     })
 
-    const response = await this.#withSessionRecovery(
-      attempt,
-      `during command [${tag}]`,
-      isRejectedOutright,
-    )
-    return response.data
+    try {
+      const response = await this.#withSessionRecovery(
+        () => {
+          isSent = false
+          return attempt()
+        },
+        `during command [${tag}]`,
+        isRejectedOutright,
+      )
+      return response.data
+    } catch (error) {
+      throw isSent ? error : new CommandNotSentError(error)
+    }
   }
 
   /**
