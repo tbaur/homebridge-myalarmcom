@@ -13,6 +13,7 @@ import {
   CircuitBreakerError,
   ConfigurationError,
   LoginFormError,
+  LoginThrottledError,
 } from '../errors'
 import {
   INITIAL_DISCOVERY_RETRY_BASE_MS,
@@ -40,13 +41,15 @@ function isPermanent(error: unknown): boolean {
  *
  * {@link CircuitBreakerError} is not retryable inside a single API call (fail-fast),
  * but at startup it means "wait for the reset" rather than abandon Ready forever.
+ * A {@link LoginThrottledError} says when sign-in is allowed again, so startup
+ * waits exactly that long: waking earlier only meets the same refusal.
  */
 export function initialDiscoveryRetryDelayMs(error: unknown, attempt: number): number | null {
   if (isPermanent(error)) {
     return null
   }
 
-  if (error instanceof CircuitBreakerError) {
+  if (error instanceof CircuitBreakerError || error instanceof LoginThrottledError) {
     return Math.max(error.retryAfterMs, INITIAL_DISCOVERY_RETRY_BASE_MS)
   }
 

@@ -242,6 +242,14 @@ export class AlarmComClient {
   readonly #signal: AbortSignal | undefined
   /** Whether the current outage has already been announced. */
   #hasReportedCircuitOpen = false
+  /**
+   * Errors that came from signing in rather than from the request.
+   *
+   * The session manager paces sign-in with its own growing gap, so the
+   * generic retry must not try again on top of it. Doing so turned every
+   * failed request into three sign-in attempts.
+   */
+  readonly #signInFailures = new WeakSet<object>()
 
   constructor(options: AlarmComClientOptions) {
     this.#sessionManager = options.sessionManager
@@ -352,7 +360,15 @@ export class AlarmComClient {
     const signal = options.signal ?? this.#signal
 
     return async () => {
-      const session = await this.#sessionManager.getSession()
+      let session: Session
+      try {
+        session = await this.#sessionManager.getSession()
+      } catch (error) {
+        if (typeof error === 'object' && error !== null) {
+          this.#signInFailures.add(error)
+        }
+        throw error
+      }
 
       try {
         return await this.#timedAttempt(() =>
@@ -396,7 +412,10 @@ export class AlarmComClient {
     try {
       return await attempt()
     } catch (error) {
-      if (isReplayable(error)) {
+      // A sign-in that failed is paced by the session manager, not recovered
+      // here: replaying it meant a second sign-in inside the same request.
+      const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error)
+      if (isReplayable(error) && !isSignInFailure) {
         this.#log.debug(`session rejected ${context}: re-authenticating once before giving up`)
         this.#sessionManager.invalidate()
         return attempt()
@@ -409,7 +428,7 @@ export class AlarmComClient {
    * Whether a failure is worth another generic attempt.
    *
    * Narrower than {@link AlarmComError.isRetryable}, which answers "may this
-   * clear on its own?". Three exclusions, each for its own reason:
+   * clear on its own?". Four exclusions, each for its own reason:
    *
    * - Session lapses have their own one-shot recovery above, and must not also
    *   be retried three times.
@@ -419,12 +438,14 @@ export class AlarmComClient {
    *   Retrying sleeps it inline, which is exactly what the session manager's
    *   inline-wait cap exists to prevent; the next poll is the right place to
    *   try again.
+   * - A failed sign-in is paced by the session manager's own backoff.
    */
-  static #isWorthRetrying(error: unknown): boolean {
+  #isWorthRetrying(error: unknown): boolean {
     if (
       isLapsedSession(error)
       || error instanceof CircuitBreakerError
       || error instanceof LoginThrottledError
+      || (typeof error === 'object' && error !== null && this.#signInFailures.has(error))
     ) {
       return false
     }
@@ -440,7 +461,7 @@ export class AlarmComClient {
     return withRetry(
       () => this.#withSessionRecovery(attempt, `[${tag}]`),
       {
-        isRetryable: AlarmComClient.#isWorthRetrying,
+        isRetryable: (error) => this.#isWorthRetrying(error),
         onRetry: (attemptNumber, delayMs, error) => {
           this.#onRetry?.()
           this.#log.debug(

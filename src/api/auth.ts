@@ -17,6 +17,7 @@ import {
   createApiError,
   CredentialsRejectedError,
   LoginFormError,
+  parseRetryAfterMs,
   TwoFactorRequiredError,
 } from '../errors'
 import {
@@ -155,7 +156,7 @@ export async function authenticate(
     throw createApiError(
       pageResponse.status,
       `Alarm.com returned ${pageResponse.status} for its sign-in page`,
-      { body: pageResponse.text },
+      { body: pageResponse.text, ...retryAfterOf(pageResponse.headers) },
     )
   }
 
@@ -185,7 +186,7 @@ export async function authenticate(
     )
   }
 
-  assertLoginSucceeded(loginResponse.status)
+  assertLoginSucceeded(loginResponse.status, loginResponse.headers)
 
   const ajaxKey = jar.get(CSRF_COOKIE_NAME)
   if (!ajaxKey) {
@@ -222,7 +223,7 @@ function buildLoginHeaders(credentials: Credentials): Record<string, string> {
  * A WebForms login reports failure by re-rendering the form with a 200 rather
  * than redirecting, so success is the redirect and 200 is the error case.
  */
-function assertLoginSucceeded(status: number): void {
+function assertLoginSucceeded(status: number, headers: Headers): void {
   if (status === 409) {
     throw new TwoFactorRequiredError()
   }
@@ -234,8 +235,14 @@ function assertLoginSucceeded(status: number): void {
   // Success is a redirect. Any other status is the service answering with
   // something other than a rejected password, and must not be reported as one.
   if (status < 300 || status >= 400) {
-    throw createApiError(status, `Alarm.com returned ${status} when signing in`)
+    throw createApiError(status, `Alarm.com returned ${status} when signing in`, retryAfterOf(headers))
   }
+}
+
+/** A server-requested wait, so a throttled sign-in backs off for at least that long. */
+function retryAfterOf(headers: Headers): { retryAfterMs?: number } {
+  const retryAfterMs = parseRetryAfterMs(headers.get('retry-after'))
+  return retryAfterMs === undefined ? {} : { retryAfterMs }
 }
 
 /**

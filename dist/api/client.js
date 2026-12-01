@@ -14,7 +14,6 @@
  * and counting a login as request latency made the reported percentiles
  * meaningless.
  */
-var _a;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AlarmComClient = void 0;
 const errors_1 = require("../errors");
@@ -115,6 +114,14 @@ class AlarmComClient {
     #signal;
     /** Whether the current outage has already been announced. */
     #hasReportedCircuitOpen = false;
+    /**
+     * Errors that came from signing in rather than from the request.
+     *
+     * The session manager paces sign-in with its own growing gap, so the
+     * generic retry must not try again on top of it. Doing so turned every
+     * failed request into three sign-in attempts.
+     */
+    #signInFailures = new WeakSet();
     constructor(options) {
         this.#sessionManager = options.sessionManager;
         this.#log = options.log;
@@ -205,7 +212,16 @@ class AlarmComClient {
     #guardedAttempt(url, options) {
         const signal = options.signal ?? this.#signal;
         return async () => {
-            const session = await this.#sessionManager.getSession();
+            let session;
+            try {
+                session = await this.#sessionManager.getSession();
+            }
+            catch (error) {
+                if (typeof error === 'object' && error !== null) {
+                    this.#signInFailures.add(error);
+                }
+                throw error;
+            }
             try {
                 return await this.#timedAttempt(() => this.#limiter.execute(() => this.#breaker.execute(() => this.#send(session, url, options)), signal));
             }
@@ -241,7 +257,10 @@ class AlarmComClient {
             return await attempt();
         }
         catch (error) {
-            if (isReplayable(error)) {
+            // A sign-in that failed is paced by the session manager, not recovered
+            // here: replaying it meant a second sign-in inside the same request.
+            const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error);
+            if (isReplayable(error) && !isSignInFailure) {
                 this.#log.debug(`session rejected ${context}: re-authenticating once before giving up`);
                 this.#sessionManager.invalidate();
                 return attempt();
@@ -253,7 +272,7 @@ class AlarmComClient {
      * Whether a failure is worth another generic attempt.
      *
      * Narrower than {@link AlarmComError.isRetryable}, which answers "may this
-     * clear on its own?". Three exclusions, each for its own reason:
+     * clear on its own?". Four exclusions, each for its own reason:
      *
      * - Session lapses have their own one-shot recovery above, and must not also
      *   be retried three times.
@@ -263,11 +282,13 @@ class AlarmComClient {
      *   Retrying sleeps it inline, which is exactly what the session manager's
      *   inline-wait cap exists to prevent; the next poll is the right place to
      *   try again.
+     * - A failed sign-in is paced by the session manager's own backoff.
      */
-    static #isWorthRetrying(error) {
+    #isWorthRetrying(error) {
         if (isLapsedSession(error)
             || error instanceof errors_1.CircuitBreakerError
-            || error instanceof errors_1.LoginThrottledError) {
+            || error instanceof errors_1.LoginThrottledError
+            || (typeof error === 'object' && error !== null && this.#signInFailures.has(error))) {
             return false;
         }
         return error instanceof errors_1.AlarmComError && error.isRetryable;
@@ -278,7 +299,7 @@ class AlarmComClient {
         const signal = options.signal ?? this.#signal;
         const attempt = this.#guardedAttempt(url, { ...options, tag });
         return (0, retry_1.withRetry)(() => this.#withSessionRecovery(attempt, `[${tag}]`), {
-            isRetryable: _a.#isWorthRetrying,
+            isRetryable: (error) => this.#isWorthRetrying(error),
             onRetry: (attemptNumber, delayMs, error) => {
                 this.#onRetry?.();
                 this.#log.debug(`retrying ${(0, sanitizers_1.sanitizeUrl)(url)} [${tag}] (attempt ${attemptNumber}) in ${delayMs}ms after ${(0, sanitizers_1.sanitizeError)(error)}`);
@@ -431,5 +452,4 @@ class AlarmComClient {
     }
 }
 exports.AlarmComClient = AlarmComClient;
-_a = AlarmComClient;
 //# sourceMappingURL=client.js.map

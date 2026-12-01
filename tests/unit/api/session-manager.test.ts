@@ -14,6 +14,7 @@ import {
   AuthenticationError,
   CredentialsRejectedError,
   LoginThrottledError,
+  RateLimitError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
 import { sleep } from '../../../src/utils/retry'
@@ -246,6 +247,125 @@ describe('SessionManager', () => {
     await expect(manager.getSession()).resolves.toBeDefined()
 
     expect(mockedSleep).not.toHaveBeenCalled()
+  })
+
+  /**
+   * Nothing else paces sign-in: it bypasses the rate limiter and the circuit
+   * breaker. A flat gap let a sign-in-only outage post credentials every few
+   * seconds for as long as it lasted, so the gap grows with each failure.
+   */
+  describe('after repeated failed sign-ins', () => {
+    /** Fail one sign-in, then return the wait the manager asks for, or null if it allows another at once. */
+    async function failOnceThenReadGap(manager: SessionManager): Promise<number | null> {
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      const next = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+      return next instanceof LoginThrottledError ? next.retryAfterMs : null
+    }
+
+    it('doubles the gap after each consecutive failure', async () => {
+      const manager = createManager()
+      mockedAuthenticate.mockRejectedValue(new Error('socket hang up'))
+
+      // 3s and 6s: the first is short enough to wait out inline.
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      expect(mockedSleep).toHaveBeenCalledWith(3_000, undefined, { shouldHoldProcess: true })
+
+      const gaps: number[] = []
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+        expect(throttled).toBeInstanceOf(LoginThrottledError)
+        const gap = (throttled as LoginThrottledError).retryAfterMs
+        gaps.push(gap)
+        jest.advanceTimersByTime(gap)
+        await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      }
+
+      expect(gaps).toEqual([6_000, 12_000, 24_000])
+    })
+
+    it('never waits longer than the ten-minute re-authentication floor', async () => {
+      const manager = createManager(60)
+      mockedAuthenticate.mockRejectedValue(new Error('socket hang up'))
+
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await expect(manager.getSession()).rejects.toThrow('socket hang up')
+        jest.advanceTimersByTime(10 * 60_000)
+      }
+
+      expect(await failOnceThenReadGap(manager)).toBe(10 * 60_000)
+    })
+
+    it('starts short again after a successful sign-in', async () => {
+      const manager = createManager()
+      mockedAuthenticate.mockRejectedValue(new Error('socket hang up'))
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await expect(manager.getSession()).rejects.toThrow('socket hang up')
+        jest.advanceTimersByTime(10 * 60_000)
+      }
+      mockedAuthenticate.mockResolvedValueOnce(aSession())
+      await manager.getSession()
+      manager.invalidate()
+      jest.advanceTimersByTime(10 * 60_000)
+
+      mockedAuthenticate.mockRejectedValue(new Error('socket hang up'))
+      mockedSleep.mockClear()
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+
+      expect(mockedSleep).toHaveBeenCalledWith(3_000, undefined, { shouldHoldProcess: true })
+    })
+
+    it('waits at least as long as Alarm.com asks', async () => {
+      const manager = createManager()
+      mockedAuthenticate.mockRejectedValue(new RateLimitError('slow down', { retryAfterMs: 120_000 }))
+
+      await expect(manager.getSession()).rejects.toThrow('slow down')
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect((throttled as LoginThrottledError).retryAfterMs).toBe(120_000)
+      expect(mockedAuthenticate).toHaveBeenCalledTimes(1)
+    })
+
+    // A long wait is refused rather than slept, so it blocks nothing; signing
+    // in again before the server's deadline is what it asked us not to do.
+    it('honours a Retry-After longer than its own ten-minute ceiling', async () => {
+      const manager = createManager()
+      mockedAuthenticate.mockRejectedValue(new RateLimitError('slow down', { retryAfterMs: 3_600_000 }))
+
+      await expect(manager.getSession()).rejects.toThrow('slow down')
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect((throttled as LoginThrottledError).retryAfterMs).toBe(3_600_000)
+    })
+
+    it('says why it is waiting, by carrying the failed sign-in as the cause', async () => {
+      const manager = createManager()
+      const failure = new Error('getaddrinfo ENOTFOUND www.alarm.com')
+      mockedAuthenticate.mockRejectedValue(failure)
+
+      await expect(manager.getSession()).rejects.toBe(failure)
+      await expect(manager.getSession()).rejects.toBe(failure)
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect(throttled).toBeInstanceOf(LoginThrottledError)
+      expect((throttled as LoginThrottledError).cause).toBe(failure)
+    })
+
+    // An old diagnosis must not come back once a different failure has happened.
+    it('stops re-raising a sign-in failure that needs a person after a newer, different failure', async () => {
+      const manager = createManager()
+      mockedAuthenticate
+        .mockRejectedValueOnce(new AuthenticationError('no anti-CSRF cookie'))
+        .mockRejectedValue(new Error('socket hang up'))
+
+      await expect(manager.getSession()).rejects.toThrow('no anti-CSRF cookie')
+      jest.advanceTimersByTime(10 * 60_000 + 1)
+      await expect(manager.getSession()).rejects.toThrow('socket hang up')
+      const next = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect(next).toBeInstanceOf(LoginThrottledError)
+    })
   })
 
   /**

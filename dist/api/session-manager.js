@@ -34,15 +34,26 @@ const auth_1 = require("./auth");
  */
 const KEEPALIVE_FAILURE_LIMIT = 3;
 /**
- * Minimum gap after a *failed* sign-in before another is attempted.
+ * Gap after the first failed sign-in, before another is attempted.
  *
- * Much shorter than the full re-authentication floor, because a transient
- * failure should not lock the plugin out for the whole interval — but long
- * enough that a retry loop cannot turn one API call into a burst of logins.
- * Deliberately below the initial-discovery backoff so startup still paces
- * itself on that instead.
+ * Short, so one dropped packet does not leave HomeKit stale for long. Each
+ * further failure doubles it, up to {@link MAX_FAILED_LOGIN_FLOOR_MS}, and a
+ * successful sign-in resets it. A flat gap let a sign-in-only outage, such as
+ * the login page timing out, post credentials every few seconds for as long
+ * as it lasted, and nothing else paces sign-in: it bypasses both the rate
+ * limiter and the circuit breaker.
  */
 const FAILED_LOGIN_FLOOR_MS = 3 * settings_1.MS_PER_SECOND;
+/** Longest the growing gap gets on its own: the documented re-authentication floor. */
+const MAX_FAILED_LOGIN_FLOOR_MS = settings_1.MIN_AUTH_INTERVAL_MIN * settings_1.MS_PER_MINUTE;
+/**
+ * Longest a `Retry-After` from Alarm.com is honoured on sign-in.
+ *
+ * Far above the growing gap on purpose. Any wait over a few seconds is refused
+ * rather than slept, so a long one blocks nothing, and signing in again before
+ * the server's own deadline is exactly what it asked us not to do.
+ */
+const MAX_REQUESTED_LOGIN_WAIT_MS = settings_1.MAX_AUTH_INTERVAL_MIN * settings_1.MS_PER_MINUTE;
 const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" '
     + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.';
 const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.';
@@ -56,7 +67,17 @@ class SessionManager {
     #session = null;
     /** When the held session was last known good: a login or a keep-alive. */
     #sessionVerifiedAt = 0;
-    #lastLoginAttempt = 0;
+    /** Earliest time another sign-in may be attempted, in epoch ms. */
+    #loginNotBefore = 0;
+    /** Failed sign-ins since the last success, for the growing gap. */
+    #failedSignIns = 0;
+    /**
+     * Why the last sign-in failed, until one succeeds.
+     *
+     * Carried as the cause of a throttle, so a log line about waiting still says
+     * what went wrong rather than only that the plugin is waiting.
+     */
+    #lastSignInError = undefined;
     /**
      * Alarm.com refused the password or the two-factor cookie.
      *
@@ -123,10 +144,7 @@ class SessionManager {
      * @throws {LoginThrottledError} The remaining wait is too long to hold inline.
      */
     async #awaitLoginFloor() {
-        if (this.#lastLoginAttempt === 0) {
-            return;
-        }
-        const remainingMs = this.#sessionLifetimeMs - (Date.now() - this.#lastLoginAttempt);
+        const remainingMs = this.#loginNotBefore - Date.now();
         if (remainingMs <= 0) {
             return;
         }
@@ -136,7 +154,7 @@ class SessionManager {
             throw this.#permanentFailure;
         }
         if (remainingMs > settings_1.MAX_LOGIN_FLOOR_WAIT_MS) {
-            throw new errors_1.LoginThrottledError(remainingMs);
+            throw new errors_1.LoginThrottledError(remainingMs, this.#lastSignInError ? { cause: this.#lastSignInError } : undefined);
         }
         this.#log.debug(`deferring re-authentication for ${Math.round(remainingMs / settings_1.MS_PER_SECOND)}s to stay within the login floor`);
         // Held, like the rate limiter's pacing wait, because a caller is already
@@ -150,14 +168,16 @@ class SessionManager {
         if (this.#rejection) {
             throw this.#rejection;
         }
-        // The floor applies after a successful sign-in or a permanent credential
-        // rejection. Transient failures intentionally leave it alone so a boot-time
-        // network blip can be retried on the discovery backoff instead.
+        // Every sign-in sets the earliest time for the next: the full interval
+        // after a success or a failure that needs a person, and a gap that grows
+        // with each failure otherwise.
         await this.#awaitLoginFloor();
         this.#log.debug('Signing in to Alarm.com');
         try {
             this.#session = await (0, auth_1.authenticate)(this.#credentials, this.#log, this.#signal);
-            this.#lastLoginAttempt = Date.now();
+            this.#loginNotBefore = Date.now() + this.#sessionLifetimeMs;
+            this.#failedSignIns = 0;
+            this.#lastSignInError = undefined;
             this.#sessionVerifiedAt = Date.now();
             this.#keepAliveFailures = 0;
             this.#permanentFailure = null;
@@ -169,14 +189,14 @@ class SessionManager {
             this.#session = null;
             this.#sessionVerifiedAt = 0;
             this.#keepAliveFailures = 0;
-            // Even a transient failure stamps a short floor. Without it, nothing
-            // paced re-login at runtime: a retryable failure let the next caller try
-            // again immediately, and since sign-in bypasses the request rate limiter
-            // that meant up to six login attempts per API call. Only the circuit
-            // breaker bounded it, which is thin cover for the one operation Alarm.com
-            // polices hardest. Startup is unaffected — the discovery backoff paces
-            // that path, and this floor is shorter than its first retry.
-            this.#lastLoginAttempt = Date.now() - (this.#sessionLifetimeMs - FAILED_LOGIN_FLOOR_MS);
+            this.#failedSignIns++;
+            this.#lastSignInError = error instanceof Error ? error : undefined;
+            this.#loginNotBefore = Date.now() + this.#failedLoginGapMs(error);
+            if (!(error instanceof errors_1.AuthenticationError)) {
+                // A newer, different failure: the floor must not re-raise an older
+                // diagnosis that no longer applies.
+                this.#permanentFailure = null;
+            }
             if (error instanceof errors_1.TwoFactorRequiredError) {
                 this.#recordRejection(error, TWO_FACTOR_GUIDANCE);
             }
@@ -213,8 +233,19 @@ class SessionManager {
         this.#rejection = error;
         this.#log.error(`${guidance} The plugin will not sign in again until then, because repeated attempts can lock the account.`);
     }
+    /**
+     * How long to wait after a failed sign-in.
+     *
+     * Grows with each consecutive failure. A `Retry-After` from Alarm.com wins
+     * when it asks for longer.
+     */
+    #failedLoginGapMs(error) {
+        const backoffMs = Math.min(FAILED_LOGIN_FLOOR_MS * 2 ** (this.#failedSignIns - 1), MAX_FAILED_LOGIN_FLOOR_MS);
+        const requestedMs = error instanceof errors_1.RateLimitError ? error.retryAfterMs ?? 0 : 0;
+        return Math.max(backoffMs, Math.min(requestedMs, MAX_REQUESTED_LOGIN_WAIT_MS));
+    }
     #recordPermanentFailure(error) {
-        this.#lastLoginAttempt = Date.now();
+        this.#loginNotBefore = Date.now() + this.#sessionLifetimeMs;
         this.#permanentFailure = error;
         this.#log.error(error.message);
     }

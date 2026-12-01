@@ -31,12 +31,14 @@ function isPermanent(error) {
  *
  * {@link CircuitBreakerError} is not retryable inside a single API call (fail-fast),
  * but at startup it means "wait for the reset" rather than abandon Ready forever.
+ * A {@link LoginThrottledError} says when sign-in is allowed again, so startup
+ * waits exactly that long: waking earlier only meets the same refusal.
  */
 function initialDiscoveryRetryDelayMs(error, attempt) {
     if (isPermanent(error)) {
         return null;
     }
-    if (error instanceof errors_1.CircuitBreakerError) {
+    if (error instanceof errors_1.CircuitBreakerError || error instanceof errors_1.LoginThrottledError) {
         return Math.max(error.retryAfterMs, settings_1.INITIAL_DISCOVERY_RETRY_BASE_MS);
     }
     if (error instanceof errors_1.AlarmComError) {
