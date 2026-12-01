@@ -42,14 +42,18 @@ const SENSOR_CASES: ReadonlyArray<{
   kind: SensorServiceKind
   service: ServiceType
   reading: WithUUID<new () => Characteristic>
+  /** Saved at shutdown: the opposite of the fixture's reading, so a test can tell them apart. */
   savedValue: unknown
+  /** What the fixture reading maps to. */
+  readValue: unknown
   resource: Resource<SensorAttributes>
 }> = [
   {
     kind: 'contact',
     service: Service.ContactSensor,
     reading: Characteristic.ContactSensorState,
-    savedValue: Characteristic.ContactSensorState.CONTACT_DETECTED,
+    savedValue: Characteristic.ContactSensorState.CONTACT_NOT_DETECTED,
+    readValue: Characteristic.ContactSensorState.CONTACT_DETECTED,
     resource: sensorOfType(1),
   },
   {
@@ -57,13 +61,15 @@ const SENSOR_CASES: ReadonlyArray<{
     service: Service.MotionSensor,
     reading: Characteristic.MotionDetected,
     savedValue: false,
+    readValue: true,
     resource: sensorOfType(2),
   },
   {
     kind: 'smoke',
     service: Service.SmokeSensor,
     reading: Characteristic.SmokeDetected,
-    savedValue: Characteristic.SmokeDetected.SMOKE_NOT_DETECTED,
+    savedValue: Characteristic.SmokeDetected.SMOKE_DETECTED,
+    readValue: Characteristic.SmokeDetected.SMOKE_NOT_DETECTED,
     resource: sensorOfType(5),
   },
 ]
@@ -89,8 +95,9 @@ describe('refuseUntilFirstRead', () => {
 
     beforeEach(() => {
       panel = cachedWith(Service.SecuritySystem, { deviceId: livePartition.id, kind: 'partition', displayName: 'Home' })
-      panel.updateCharacteristic(Characteristic.SecuritySystemCurrentState, HomeKitSecurityState.DISARMED)
-      panel.updateCharacteristic(Characteristic.SecuritySystemTargetState, HomeKitSecurityTarget.DISARM)
+      // The opposite of the fixture's disarmed panel, so a read can only match the fixture.
+      panel.updateCharacteristic(Characteristic.SecuritySystemCurrentState, HomeKitSecurityState.AWAY_ARM)
+      panel.updateCharacteristic(Characteristic.SecuritySystemTargetState, HomeKitSecurityTarget.AWAY_ARM)
       refuseUntilFirstRead(bed.platform, bed.accessory, log)
     })
 
@@ -134,7 +141,7 @@ describe('refuseUntilFirstRead', () => {
     })
   })
 
-  describe.each(SENSOR_CASES)('a cached $kind sensor', ({ kind, service, reading, savedValue, resource }) => {
+  describe.each(SENSOR_CASES)('a cached $kind sensor', ({ kind, service, reading, savedValue, readValue, resource }) => {
     let sensorService: Service
 
     beforeEach(() => {
@@ -155,10 +162,27 @@ describe('refuseUntilFirstRead', () => {
       handler.update(resource)
 
       await expect(sensorService.getCharacteristic(reading).handleGetRequest())
-        .resolves.toBe(sensorService.getCharacteristic(reading).value)
+        .resolves.toBe(readValue)
       expect(sensorService.getCharacteristic(Characteristic.StatusFault).value)
         .toBe(Characteristic.StatusFault.NO_FAULT)
     })
+  })
+
+  /**
+   * A device id Alarm.com now reports as a different kind still carries the
+   * old kind's service in the cache. Left in place, it would refuse every read
+   * for good and could make HomeKit show the whole accessory as No Response.
+   */
+  it('drops the service of a kind the device no longer reports', async () => {
+    const stale = cachedWith(Service.ContactSensor, { deviceId: '1234567-15', kind: 'contact', displayName: 'Sensor' })
+    refuseUntilFirstRead(bed.platform, bed.accessory, log)
+
+    const handler = new SensorAccessory(bed.platform, bed.accessory, 'motion', log)
+    handler.update(sensorOfType(2))
+
+    expect(servicesOf(bed.accessory)).not.toContain(stale)
+    const motion = servicesOf(bed.accessory).find((entry) => entry.UUID === Service.MotionSensor.UUID)
+    await expect(motion?.getCharacteristic(Characteristic.MotionDetected).handleGetRequest()).resolves.toBe(true)
   })
 
   it('leaves an accessory with no service it recognises alone', () => {

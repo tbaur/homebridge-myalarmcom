@@ -129,15 +129,30 @@ export class SensorAccessory {
     this.#clearTransientReset()
   }
 
-  /** Find or create the HomeKit service matching this sensor's kind. */
+  /**
+   * Find or create the HomeKit service matching this sensor's kind.
+   *
+   * Services of the other two kinds are removed. A device id that Alarm.com
+   * now reports as a different kind keeps its old service in the cache, where
+   * it went on showing a frozen reading, and since the cached-accessory guard
+   * it would refuse every read for good.
+   */
   #resolveService(): Service {
     const { Service: HapService, Characteristic } = this.#platform
-    const serviceType = this.#kind === 'contact'
-      ? HapService.ContactSensor
-      : this.#kind === 'motion'
-        ? HapService.MotionSensor
-        : HapService.SmokeSensor
+    const serviceTypes = {
+      contact: HapService.ContactSensor,
+      motion: HapService.MotionSensor,
+      smoke: HapService.SmokeSensor,
+    }
 
+    for (const [kind, type] of Object.entries(serviceTypes)) {
+      const stale = kind === this.#kind ? undefined : this.#accessory.getService(type)
+      if (stale) {
+        this.#accessory.removeService(stale)
+      }
+    }
+
+    const serviceType = serviceTypes[this.#kind]
     const service = this.#accessory.getService(serviceType)
       ?? this.#accessory.addService(serviceType)
 

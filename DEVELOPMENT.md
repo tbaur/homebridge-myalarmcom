@@ -14,7 +14,7 @@ Two layers, meeting at the platform. Above it, `devices/` speaks HomeKit and kno
 | `src/platform.ts` | Discovery, accessory lifecycle, polling, and the hourly re-enumeration that notices devices added or removed at the panel. |
 | `src/devices/partition.ts` | Security panel accessory. Presents read-only unless `allowHomeKitArming` is on and the account has `hasPermissionToChangeState: true`. |
 | `src/devices/sensor.ts` | Contact, motion, and smoke accessories. |
-| `src/devices/awaiting-read.ts` | Makes a cached accessory answer "No Response" until Alarm.com has been read, so HomeKit never shows the values saved at shutdown as current. |
+| `src/devices/awaiting-read.ts` | Makes a cached accessory answer "No Response", refuse arming, and show a fault until Alarm.com has been read, instead of passing off the values saved at shutdown as current. |
 | `src/utils/mappers.ts` | Pure Alarm.com state to HomeKit characteristic mapping, kept free of HAP so it is unit-testable. |
 
 ### The Alarm.com side

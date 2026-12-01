@@ -20,9 +20,10 @@ exports.refuseUntilFirstRead = refuseUntilFirstRead;
  * automation its arm had worked when nothing was sent.
  *
  * Reads answer "No Response" and writes are refused. `StatusFault` is raised
- * too, because when a read fails during a full accessory fetch HAP falls back
- * to the characteristic's default value, which for smoke and contact sensors
- * looks like all clear.
+ * too, because HomeKit's full accessory fetch does not always reach these
+ * handlers: HAP answers it with the saved value when another fetch came in
+ * moments earlier, and with the characteristic's default when a handler
+ * refuses. On that path the fault is what marks the tile as untrustworthy.
  *
  * The accessory handlers register their own `onGet` and `onSet`, which replace
  * these, and they set `StatusFault` from their first reading.
