@@ -144,7 +144,7 @@ export class SessionExpiredError extends AlarmComError {
  * A sign-in was needed but the session manager is not allowing one yet.
  *
  * Signing in is the request Alarm.com polices hardest, so the session manager
- * spaces sign-ins: the configured interval after a success, a gap that grows
+ * spaces sign-ins: a fixed floor after a success, a gap that grows
  * after each failure, or as long as Alarm.com asked. Waiting that out inline
  * would block the poll cycle, and any HomeKit arm or disarm behind it, so the
  * caller is told when to come back instead. When the last sign-in failed, that

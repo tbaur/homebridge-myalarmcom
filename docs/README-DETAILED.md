@@ -50,7 +50,7 @@ Invalid configuration never takes the bridge down. A missing credential, a six-d
 | `password` | — | **Required.** Alarm.com password. |
 | `twoFactorAuthenticationId` | — | Browser cookie from [AUTH.md](AUTH.md). Required when 2FA is enabled. That is a long cookie value, not a six-digit authenticator code. |
 | `pollIntervalSeconds` | `60` | Full state refresh interval. Clamped to `60`–`86400` (24h). |
-| `authIntervalMinutes` | `10` | Session reuse before signing in again. Clamped to `10`–`1440` (24h). |
+| `authIntervalMinutes` | `10` | How long a session may go without a confirming keep-alive before the plugin signs in again. Also the longest gap between sign-ins when Alarm.com keeps dropping sessions. Clamped to `10`–`1440` (24h). |
 | `useEventStream` | `true` | Subscribe to push events. Polling continues regardless. |
 | `allowHomeKitArming` | `true` | Let the Home app arm and disarm the panel. HomeKit has no PIN prompt, so anyone who can control this accessory can change the panel. Turn this off to keep the tile as a display of the panel's state. Existing installs keep the current behaviour: the field defaults to on. |
 | `allowSensorBypass` | `false` | Let an arming command bypass sensors that are open, rather than failing. The Alarm.com app asks before bypassing and HomeKit gives the plugin no way to ask, so enabling this lets an arm from Siri or the Home app leave an open door unmonitored, reported only in the Homebridge log. Left off, the panel refuses and the tile returns to its previous state after about a minute. |

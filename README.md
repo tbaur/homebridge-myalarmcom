@@ -96,7 +96,7 @@ Lights, locks, thermostats, garage door *openers*, cameras, and doorbells are no
 | `password` | — | **Required.** Alarm.com password. |
 | `twoFactorAuthenticationId` | — | Browser cookie from [docs/AUTH.md](docs/AUTH.md). Required when 2FA is enabled. |
 | `pollIntervalSeconds` | `60` | Full state refresh. Clamped to `60`–`86400`. |
-| `authIntervalMinutes` | `10` | Session reuse before signing in again. Clamped to `10`–`1440`. |
+| `authIntervalMinutes` | `10` | How long a session may go without a confirming keep-alive before the plugin signs in again. Also the longest gap between sign-ins when Alarm.com keeps dropping sessions. Clamped to `10`–`1440`. |
 | `useEventStream` | `true` | Subscribe to push events. Polling continues regardless. |
 | `allowHomeKitArming` | `true` | Let the Home app arm and disarm. HomeKit has no PIN prompt. Turn off for a display-only tile. |
 | `allowSensorBypass` | `false` | Let arming bypass open sensors instead of failing. Arms the house with that zone unmonitored, without asking. |

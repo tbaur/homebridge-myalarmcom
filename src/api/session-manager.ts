@@ -17,6 +17,10 @@
  * keep-alive is what does the verifying; without it counting, the keep-alive
  * would have no effect on login frequency at all, which is the entire reason it
  * exists.
+ *
+ * It is not the gap between sign-ins. That is the fixed floor below, so a
+ * session Alarm.com drops soon after a sign-in is replaced within minutes
+ * rather than leaving the plugin unable to read or arm for up to a day.
  */
 
 import {
@@ -69,8 +73,19 @@ const KEEPALIVE_FAILURE_LIMIT = 3
  */
 const FAILED_LOGIN_FLOOR_MS = 3 * MS_PER_SECOND
 
-/** Longest the growing gap gets on its own: the documented re-authentication floor. */
-const MAX_FAILED_LOGIN_FLOOR_MS = MIN_AUTH_INTERVAL_MIN * MS_PER_MINUTE
+/**
+ * Least gap between sign-ins after a success or a failure that needs a person.
+ *
+ * Not the configured `authIntervalMinutes`. Using that let one session
+ * Alarm.com dropped early block every read, command and stream reconnect for
+ * as long as the interval, which can be a day. The gap after a success does
+ * grow toward that setting, but only while sessions keep dying before a
+ * keep-alive confirms them (see {@link SessionManager}'s `#unconfirmedSessions`).
+ */
+const LOGIN_FLOOR_MS = MIN_AUTH_INTERVAL_MIN * MS_PER_MINUTE
+
+/** Longest the growing gap after failures gets on its own: the same floor. */
+const MAX_FAILED_LOGIN_FLOOR_MS = LOGIN_FLOOR_MS
 
 /**
  * Longest a `Retry-After` from Alarm.com is honoured on sign-in.
@@ -101,6 +116,21 @@ export class SessionManager {
   #loginNotBefore = 0
   /** Failed sign-ins since the last success, for the growing gap. */
   #failedSignIns = 0
+  /** Whether a keep-alive has confirmed the current session at least once. */
+  #isSessionConfirmed = false
+  /** Whether any sign-in has succeeded in this process. */
+  #hasSignedIn = false
+  /** When the last successful sign-in happened. */
+  #signedInAt = 0
+  /**
+   * Sessions in a row that ended before any keep-alive confirmed them.
+   *
+   * One early drop gets the plain floor, so the plugin recovers in minutes.
+   * A run of them doubles the gap each time, up to `authIntervalMinutes`, so a
+   * user who set a long interval to sign in rarely still gets that ceiling
+   * when Alarm.com keeps dropping sessions. A confirmed session resets it.
+   */
+  #unconfirmedSessions = 0
   /**
    * Why the last sign-in failed, until one succeeds.
    *
@@ -171,10 +201,10 @@ export class SessionManager {
   /**
    * Enforce the minimum gap between logins.
    *
-   * A short remainder is simply waited out. A long one is refused: the floor
-   * can be up to a day, and sleeping through it inside `getSession()` blocks
-   * the poll cycle and any HomeKit arm/disarm queued behind it, with the
-   * caller's in-flight guard held the whole time.
+   * A short remainder is simply waited out. A long one is refused: sleeping
+   * through minutes of it inside `getSession()` blocks the poll cycle and any
+   * HomeKit arm or disarm queued behind it, with the caller's in-flight guard
+   * held the whole time.
    *
    * @throws {AuthenticationError} The last sign-in failed in a way that needs a person.
    * @throws {LoginThrottledError} The remaining wait is too long to hold inline.
@@ -214,16 +244,22 @@ export class SessionManager {
       throw this.#rejection
     }
 
-    // Every sign-in sets the earliest time for the next: the full interval
-    // after a success or a failure that needs a person, and a gap that grows
-    // with each failure otherwise.
+    // Every sign-in sets the earliest time for the next: the floor after a
+    // success or a failure that needs a person, and a gap that grows with each
+    // failure otherwise.
     await this.#awaitLoginFloor()
 
     this.#log.debug('Signing in to Alarm.com')
 
     try {
       this.#session = await authenticate(this.#credentials, this.#log, this.#signal)
-      this.#loginNotBefore = Date.now() + this.#sessionLifetimeMs
+      if (this.#hasSignedIn && !this.#isSessionConfirmed) {
+        this.#unconfirmedSessions++
+      }
+      this.#hasSignedIn = true
+      this.#signedInAt = Date.now()
+      this.#isSessionConfirmed = false
+      this.#loginNotBefore = Date.now() + this.#successfulLoginGapMs()
       this.#failedSignIns = 0
       this.#lastSignInError = undefined
       this.#sessionVerifiedAt = Date.now()
@@ -286,6 +322,14 @@ export class SessionManager {
     )
   }
 
+  /** How long to wait after a successful sign-in before another is allowed. */
+  #successfulLoginGapMs(): number {
+    return Math.min(
+      LOGIN_FLOOR_MS * 2 ** this.#unconfirmedSessions,
+      Math.max(LOGIN_FLOOR_MS, this.#sessionLifetimeMs),
+    )
+  }
+
   /**
    * How long to wait after a failed sign-in.
    *
@@ -302,7 +346,7 @@ export class SessionManager {
   }
 
   #recordPermanentFailure(error: AuthenticationError): void {
-    this.#loginNotBefore = Date.now() + this.#sessionLifetimeMs
+    this.#loginNotBefore = Date.now() + LOGIN_FLOOR_MS
     this.#permanentFailure = error
     this.#log.error(error.message)
   }
@@ -341,6 +385,13 @@ export class SessionManager {
       if (this.#session === session) {
         this.#sessionVerifiedAt = Date.now()
         this.#keepAliveFailures = 0
+        if (!this.#isSessionConfirmed) {
+          // Healthy after all: if this session dies later, recover on the
+          // plain floor rather than the longer gap set when it began.
+          this.#isSessionConfirmed = true
+          this.#unconfirmedSessions = 0
+          this.#loginNotBefore = Math.min(this.#loginNotBefore, this.#signedInAt + LOGIN_FLOOR_MS)
+        }
       }
       return true
     } catch (error) {

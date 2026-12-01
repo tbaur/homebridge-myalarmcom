@@ -449,8 +449,8 @@ export class AlarmComClient {
    *   be retried three times.
    * - An open circuit must fail fast rather than burn paced attempts against a
    *   service already known to be unavailable.
-   * - A login throttle carries a wait of up to the whole re-auth interval.
-   *   Retrying sleeps it inline, which is exactly what the session manager's
+   * - A login throttle carries a wait of minutes, or as long as Alarm.com
+   *   asked. Retrying sleeps it inline, which is exactly what the session manager's
    *   inline-wait cap exists to prevent; the next poll is the right place to
    *   try again.
    * - A failed sign-in is paced by the session manager's own backoff.

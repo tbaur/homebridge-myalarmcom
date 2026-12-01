@@ -17,6 +17,10 @@
  * keep-alive is what does the verifying; without it counting, the keep-alive
  * would have no effect on login frequency at all, which is the entire reason it
  * exists.
+ *
+ * It is not the gap between sign-ins. That is the fixed floor below, so a
+ * session Alarm.com drops soon after a sign-in is replaced within minutes
+ * rather than leaving the plugin unable to read or arm for up to a day.
  */
 import { TwoFactorRequiredError } from '../errors';
 import type { Logger } from '../utils/logger';

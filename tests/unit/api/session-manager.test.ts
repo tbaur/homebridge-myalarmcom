@@ -104,9 +104,9 @@ describe('SessionManager', () => {
   })
 
   /**
-   * The floor can be a whole day. Sleeping through it inside `getSession()`
-   * blocks the poll cycle, and any HomeKit arm or disarm queued behind it, for
-   * exactly that long — so a long remainder is refused instead of waited out.
+   * The floor is minutes long, longer when Alarm.com asks. Sleeping through it
+   * inside `getSession()` blocks the poll cycle, and any HomeKit arm or disarm
+   * queued behind it, for that long, so a long remainder is refused instead.
    */
   it('refuses rather than blocks when the login floor has a long way to run', async () => {
     const manager = createManager()
@@ -247,6 +247,96 @@ describe('SessionManager', () => {
     await expect(manager.getSession()).resolves.toBeDefined()
 
     expect(mockedSleep).not.toHaveBeenCalled()
+  })
+
+  /**
+   * The configured interval is how long a session may go unconfirmed, not the
+   * gap between sign-ins. Using it as the gap let one session Alarm.com dropped
+   * soon after a sign-in block every read and command for up to a day.
+   */
+  it('signs in again ten minutes after a success, however long the configured interval', async () => {
+    const manager = createManager(1_440)
+    await manager.getSession()
+    manager.invalidate()
+
+    jest.advanceTimersByTime(10 * 60_000 - 60_000)
+    const early = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+    expect((early as LoginThrottledError).retryAfterMs).toBe(60_000)
+
+    jest.advanceTimersByTime(60_000)
+    await expect(manager.getSession()).resolves.toBeDefined()
+    expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
+  })
+
+  it('still reuses a session for the whole configured interval', async () => {
+    const manager = createManager(1_440)
+    await manager.getSession()
+
+    jest.advanceTimersByTime(1_439 * 60_000)
+    await manager.getSession()
+
+    expect(mockedAuthenticate).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits the ten-minute floor after a sign-in failure that needs a person, however long the interval', async () => {
+    const manager = createManager(1_440)
+    mockedAuthenticate.mockRejectedValueOnce(new AuthenticationError('no anti-CSRF cookie'))
+
+    await expect(manager.getSession()).rejects.toThrow('no anti-CSRF cookie')
+    jest.advanceTimersByTime(10 * 60_000 + 1)
+
+    await expect(manager.getSession()).resolves.toBeDefined()
+    expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
+  })
+
+  /**
+   * One early drop gets the plain floor. A run of sessions that die before any
+   * keep-alive confirms them doubles the gap, up to the configured interval,
+   * so a long setting still limits sign-ins when Alarm.com keeps dropping them.
+   */
+  describe('when sessions keep dying before a keep-alive confirms them', () => {
+    /** Sign in, lose the session unconfirmed, and return the wait before the next sign-in. */
+    async function gapAfterAnUnconfirmedSession(manager: SessionManager): Promise<number> {
+      await manager.getSession()
+      manager.invalidate()
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+      const gap = (throttled as LoginThrottledError).retryAfterMs
+      jest.advanceTimersByTime(gap)
+      return gap
+    }
+
+    it('doubles the gap each time, up to the configured interval', async () => {
+      const manager = createManager(60)
+      const gaps: number[] = []
+      for (let session = 0; session < 5; session++) {
+        gaps.push(await gapAfterAnUnconfirmedSession(manager))
+      }
+
+      expect(gaps).toEqual([600_000, 1_200_000, 2_400_000, 3_600_000, 3_600_000])
+    })
+
+    it('goes back to the floor once a keep-alive confirms a session', async () => {
+      const manager = createManager(60)
+      await gapAfterAnUnconfirmedSession(manager)
+      await gapAfterAnUnconfirmedSession(manager)
+
+      await manager.getSession()
+      await expect(manager.touch()).resolves.toBe(true)
+      manager.invalidate()
+      const throttled = await manager.getSession().then(() => null, (thrown: unknown) => thrown)
+
+      expect((throttled as LoginThrottledError).retryAfterMs).toBe(600_000)
+    })
+
+    it('stays at the floor with the default interval', async () => {
+      const manager = createManager()
+      const gaps: number[] = []
+      for (let session = 0; session < 3; session++) {
+        gaps.push(await gapAfterAnUnconfirmedSession(manager))
+      }
+
+      expect(gaps).toEqual([600_000, 600_000, 600_000])
+    })
   })
 
   /**
