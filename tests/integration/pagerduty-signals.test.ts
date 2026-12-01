@@ -292,6 +292,33 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     expect(row('auth-failed')).toMatchObject({ active: 0 })
   })
 
+  /**
+   * A sensor event reads only that sensor, so the partition read in the same
+   * refresh has no ids and sends nothing. Counting it as reaching Alarm.com let
+   * every event during an API outage clear the outage signals and restart the
+   * grace, which could hold the page off indefinitely in a busy house.
+   */
+  it('does not count a refresh that sent nothing as reaching Alarm.com', async () => {
+    const reached = jest.spyOn(AlarmComSignals.prototype, 'noteReached')
+    const unreachable = jest.spyOn(AlarmComSignals.prototype, 'noteUnreachable')
+    interceptSignIn()
+    interceptAccount()
+
+    const platform = await launch()
+    const reachedBefore = reached.mock.calls.length
+    const unreachableBefore = unreachable.mock.calls.length
+
+    nock.cleanAll()
+    nock(BASE_URL).get('/web/api/devices/sensors').query(true).times(3).reply(503, 'unavailable')
+    platform.requestDeviceRefresh(FRONT_DOOR)
+    await waitFor(
+      () => unreachable.mock.calls.length > unreachableBefore,
+      { description: 'the refresh to fail' },
+    )
+
+    expect(reached.mock.calls.length).toBe(reachedBefore)
+  })
+
   it('does not page a 403, and leaves an active alarm in the store across shutdown', async () => {
     const unreachable = jest.spyOn(AlarmComSignals.prototype, 'noteUnreachable')
     const close = jest.spyOn(AlarmComSignals.prototype, 'close')

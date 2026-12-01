@@ -499,13 +499,14 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
         this.#syncPartition(partition)
         readPartitions.add(partition.id)
       }
-      reached = true
+      reached = partitionIds.length > 0
       for (const sensor of await this.client.getSensors(sensorIds, signal)) {
         if (!this.#syncSensor(sensor, reason)) {
           skipped.add(sensor.id)
         }
         readSensors.add(sensor.id)
       }
+      reached ||= sensorIds.length > 0
     } finally {
       this.#recordDeviceSignals({
         partitionIds,
@@ -892,11 +893,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
         this.#partitions.get(resource.id)?.update(resource)
         readPartitions.add(resource.id)
       }
-      reached = true
+      reached = partitionIds.length > 0
       for (const resource of await this.client.getSensors(sensorIds, signal)) {
         this.#sensors.get(resource.id)?.update(resource)
         readSensors.add(resource.id)
       }
+      reached ||= sensorIds.length > 0
     } finally {
       this.#recordDeviceSignals({
         partitionIds,
@@ -1108,7 +1110,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * Write alarm and smoke from the devices actually read.
    *
    * A device Alarm.com omitted stays out of the clear. Seeing an alarm or a
-   * tripped smoke detector still pages. `reached` means a read call returned.
+   * tripped smoke detector still pages.
+   *
+   * `reached` means a read that went to Alarm.com returned. A read of an empty
+   * id list sends no request, so it proves nothing: counting it let a sensor
+   * event during an API outage clear `cloud-offline` and `auth-failed` and
+   * restart the outage grace, so the page could be held off indefinitely.
    */
   #recordDeviceSignals(read: {
     partitionIds: readonly string[]
