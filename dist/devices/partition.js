@@ -58,6 +58,8 @@ class PartitionAccessory {
      * afterwards. The panel finished armed while HomeKit had been told disarmed.
      */
     #inFlight = null;
+    /** The attempt behind {@link #inFlight}. */
+    #inFlightAttempt = null;
     /**
      * The newest target requested while something was already running.
      *
@@ -73,6 +75,8 @@ class PartitionAccessory {
     #hasReportedAlarm = false;
     /** Inputs behind the characteristic props, so they are only reapplied on change. */
     #propsSignature = null;
+    /** Set while a target value no longer offered is kept valid until it is replaced. */
+    #isHoldingTarget = false;
     /** Set while the platform considers the last reading too old to show. */
     #isStale = false;
     constructor(platform, accessory, log) {
@@ -237,6 +241,13 @@ class PartitionAccessory {
         }
         const { Perms } = this.#platform.api.hap;
         const readOnly = ["pr" /* Perms.PAIRED_READ */, "ev" /* Perms.NOTIFY */];
+        // hap-nodejs moves a value that drops out of `validValues` to the first one
+        // left, which is Stay, and tells HomeKit. Leaving night mode flashed a Stay
+        // target, and one that could not be replaced stayed. The value HomeKit holds
+        // stays valid until update() writes the new target, then the list narrows.
+        const characteristic = this.#service.getCharacteristic(Characteristic.SecuritySystemTargetState);
+        const current = characteristic.value;
+        this.#isHoldingTarget = typeof current === 'number' && !validValues.includes(current);
         // A partition HomeKit may not command gets a read-only tile rather than
         // controls that always fail. The test matches the one guarding the write
         // deliberately: anything other than a literal `true` refuses the command,
@@ -245,8 +256,8 @@ class PartitionAccessory {
         // Both branches state the permissions. Omitting them on the writable branch
         // left a tile read-only for the life of the process once it had been set
         // that way, so an account later granted permission to arm never regained it.
-        this.#service.getCharacteristic(Characteristic.SecuritySystemTargetState).setProps({
-            validValues,
+        characteristic.setProps({
+            validValues: this.#isHoldingTarget && typeof current === 'number' ? [...validValues, current] : validValues,
             perms: this.#canChangeState(attributes)
                 ? [...readOnly, "pw" /* Perms.PAIRED_WRITE */]
                 : readOnly,
@@ -281,7 +292,7 @@ class PartitionAccessory {
             (0, alarm_1.supportsNightArming)(attributes),
             (0, alarm_1.isNightArmed)(attributes),
         ].map(String).join(':');
-        if (signature === this.#propsSignature) {
+        if (signature === this.#propsSignature && !this.#isHoldingTarget) {
             return;
         }
         const isFirstApply = this.#propsSignature === null;
@@ -325,6 +336,8 @@ class PartitionAccessory {
             this.#lastShownTarget = targetToShow;
             this.#service.updateCharacteristic(Characteristic.SecuritySystemTargetState, targetToShow);
         }
+        // Narrows the valid values now that the target they were held for is replaced.
+        this.#syncTargetStateProps(attributes);
         this.#applyFault();
         this.#logChange.report(this.#name, (0, mappers_1.toSecurityStateLabel)(displayedState));
     }
@@ -396,8 +409,10 @@ class PartitionAccessory {
      * Send an arming change requested from HomeKit.
      *
      * `forceBypass` is gated on the panel advertising it for the mode being
-     * requested. `nightArming` is not gated here at all: the mode is withheld
-     * from the tile's valid values when unsupported, so the request cannot arrive.
+     * requested. `nightArming` is not gated here. The tile offers night arming
+     * when the panel advertises it, and also while the panel is night-armed from
+     * the keypad, so a night request can reach a panel that does not advertise
+     * it. If Alarm.com refuses it, the failure is logged like any other.
      *
      * An unadvertised modifier is not necessarily fatal — `forceBypass: true` was
      * measured accepted by a panel advertising only `BYPASS_SENSORS` — but the
@@ -520,6 +535,17 @@ class PartitionAccessory {
      * the real outcome is logged and reconciled whenever it arrives.
      */
     async #sendCommand(action, target, options) {
+        if (this.#inFlightAttempt !== null && this.#inFlightAttempt.target === target) {
+            // Already being sent. A second arm can restart the exit delay. Asking for
+            // it again also cancels any different request held behind it, because
+            // the latest tap is what the panel should end on. Holding that request
+            // had taken the tile from the running command, so it gets it back: no
+            // later attempt exists to own it.
+            this.#queued = null;
+            this.#commandSequence = this.#inFlightAttempt.token;
+            this.#log.info(`${this.#name}: ${(0, mappers_1.toSecurityStateLabel)(target)} is already being requested`);
+            return;
+        }
         if (this.#inFlight !== null) {
             // Held rather than sent. Sending both is what let the panel finish on the
             // countermanded one; sending them in order makes the panel land on what
@@ -547,8 +573,13 @@ class PartitionAccessory {
         // "sent" line nine seconds late, and the duration on the following line
         // then disagreed with the gap between the two.
         this.#log.info(`${this.#name}: requesting ${(0, mappers_1.toSecurityStateLabel)(target)}`);
+        // A held command's target was set when it was tapped, but the panel only
+        // starts on it now. Left at the tap, the target could be given up as "did
+        // not reach" while its command was still running.
+        this.#targetSetAt = attempt.startedAt;
         const outcome = this.#startCommand(action, options, attempt);
         this.#inFlight = outcome;
+        this.#inFlightAttempt = attempt;
         const settled = await this.#awaitWithinHapWindow(outcome);
         if (settled === null) {
             this.#log.debug(`${this.#name}: ${action} still in flight at the HAP deadline, answering HomeKit without it`);
@@ -560,7 +591,11 @@ class PartitionAccessory {
                 .then((late) => this.#settle(late, attempt))
                 .catch((error) => {
                 this.#log.debug(`${this.#name}: failed to record a late ${action}: ${String(error)}`);
-                this.#releaseAndDrain();
+                // #settle releases in a `finally`, and may already have started the
+                // held command. Releasing again would free its slot while it runs.
+                if (this.#inFlight === outcome) {
+                    this.#releaseAndDrain();
+                }
             });
             return;
         }
@@ -589,6 +624,7 @@ class PartitionAccessory {
     /** Mark the slot free and send the newest target that was held for it. */
     #releaseAndDrain() {
         this.#inFlight = null;
+        this.#inFlightAttempt = null;
         const next = this.#queued;
         if (next === null) {
             return;
@@ -758,6 +794,19 @@ function describeCommandFailure(error, elapsedMs) {
     return { isOutcomeUnknown: false, detail: (0, sanitizers_1.sanitizeError)(error) };
 }
 /**
+ * Whether an arm to this mode will actually bypass anything left open.
+ *
+ * Both the user's setting and the panel's advertisement have to agree, and the
+ * single source of that answer lives here. It was previously decided twice —
+ * once to gate the fail-fast refusal, once to build the command — and the two
+ * copies did not ask the same question, so a panel that does not advertise
+ * `BYPASS_SENSORS` skipped the refusal *and* sent no bypass flag.
+ */
+function willBypassOpenSensors(attributes, target, isBypassAllowed) {
+    return isBypassAllowed
+        && (0, alarm_1.acceptsArmingModifier)(attributes, (0, mappers_1.armingModeFor)(target), alarm_1.ArmingModifier.BYPASS_SENSORS);
+}
+/**
  * Choose the modifiers to send with an arming command.
  *
  * Force-bypass is asked about for the mode actually being requested. Reading
@@ -775,19 +824,6 @@ function describeCommandFailure(error, elapsedMs) {
  * Sending the flag with nothing open is a no-op, which is why the decision is
  * the user's standing preference rather than a guess at the current state.
  */
-/**
- * Whether an arm to this mode will actually bypass anything left open.
- *
- * Both the user's setting and the panel's advertisement have to agree, and the
- * single source of that answer lives here. It was previously decided twice —
- * once to gate the fail-fast refusal, once to build the command — and the two
- * copies did not ask the same question, so a panel that does not advertise
- * `BYPASS_SENSORS` skipped the refusal *and* sent no bypass flag.
- */
-function willBypassOpenSensors(attributes, target, isBypassAllowed) {
-    return isBypassAllowed
-        && (0, alarm_1.acceptsArmingModifier)(attributes, (0, mappers_1.armingModeFor)(target), alarm_1.ArmingModifier.BYPASS_SENSORS);
-}
 function buildCommandOptions(attributes, target, isBypassAllowed) {
     return {
         nightArming: target === mappers_1.HomeKitSecurityTarget.NIGHT_ARM,

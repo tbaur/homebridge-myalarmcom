@@ -291,7 +291,8 @@ export declare const TRANSIENT_HINT_RESET_MS: number;
  * "Arming…" forever.
  *
  * Derived from the command ceiling rather than restated as a number. Both
- * clocks start at the same instant, so a settle window merely *equal* to the
+ * clocks start when the command is sent (for a held command, when it leaves,
+ * not when it was tapped), so a settle window merely *equal* to the
  * ceiling gives a command that succeeds late nowhere to land: the target is
  * retired before the confirming read arrives, and the user is told the arm did
  * not happen when it did. They were briefly equal at 60s after the ceiling was
