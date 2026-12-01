@@ -53,6 +53,27 @@ describe('required credentials', () => {
     expect(errorsFor({ username: undefined })).toMatch(/"username" is required/)
   })
 
+  /**
+   * Trimming has always applied, so an install with a stray space in its saved
+   * password signs in today. The warning is the only clue for a password that
+   * really has a space there, since Alarm.com then just refuses it.
+   */
+  it('trims a password with spaces at either end, and warns', () => {
+    const { config, warnings } = validateConfig(configWith({ password: ' correct-horse-battery ' }))
+
+    expect(config?.password).toBe('correct-horse-battery')
+    expect(warnings.join('\n')).toMatch(/"password" starts or ends with a space/)
+    expect(warnings.join('\n')).not.toContain('correct-horse-battery')
+  })
+
+  it('does not warn about a password without spaces at either end', () => {
+    expect(validateConfig(configWith({})).warnings.join('\n')).not.toMatch(/starts or ends with a space/)
+  })
+
+  it('still trims the username', () => {
+    expect(validateConfig(configWith({ username: ' user@example.com ' })).config?.username).toBe('user@example.com')
+  })
+
   it('reports a config with no password as unusable', () => {
     expect(errorsFor({ password: undefined })).toMatch(/"password" is required/)
   })
