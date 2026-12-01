@@ -18,6 +18,7 @@ import {
   ApiParseError,
   ForbiddenError,
   SystemUnavailableError,
+  TwoFactorRequiredError,
 } from '../../../src/errors'
 import { BASE_URL, MAX_IDS_PER_REQUEST } from '../../../src/settings'
 import type { PartitionAttributes, Resource } from '../../../src/types/alarm'
@@ -39,6 +40,7 @@ const SESSION = {
 interface SessionManagerStub {
   getSession: jest.Mock
   invalidate: jest.Mock
+  stopSigningIn: jest.Mock
   hasSession: boolean
 }
 
@@ -46,6 +48,7 @@ function createClient(): { client: AlarmComClient, sessionManager: SessionManage
   const sessionManager: SessionManagerStub = {
     getSession: jest.fn().mockResolvedValue(SESSION),
     invalidate: jest.fn(),
+    stopSigningIn: jest.fn(),
     hasSession: true,
   }
 
@@ -576,6 +579,36 @@ describe('AlarmComClient', () => {
     })
   })
 
+  /**
+   * With a trust cookie Alarm.com does not honour, sign-in can succeed while
+   * the API answers 409 on every route past `identities`. Signing in again
+   * with the same cookie gets the same answer, so sign-in stops for good.
+   */
+  describe('a two-factor refusal from the API', () => {
+    it('stops sign-in rather than recovering the session', async () => {
+      const { client, sessionManager } = createClient()
+      nock(BASE_URL)
+        .get('/web/api/systems/systems/7654321')
+        .reply(409, '{"errors":["TwoFactorAuthenticationRequired"]}')
+
+      const error = await captureRejection(client.getSystemDevices('7654321'))
+
+      expect(error).toBeInstanceOf(TwoFactorRequiredError)
+      expect(sessionManager.stopSigningIn).toHaveBeenCalledWith(error)
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves an ordinary conflict alone', async () => {
+      const { client, sessionManager } = createClient()
+      nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(409, '{"errors":["Conflict"]}')
+
+      await expect(client.getSystemDevices('7654321')).rejects.toBeDefined()
+
+      expect(sessionManager.stopSigningIn).not.toHaveBeenCalled()
+    })
+  })
+
   describe('rate limiting', () => {
     afterEach(() => {
       jest.restoreAllMocks()
@@ -628,6 +661,7 @@ describe('AlarmComClient', () => {
       const sessionManager: SessionManagerStub = {
         getSession: jest.fn().mockResolvedValue(SESSION),
         invalidate: jest.fn(),
+        stopSigningIn: jest.fn(),
         hasSession: true,
       }
       const client = new AlarmComClient({
@@ -666,6 +700,7 @@ describe('AlarmComClient', () => {
       const sessionManager: SessionManagerStub = {
         getSession: jest.fn().mockResolvedValue(SESSION),
         invalidate: jest.fn(),
+        stopSigningIn: jest.fn(),
         hasSession: true,
       }
       new AlarmComClient({

@@ -249,12 +249,11 @@ describe('SessionManager', () => {
   })
 
   /**
-   * A rejected password is not a throttle, and reporting it as one leaves the
-   * user with nothing to act on once the single original error has scrolled
-   * away. The floor still applies; only the diagnosis is preserved.
+   * A sign-in that needs a person but is not a refusal of the credentials, such
+   * as one that returned no anti-CSRF cookie. Reporting it as a throttle would
+   * leave the user nothing to act on once the original error scrolled away, so
+   * the floor re-raises it; once the floor passes, it is tried again.
    */
-  // A sign-in that needs a human but is not a refusal of the credentials,
-  // such as one that returned no anti-CSRF cookie.
   it('keeps re-raising a sign-in failure that needs a human while the login floor holds', async () => {
     const manager = createManager()
     mockedAuthenticate
@@ -279,6 +278,57 @@ describe('SessionManager', () => {
 
     await expect(manager.getSession()).resolves.toBeDefined()
     expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs a sign-in failure that needs a person as itself, without promising a retry', async () => {
+    const manager = createManager()
+    const error = new AuthenticationError('Signed in but Alarm.com did not return the "afg" cookie needed to call its API.')
+    mockedAuthenticate.mockRejectedValue(error)
+
+    await expect(manager.getSession()).rejects.toBe(error)
+
+    expect(messagesAt(log, 'error')).toEqual([error.message])
+  })
+
+  it('keeps refusing after the client discards the session', async () => {
+    const manager = createManager()
+    const error = new CredentialsRejectedError()
+    mockedAuthenticate.mockRejectedValueOnce(error).mockResolvedValue(aSession())
+
+    await expect(manager.getSession()).rejects.toBe(error)
+    manager.invalidate()
+
+    await expect(manager.getSession()).rejects.toBe(error)
+    expect(mockedAuthenticate).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * A two-factor refusal can arrive from an API request rather than from the
+   * sign-in itself. It must stop sign-in just the same.
+   */
+  describe('stopSigningIn', () => {
+    it('drops the session and never signs in again', async () => {
+      const manager = createManager()
+      await manager.getSession()
+      const error = new TwoFactorRequiredError()
+
+      manager.stopSigningIn(error)
+      jest.advanceTimersByTime(7 * 24 * 60 * 60_000)
+
+      expect(manager.hasSession).toBe(false)
+      await expect(manager.getSession()).rejects.toBe(error)
+      expect(mockedAuthenticate).toHaveBeenCalledTimes(1)
+    })
+
+    it('says so once, however many requests are refused', () => {
+      const manager = createManager()
+
+      manager.stopSigningIn(new TwoFactorRequiredError())
+      manager.stopSigningIn(new TwoFactorRequiredError())
+
+      expect(messagesAt(log, 'error')).toHaveLength(1)
+      expect(messagesAt(log, 'error')[0]).toMatch(/Copy a fresh "twoFactorAuthenticationId" cookie/)
+    })
   })
 
   describe('touch', () => {

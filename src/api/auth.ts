@@ -228,7 +228,7 @@ function assertLoginSucceeded(status: number): void {
   }
   if (status === 200) {
     throw new CredentialsRejectedError(
-      'Alarm.com rejected the username or password. Note that repeated failures will lock the account.',
+      'Alarm.com rejected the username or password. Repeated failures can lock the account.',
     )
   }
   // Success is a redirect. Any other status is the service answering with

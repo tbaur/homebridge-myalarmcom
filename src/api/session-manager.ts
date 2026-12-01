@@ -61,6 +61,11 @@ const KEEPALIVE_FAILURE_LIMIT = 3
  */
 const FAILED_LOGIN_FLOOR_MS = 3 * MS_PER_SECOND
 
+const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" '
+  + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.'
+
+const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.'
+
 /** Establishes, reuses, and refreshes the Alarm.com session. */
 export class SessionManager {
   readonly #credentials: Credentials
@@ -141,7 +146,7 @@ export class SessionManager {
    * the poll cycle and any HomeKit arm/disarm queued behind it, with the
    * caller's in-flight guard held the whole time.
    *
-   * @throws {AuthenticationError} The last attempt failed permanently.
+   * @throws {AuthenticationError} The last sign-in failed in a way that needs a person.
    * @throws {LoginThrottledError} The remaining wait is too long to hold inline.
    */
   async #awaitLoginFloor(): Promise<void> {
@@ -154,9 +159,8 @@ export class SessionManager {
       return
     }
 
-    // Re-raise the real diagnosis rather than reporting a throttle. Nothing
-    // about waiting longer fixes a rejected password, and the user needs to
-    // keep seeing why.
+    // Re-raise the real diagnosis rather than reporting a throttle, so the
+    // user keeps seeing why.
     if (this.#permanentFailure) {
       throw this.#permanentFailure
     }
@@ -212,36 +216,49 @@ export class SessionManager {
       this.#lastLoginAttempt = Date.now() - (this.#sessionLifetimeMs - FAILED_LOGIN_FLOOR_MS)
 
       if (error instanceof TwoFactorRequiredError) {
-        this.#stopSigningIn(
-          error,
-          'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" cookie from a signed-in browser into the plugin config, then restart Homebridge.',
-        )
+        this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
       } else if (error instanceof CredentialsRejectedError) {
-        this.#stopSigningIn(
-          error,
-          'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.',
-        )
+        this.#recordRejection(error, PASSWORD_GUIDANCE)
       } else if (error instanceof AuthenticationError) {
         // Not a refusal of the credentials, so it is tried again after the
         // full floor rather than stopping for good.
-        this.#recordPermanentFailure(error, `${error.message} Signing in again after the sign-in interval.`)
+        this.#recordPermanentFailure(error)
       }
 
       throw error
     }
   }
 
-  #stopSigningIn(error: AuthenticationError, guidance: string): void {
+  /**
+   * Stop signing in for good after an API request was refused for two-factor.
+   *
+   * With a trust cookie Alarm.com does not honour, the sign-in itself can
+   * succeed while every route past `identities` answers 409 (see
+   * docs/PROTOCOL.md). Signing in again with the same cookie cannot fix that,
+   * and every attempt counts against the account.
+   */
+  stopSigningIn(error: TwoFactorRequiredError): void {
+    this.#session = null
+    this.#sessionVerifiedAt = 0
+    this.#keepAliveFailures = 0
+    this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
+  }
+
+  /** Stop signing in, and say why once. */
+  #recordRejection(error: AuthenticationError, guidance: string): void {
+    if (this.#rejection) {
+      return
+    }
     this.#rejection = error
     this.#log.error(
       `${guidance} The plugin will not sign in again until then, because repeated attempts can lock the account.`,
     )
   }
 
-  #recordPermanentFailure(error: AuthenticationError, guidance: string): void {
+  #recordPermanentFailure(error: AuthenticationError): void {
     this.#lastLoginAttempt = Date.now()
     this.#permanentFailure = error
-    this.#log.error(guidance)
+    this.#log.error(error.message)
   }
 
   /**

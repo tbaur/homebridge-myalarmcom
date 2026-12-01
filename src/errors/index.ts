@@ -66,7 +66,13 @@ export class ConfigurationError extends AlarmComError {
   readonly isRetryable = false
 }
 
-/** Credentials were rejected. Retrying with the same credentials cannot help. */
+/**
+ * Sign-in failed in a way that needs a person to look.
+ *
+ * The two refusals, {@link CredentialsRejectedError} and
+ * {@link TwoFactorRequiredError}, stop sign-in for good. Used directly, as for a
+ * sign-in that returned no anti-CSRF cookie, it is tried again after the floor.
+ */
 export class AuthenticationError extends AlarmComError {
   readonly code: ErrorCode = 'AUTH_ERROR'
   readonly isRetryable = false

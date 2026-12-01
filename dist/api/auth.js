@@ -151,7 +151,7 @@ function assertLoginSucceeded(status) {
         throw new errors_1.TwoFactorRequiredError();
     }
     if (status === 200) {
-        throw new errors_1.CredentialsRejectedError('Alarm.com rejected the username or password. Note that repeated failures will lock the account.');
+        throw new errors_1.CredentialsRejectedError('Alarm.com rejected the username or password. Repeated failures can lock the account.');
     }
     // Success is a redirect. Any other status is the service answering with
     // something other than a rejected password, and must not be reported as one.

@@ -40,7 +40,13 @@ class ConfigurationError extends AlarmComError {
     isRetryable = false;
 }
 exports.ConfigurationError = ConfigurationError;
-/** Credentials were rejected. Retrying with the same credentials cannot help. */
+/**
+ * Sign-in failed in a way that needs a person to look.
+ *
+ * The two refusals, {@link CredentialsRejectedError} and
+ * {@link TwoFactorRequiredError}, stop sign-in for good. Used directly, as for a
+ * sign-in that returned no anti-CSRF cookie, it is tried again after the floor.
+ */
 class AuthenticationError extends AlarmComError {
     code = 'AUTH_ERROR';
     isRetryable = false;
