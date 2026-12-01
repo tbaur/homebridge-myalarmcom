@@ -4,7 +4,8 @@
  * Licensed under the Apache License, Version 2.0
  * See LICENSE file for full license text
  *
- * @fileoverview Chooses a log level for platform-reported Alarm.com failures.
+ * @fileoverview Chooses a log level for platform-reported Alarm.com failures,
+ * and decides when two failures are the same problem.
  */
 /**
  * Log level for a failure the user may or may not be able to act on.
@@ -23,4 +24,13 @@
  * logged only at debug is invisible at default log levels.
  */
 export declare function failureLogLevel(error: unknown): 'debug' | 'error';
+/**
+ * A key that is the same for two failures that are the same problem.
+ *
+ * Built from the error's class, its code and its HTTP status, never from its
+ * message. The message of an HTTP error carries a random request tag and the
+ * request's duration, so no two were ever equal, and a lasting failure that
+ * should have been reported once was reported on every poll.
+ */
+export declare function failureSignature(error: unknown): string;
 //# sourceMappingURL=failure-log-level.d.ts.map

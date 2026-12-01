@@ -59,6 +59,8 @@ describe('state that has gone unread too long', () => {
   let log: RecordingLogging
   /** While true, every device read is refused. */
   let isFailing: boolean
+  /** The status a refused read answers with. */
+  let failStatus: number
   /** Sensor ids Alarm.com leaves out of an otherwise good answer. */
   let omittedSensorIds: string[]
   /** Added to the real clock, to move time forward without waiting. */
@@ -73,9 +75,9 @@ describe('state that has gone unread too long', () => {
     nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
     nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, systemFixture)
     nock(BASE_URL).persist().get('/web/api/devices/partitions').query(true)
-      .reply(() => (isFailing ? [403, 'forbidden'] : [200, partitionsFixture]))
+      .reply(() => (isFailing ? [failStatus, 'refused'] : [200, partitionsFixture]))
     nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
-      .reply(() => (isFailing ? [403, 'forbidden'] : [200, {
+      .reply(() => (isFailing ? [failStatus, 'refused'] : [200, {
         data: sensorsFixture.data.filter((sensor) => !omittedSensorIds.includes(sensor.id)),
       }]))
   }
@@ -143,6 +145,7 @@ describe('state that has gone unread too long', () => {
     api = new FakeHomebridgeApi()
     log = createHomebridgeLogging()
     isFailing = false
+    failStatus = 403
     omittedSensorIds = []
     clockOffsetMs = 0
     intercept()
@@ -153,6 +156,31 @@ describe('state that has gone unread too long', () => {
     jest.useRealTimers()
     jest.restoreAllMocks()
     nock.cleanAll()
+  })
+
+  /**
+   * A 404 will not clear on its own, so it is reported at error. Its message
+   * carries a request tag that differs every time, so comparing messages
+   * reported it again on every poll, and again whenever an hourly rediscovery
+   * hit it.
+   */
+  it('reports a lasting failure at error once, however it is reached', async () => {
+    const reported = (): string[] => [...log.errors, ...log.debugMessages]
+      .filter((message) => /^(Poll|Rediscovery) failed: /.test(message))
+    await launch()
+    failStatus = 404
+    isFailing = true
+    nock(BASE_URL).persist().get('/web/api/systems/systems/7654321').reply(404, 'not found')
+
+    await pollUntil(() => reported().length >= 3, 'three failed polls')
+    clockOffsetMs = 61 * MINUTE_MS
+    await pollUntil(() => reported().some((message) => message.startsWith('Rediscovery failed')), 'a failed rediscovery')
+    const before = reported().length
+    await pollUntil(() => reported().length > before, 'a failed poll after the rediscovery')
+
+    expect(log.errors.filter((message) => message.includes(' failed: '))).toEqual([
+      expect.stringMatching(/^Poll failed: Alarm\.com returned 404 /),
+    ])
   })
 
   it('does not call a short outage stale', async () => {

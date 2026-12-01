@@ -59,7 +59,7 @@ import type {
 import { readSensorEventHint, type AlarmComEvent } from './types/events'
 import type { MyAlarmComPlatformConfig, ResolvedConfig } from './types/config'
 import { initialDiscoveryRetryDelayMs } from './utils/discovery-retry'
-import { failureLogLevel } from './utils/failure-log-level'
+import { failureLogLevel, failureSignature } from './utils/failure-log-level'
 import { createScopedLogger, type Logger } from './utils/logger'
 import { toSensorServiceKind } from './utils/mappers'
 import { sleep } from './utils/retry'
@@ -1146,14 +1146,17 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     // User-actionable problems are rare and never self-heal, so they are loud —
     // but only once per distinct problem. A rejected password re-raises on every
     // poll cycle without touching the network, which at the default interval was
-    // 1,440 identical error lines a day saying nothing the first did not.
+    // 1,440 identical error lines a day saying nothing the first did not. The
+    // context is left out of the comparison: the same failure reached through
+    // an hourly rediscovery is not a new problem.
     if (failureLogLevel(error) === 'error') {
-      const signature = `${context}: ${detail}`
+      const signature = failureSignature(error)
+      const line = `${context}: ${detail}`
       if (signature !== this.#lastReportedError) {
         this.#lastReportedError = signature
-        this.#log.error(signature)
+        this.#log.error(line)
       } else {
-        this.#log.debug(signature)
+        this.#log.debug(line)
       }
       return
     }
