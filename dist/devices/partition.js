@@ -243,8 +243,9 @@ class PartitionAccessory {
         const readOnly = ["pr" /* Perms.PAIRED_READ */, "ev" /* Perms.NOTIFY */];
         // hap-nodejs moves a value that drops out of `validValues` to the first one
         // left, which is Stay, and tells HomeKit. Leaving night mode flashed a Stay
-        // target, and one that could not be replaced stayed. The value HomeKit holds
-        // stays valid until update() writes the new target, then the list narrows.
+        // target, and if no new target could be written, Stay remained. The value
+        // HomeKit holds stays valid until update() writes the new target, then the
+        // list narrows.
         const characteristic = this.#service.getCharacteristic(Characteristic.SecuritySystemTargetState);
         const current = characteristic.value;
         this.#isHoldingTarget = typeof current === 'number' && !validValues.includes(current);
@@ -375,6 +376,13 @@ class PartitionAccessory {
      */
     #resolveTargetState(currentState) {
         if (this.#targetState === null) {
+            return;
+        }
+        // A held request has not been sent, so no reading confirms it yet. Tapping
+        // Disarm during an Away exit delay holds the Disarm while the panel still
+        // reads disarmed; taking that as confirmation dropped the target, and the
+        // tile then showed Armed Away while the Disarm was still to be sent.
+        if (this.#queued !== null && this.#queued.target === this.#targetState) {
             return;
         }
         if (this.#targetState === currentState) {
@@ -539,10 +547,12 @@ class PartitionAccessory {
             // Already being sent. A second arm can restart the exit delay. Asking for
             // it again also cancels any different request held behind it, because
             // the latest tap is what the panel should end on. Holding that request
-            // had taken the tile from the running command, so it gets it back: no
-            // later attempt exists to own it.
+            // had taken the tile from the running command, so the running command
+            // owns the tile again, and its target is timed from when it was sent.
+            // No later attempt exists to own it.
             this.#queued = null;
             this.#commandSequence = this.#inFlightAttempt.token;
+            this.#targetSetAt = this.#inFlightAttempt.startedAt;
             this.#log.info(`${this.#name}: ${(0, mappers_1.toSecurityStateLabel)(target)} is already being requested`);
             return;
         }
@@ -574,8 +584,8 @@ class PartitionAccessory {
         // then disagreed with the gap between the two.
         this.#log.info(`${this.#name}: requesting ${(0, mappers_1.toSecurityStateLabel)(target)}`);
         // A held command's target was set when it was tapped, but the panel only
-        // starts on it now. Left at the tap, the target could be given up as "did
-        // not reach" while its command was still running.
+        // starts on it now. If the clock kept the tap time, the target could be
+        // given up as "did not reach" while its command was still running.
         this.#targetSetAt = attempt.startedAt;
         const outcome = this.#startCommand(action, options, attempt);
         this.#inFlight = outcome;

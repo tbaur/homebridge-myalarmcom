@@ -1243,6 +1243,41 @@ describe('PartitionAccessory', () => {
         .toBe(HomeKitSecurityTarget.DISARM)
     })
 
+    // A reading taken before the held command is sent cannot confirm it.
+    it('keeps a held target that the panel happens to read already', async () => {
+      const away = deferCommand()
+      await armPastTheDeadline()
+      const disarm = requestTarget(HomeKitSecurityTarget.DISARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await disarm
+
+      // Still inside Away's exit delay, so the panel reads disarmed.
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 1 }))
+      deferCommand()
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(0)
+      // Away lands before the held Disarm has reached the panel.
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3 }))
+
+      expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
+        .toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    // The running command owns the tile again, and is timed from when it was sent.
+    it('times a repeated request from when its command was sent', async () => {
+      deferCommand()
+      await armPastTheDeadline()
+      await jest.advanceTimersByTimeAsync(PARTITION_TARGET_SETTLE_MS - 20_000)
+      const again = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await again
+      await jest.advanceTimersByTimeAsync(20_000)
+
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 1 }))
+
+      expect(messagesAt(log, 'info')).toContainEqual(expect.stringContaining('did not reach Armed Away'))
+    })
+
     // A second arm can restart the exit delay, so asking again sends nothing new.
     it('does not send a target that is already being sent, and drops what was held', async () => {
       const away = deferCommand()
