@@ -17,6 +17,7 @@ import type { SessionManager } from '../../../src/api/session-manager'
 import {
   ApiParseError,
   ForbiddenError,
+  NetworkError,
   SystemUnavailableError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
@@ -606,6 +607,37 @@ describe('AlarmComClient', () => {
       await expect(client.getSystemDevices('7654321')).rejects.toBeDefined()
 
       expect(sessionManager.stopSigningIn).not.toHaveBeenCalled()
+    })
+  })
+
+  /**
+   * Signing in has its own growing gap in the session manager. Retrying a
+   * failed sign-in here as well made every failed request three sign-in
+   * attempts, during exactly the outage where Alarm.com is least forgiving.
+   */
+  describe('a failed sign-in', () => {
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it('is not retried within the request', async () => {
+      const wait = jest.spyOn(retry, 'sleep').mockResolvedValue(undefined)
+      const { client, sessionManager } = createClient()
+      sessionManager.getSession.mockRejectedValue(new NetworkError('sign-in page timed out'))
+
+      await expect(client.getSystemId()).rejects.toThrow('sign-in page timed out')
+
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
+      expect(wait).not.toHaveBeenCalled()
+    })
+
+    it('does not stop the same error type from the request itself being retried', async () => {
+      jest.spyOn(retry, 'sleep').mockResolvedValue(undefined)
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/identities').replyWithError('socket hang up')
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+
+      await expect(client.getSystemId()).resolves.toBe('7654321')
     })
   })
 

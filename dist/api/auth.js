@@ -98,7 +98,7 @@ async function authenticate(credentials, log, signal) {
     // disable the plugin until someone noticed — and sent them looking for an
     // update that does not exist.
     if (!pageResponse.ok) {
-        throw (0, errors_1.createApiError)(pageResponse.status, `Alarm.com returned ${pageResponse.status} for its sign-in page`, { body: pageResponse.text });
+        throw (0, errors_1.createApiError)(pageResponse.status, `Alarm.com returned ${pageResponse.status} for its sign-in page`, { body: pageResponse.text, ...retryAfterOf(pageResponse.headers) });
     }
     const { found: hiddenFields, missing } = scrapeHiddenFields(pageResponse.text);
     if (missing.length > 0) {
@@ -117,7 +117,7 @@ async function authenticate(credentials, log, signal) {
         // Cookie *names* only — never values, fingerprints, or length bands.
         log.debug(`login responded ${loginResponse.status} with cookies [${jar.names.join(', ')}]`);
     }
-    assertLoginSucceeded(loginResponse.status);
+    assertLoginSucceeded(loginResponse.status, loginResponse.headers);
     const ajaxKey = jar.get(settings_1.CSRF_COOKIE_NAME);
     if (!ajaxKey) {
         throw new errors_1.AuthenticationError(`Signed in but Alarm.com did not return the "${settings_1.CSRF_COOKIE_NAME}" cookie needed to call its API.`);
@@ -146,7 +146,7 @@ function buildLoginHeaders(credentials) {
  * A WebForms login reports failure by re-rendering the form with a 200 rather
  * than redirecting, so success is the redirect and 200 is the error case.
  */
-function assertLoginSucceeded(status) {
+function assertLoginSucceeded(status, headers) {
     if (status === 409) {
         throw new errors_1.TwoFactorRequiredError();
     }
@@ -156,8 +156,13 @@ function assertLoginSucceeded(status) {
     // Success is a redirect. Any other status is the service answering with
     // something other than a rejected password, and must not be reported as one.
     if (status < 300 || status >= 400) {
-        throw (0, errors_1.createApiError)(status, `Alarm.com returned ${status} when signing in`);
+        throw (0, errors_1.createApiError)(status, `Alarm.com returned ${status} when signing in`, retryAfterOf(headers));
     }
+}
+/** A server-requested wait, so a throttled sign-in backs off for at least that long. */
+function retryAfterOf(headers) {
+    const retryAfterMs = (0, errors_1.parseRetryAfterMs)(headers.get('retry-after'));
+    return retryAfterMs === undefined ? {} : { retryAfterMs };
 }
 /**
  * Warn when Alarm.com hands back a different trust token than the one supplied.
