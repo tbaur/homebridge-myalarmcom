@@ -274,8 +274,14 @@ function warnOnReplacedTrustToken(
  * polices for abuse, so refreshing an existing session avoids the operation
  * most likely to lock the account.
  *
+ * Only a redirect or a refusal says the session is gone. Anything else, such as
+ * a 503 or a 429, says nothing about the session, so it is thrown and counted
+ * like a dropped connection. Treating it as dead threw away a working session
+ * and forced a sign-in at the moment Alarm.com was struggling.
+ *
  * @param signal Cancels the probe when the platform shuts down.
  * @returns Whether the session is still valid.
+ * @throws {AlarmComError} The answer was not about the session.
  */
 export async function keepAlive(session: Session, signal?: AbortSignal): Promise<boolean> {
   const response = await httpRequest(KEEPALIVE_URL, {
@@ -287,5 +293,16 @@ export async function keepAlive(session: Session, signal?: AbortSignal): Promise
     ...(signal ? { signal } : {}),
   })
 
-  return response.status === 200
+  if (response.status === 200) {
+    return true
+  }
+  const isRedirect = response.status >= 300 && response.status < 400
+  if (isRedirect || response.status === 401 || response.status === 403) {
+    return false
+  }
+  throw createApiError(
+    response.status,
+    `Alarm.com returned ${response.status} for the session keep-alive`,
+    retryAfterOf(response.headers),
+  )
 }

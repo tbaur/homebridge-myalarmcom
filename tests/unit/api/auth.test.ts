@@ -332,9 +332,20 @@ describe('keepAlive', () => {
     await expect(keepAlive(session)).resolves.toBe(true)
   })
 
-  it('reports the session dead on anything else', async () => {
-    nock(BASE_URL).get('/web/KeepAlive.aspx').reply(302, '')
+  it.each([302, 401, 403])('reports the session gone on a %i', async (status) => {
+    nock(BASE_URL).get('/web/KeepAlive.aspx').reply(status, '')
 
     await expect(keepAlive(session)).resolves.toBe(false)
+  })
+
+  /**
+   * A server error or a throttle says nothing about the session. Reporting it
+   * as dead discarded a working session on one 503 and forced a sign-in while
+   * Alarm.com was struggling; thrown, it counts like a dropped connection.
+   */
+  it.each([429, 500, 503])('does not call the session gone on a %i', async (status) => {
+    nock(BASE_URL).get('/web/KeepAlive.aspx').reply(status, '')
+
+    await expect(keepAlive(session)).rejects.toThrow(`returned ${status} for the session keep-alive`)
   })
 })
