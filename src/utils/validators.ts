@@ -164,8 +164,33 @@ function clampToRange(
   return rounded
 }
 
-function parseBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback
+/**
+ * Read a true/false setting, warning about anything else.
+ *
+ * A hand-edited `config.json` easily carries `"false"` as a string. Taking the
+ * default silently left the user believing their choice was in effect.
+ *
+ * `whenInvalid` is used instead of the default when the value is present but
+ *   not a boolean. For a safety gate this is the safe value, not the
+ *   default: `"allowHomeKitArming": "false"` meant off, and became on.
+ */
+function parseBoolean(
+  value: unknown,
+  { field, fallback, warnings, whenInvalid = fallback }: {
+    field: string
+    fallback: boolean
+    warnings: string[]
+    whenInvalid?: boolean
+  },
+): boolean {
+  if (value === undefined || value === null) {
+    return fallback
+  }
+  if (typeof value === 'boolean') {
+    return value
+  }
+  warnings.push(`"${field}" must be true or false, without quotes; using ${String(whenInvalid)}`)
+  return whenInvalid
 }
 
 /**
@@ -320,14 +345,15 @@ export function validateConfig(raw: MyAlarmComPlatformConfig): ConfigValidationR
       unit: 'minutes',
       warnings,
     }),
-    useEventStream: parseBoolean(raw.useEventStream, true),
+    useEventStream: parseBoolean(raw.useEventStream, { field: 'useEventStream', fallback: true, warnings }),
     ignoredDeviceIds: parseIgnoredIds(raw.ignoredDeviceIds, warnings),
-    includeUnmonitoredSensors: parseBoolean(raw.includeUnmonitoredSensors, false),
-    allowSensorBypass: parseBoolean(raw.allowSensorBypass, false),
-    allowHomeKitArming: parseBoolean(raw.allowHomeKitArming, true),
-    debug: parseBoolean(raw.debug, false),
+    includeUnmonitoredSensors: parseBoolean(raw.includeUnmonitoredSensors, { field: 'includeUnmonitoredSensors', fallback: false, warnings }),
+    allowSensorBypass: parseBoolean(raw.allowSensorBypass, { field: 'allowSensorBypass', fallback: false, warnings }),
+    // A malformed value means display-only: whoever wrote it may have meant off.
+    allowHomeKitArming: parseBoolean(raw.allowHomeKitArming, { field: 'allowHomeKitArming', fallback: true, warnings, whenInvalid: false }),
+    debug: parseBoolean(raw.debug, { field: 'debug', fallback: false, warnings }),
     diagnosticsInterval: parseDiagnosticsInterval(raw.diagnosticsInterval, warnings),
-    pagerdutySignals: parseBoolean(raw.pagerdutySignals, false),
+    pagerdutySignals: parseBoolean(raw.pagerdutySignals, { field: 'pagerdutySignals', fallback: false, warnings }),
   }
 
   return {

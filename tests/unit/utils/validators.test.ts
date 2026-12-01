@@ -279,12 +279,35 @@ describe('defaults', () => {
     })
   })
 
-  it('falls back for booleans given as something other than a boolean', () => {
-    const { config } = resolve({ useEventStream: 'yes', debug: 1, pagerdutySignals: 'yes' })
+  it('falls back, and says so, for booleans given as something other than a boolean', () => {
+    const { config, warnings } = resolve({ useEventStream: 'yes', debug: 1, pagerdutySignals: 'yes' })
 
     expect(config.useEventStream).toBe(true)
     expect(config.debug).toBe(false)
     expect(config.pagerdutySignals).toBe(false)
+    expect(warnings).toEqual([
+      '"useEventStream" must be true or false, without quotes; using true',
+      '"debug" must be true or false, without quotes; using false',
+      '"pagerdutySignals" must be true or false, without quotes; using false',
+    ])
+  })
+
+  /**
+   * The arming gate fails closed. `"false"` as a string is someone turning
+   * HomeKit arming off, and taking the default turned it on.
+   */
+  it.each(['false', 'true', 0, 'no'])('leaves the tile display-only when allowHomeKitArming is %p', (value) => {
+    const { config, warnings } = resolve({ allowHomeKitArming: value })
+
+    expect(config.allowHomeKitArming).toBe(false)
+    expect(warnings).toEqual(['"allowHomeKitArming" must be true or false, without quotes; using false'])
+  })
+
+  it.each([undefined, null])('keeps HomeKit arming on, without a warning, when allowHomeKitArming is %p', (value) => {
+    const { config, warnings } = resolve({ allowHomeKitArming: value })
+
+    expect(config.allowHomeKitArming).toBe(true)
+    expect(warnings).toEqual([])
   })
 })
 
