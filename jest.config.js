@@ -49,12 +49,10 @@ module.exports = {
       lines: 95,
       statements: 95,
     },
-    // A ratchet set just under the current figures, not an aspiration. What is
-    // still uncovered is the disabled-config construction path and a handful of
-    // one-line collaborator callbacks; the ones that carry a message a user would
-    // see — the keep-alive tick and the stream-unavailable line — are covered
-    // by tests/unit/platform.callbacks.test.ts. Raise these as that improves;
-    // never lower them to make a change pass.
+    // A ratchet set just under the current figures, not an aspiration. Raise
+    // these as coverage improves; never lower them to make a change pass. The
+    // keep-alive tick and the stream-unavailable callback are covered by
+    // tests/unit/platform.callbacks.test.ts.
     './src/platform.ts': {
       branches: 82,
       functions: 80,

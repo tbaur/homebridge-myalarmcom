@@ -4,13 +4,14 @@ For users: [README.md](README.md) and [docs/README-DETAILED.md](docs/README-DETA
 
 ## Layout
 
-Two halves meet in `src/platform.ts`. `src/devices/` speaks HomeKit and knows nothing about Alarm.com. `src/api/` speaks Alarm.com and knows nothing about HomeKit. Every request goes through the same steps in the same order: sign-in if needed, then the rate limiter, then the circuit breaker, then the transport.
+Two halves meet in `src/platform.ts`. `src/devices/` speaks HomeKit and knows nothing about Alarm.com. `src/api/` speaks Alarm.com and knows nothing about HomeKit. Every API request goes through the same steps in the same order: sign-in if needed, then the rate limiter, then the circuit breaker, then the transport.
 
 - `src/platform.ts`: discovery, polling, push events, staleness, and the accessory lifecycle.
 - `src/devices/`: the HomeKit accessories, and the helpers they share.
 - `src/api/`: sign-in and session upkeep, pacing, the circuit breaker, the JSON:API client, and the event stream.
 - `src/types/`: payload shapes and the pure functions that read them.
-- `src/utils/`: pure helpers such as config validation, mapping, redaction and retry.
+- `src/utils/`: helpers such as config validation, mapping, redaction and retry.
+- `src/alarmcom-signals.ts`: decides when each PagerDuty signal turns on and off.
 - `src/diagnostics/`: the optional `Health:` lines.
 - `src/errors/`: the typed error hierarchy.
 - `src/settings.ts`: endpoints and every tuning constant, each with the reason for its value. Read it as the record of what Alarm.com does.
@@ -23,12 +24,12 @@ The development scripts in `scripts/` are not shipped. [scripts/README.md](scrip
 
 - **Alarm.com is an undocumented black box.** No API, no contract, no changelog. Record each finding in code next to the value it justifies, and mark it verified or inferred.
 - **One runtime dependency.** `ws`, for the event stream. All HTTP goes through Node's own `fetch`. `homebridge` is a dev dependency for types only.
-- **Dev-dependency overrides are a last resort.** Fix an advisory by updating the package that pulls it in. Use `overrides` only when no release of that package accepts a patched version, and remove the override as soon as one does. Two remain, `glob` and `minimatch`: Jest (`jest-config`, `jest-runtime`, `@jest/reporters`) requires glob 13, and Istanbul's `test-exclude` requires glob 10 and minimatch 10, and none of those major versions has a patched release. Check with `npm view <package> dependencies`. Both are dev-only and never shipped.
+- **Overrides are a last resort.** Fix an advisory by updating the package that pulls it in. Use `overrides` only when no release of that package accepts a patched version, and remove the override as soon as one does. `npm view <package> dependencies` shows what a release accepts.
 - **Typed errors, not string matching.** Alarm.com's error text is inconsistent, so code branches on an error's class, `code` and `isRetryable`. A new failure mode gets a new class.
 - **Strict everywhere.** TypeScript runs with the strict settings in `tsconfig.json`, and linting is type-aware, so a floating promise is an error. That matters in a codebase built from timers and background work.
 - **Remote data is untrusted.** Payloads are parsed without validation, so readers take `unknown` and check before use. Lookup tables keyed by remote values are `Map`s: an object literal resolves `"constructor"` to a function.
 - **Never take the bridge down.** Homebridge does not guard a platform constructor, and a throw there stops every plugin in the house. Config validation reports problems and leaves this platform off instead of throwing.
-- **Never show a guess as fact.** Unknown or stale state answers "No Response" with a fault. A safe-looking default ("disarmed", "closed", "no smoke") is a false-safety signal on an alarm.
+- **Never show a guess as fact.** Stale state, and a sensor reading the plugin cannot interpret, answer "No Response" with a fault. An unrecognised panel state keeps the last state with a fault. Never fill in a safe-looking default ("disarmed", "closed", "no smoke"): on an alarm that is a false-safety signal.
 - **One-way coupling.** `platform.ts` imports the accessories; the accessories import the platform only as a type. `consistent-type-imports` is an error so that cannot become a runtime cycle.
 - **Secrets never reach the log.** All logging goes through `createScopedLogger`, which redacts. The rules are in [SECURITY.md](SECURITY.md).
 
@@ -42,7 +43,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 - Never sign in sooner than `MIN_AUTH_INTERVAL_MIN` after a successful sign-in. The gap grows toward `authIntervalMinutes` only while sessions keep dying before a keep-alive confirms them.
 - Back off after a failed sign-in, doubling from a few seconds up to the same floor, and honour `Retry-After`. Sign-in bypasses the rate limiter and the breaker, so this is its only pacing. Neither the client's retry nor its session recovery tries a failed sign-in again within a request.
 - Stop for good once Alarm.com refuses the password or the two-factor cookie, whether at sign-in or on an API request. Only a restart signs in again.
-- Never sleep through a sign-in wait inside a request. Refuse it with `LoginThrottledError` and let the caller's schedule come back.
+- Never sleep more than `MAX_LOGIN_FLOOR_WAIT_MS` inside a request. Refuse a longer wait with `LoginThrottledError` and let the caller retry on its own schedule.
 - When a request fails on an old session, discard only that session. A newer one may already have replaced it.
 
 **Reading**
@@ -82,7 +83,7 @@ npm run test:unit          # unit tests only
 npm run test:integration   # nock-backed integration tests
 ```
 
-`npm test` does not build. Run `npm run build` when a change must reach `dist/`. Scripts that run against a live account (`probe`, `probe-command`, `verify`, `watch-arming`, `diagnose-stream`) are described in [scripts/README.md](scripts/README.md).
+`npm test` does not build. Run `npm run build` when a change must reach `dist/`.
 
 Supported Node versions are the `engines` field in `package.json`; CI runs every one of them. `.nvmrc` sets the version for development.
 
@@ -110,6 +111,7 @@ Supported Node versions are the `engines` field in `package.json`; CI runs every
 
 1. Model the resource in `src/types/alarm.ts`: an attributes interface matching the payload, plus any new state enum.
 2. For a new sensor kind, add it to `SensorDeviceType` and give its states entries in `STATE_LABELS`, so log wording matches the Alarm.com app. Labels are per device type: state `1` is "Closed" on a contact sensor and "Not Reset" on a smoke detector.
-3. Add the accessory in `src/devices/`, keeping the state mapping pure so it can be tested without HAP.
-4. Register it in platform discovery.
-5. Capture a real payload with `npm run probe`, check it by hand, add it under `tests/fixtures/`, and add unit and integration tests.
+3. For a new sensor kind, also add a `SensorServiceKind` and its entry in `DEVICE_TYPE_TO_SERVICE` (`src/utils/mappers.ts`), and add its HomeKit service to the list in `src/devices/awaiting-read.ts`. Without that last step, after a restart a cached tile of the new kind shows the value saved at shutdown as if it were current.
+4. Add the accessory in `src/devices/`, keeping the state mapping pure so it can be tested without HAP.
+5. Register it in platform discovery.
+6. Capture a real payload with `npm run probe`, check it by hand, add it under `tests/fixtures/`, and add unit and integration tests.

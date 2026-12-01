@@ -3,7 +3,6 @@
 [![Tests](https://github.com/tbaur/homebridge-myalarmcom/actions/workflows/test.yml/badge.svg)](https://github.com/tbaur/homebridge-myalarmcom/actions/workflows/test.yml)
 [![npm version](https://img.shields.io/npm/v/homebridge-myalarmcom?style=flat-square)](https://www.npmjs.com/package/homebridge-myalarmcom)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-myalarmcom?style=flat-square)](https://www.npmjs.com/package/homebridge-myalarmcom)
-[![Node.js](https://img.shields.io/badge/node-22%20%7C%7C%2024%20%7C%7C%2026-green)](https://nodejs.org)
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -14,10 +13,9 @@ Puts your [Alarm.com](https://www.alarm.com) security panel and its contact, mot
 - Shows the panel's arming state, including a real "triggered" state during an alarm, and lets the Home app arm and disarm it. Turn off `allowHomeKitArming` for a display-only tile.
 - Shows contact, motion and smoke sensors.
 - Gets changes within seconds over Alarm.com's push event stream, and polls as a safety net.
-- Never shows a guess as fact. A tile whose state is unknown or too old shows "No Response" and a fault instead of a safe-looking value.
+- Flags what it does not know. A tile whose state is unknown or too old shows a fault, so an old "disarmed" or "no smoke" never looks current. [How the tiles behave](docs/README-DETAILED.md#how-the-tiles-behave) has the detail.
 - Treats your Alarm.com account carefully. Alarm.com locks accounts that sign in or poll too often, so the plugin keeps one session alive, paces its requests, and stops signing in if Alarm.com rejects your password or two-factor cookie.
 - Can page you through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty) when the panel is in alarm, a smoke detector trips, sign-in stops, or Alarm.com cannot be reached. Off by default.
-- Keeps secrets out of the log and sends nothing anywhere but Alarm.com.
 
 ## Quick start
 
@@ -56,7 +54,7 @@ Puts your [Alarm.com](https://www.alarm.com) security panel and its contact, mot
 | Motion sensor | Motion Sensor |
 | Smoke detector | Smoke Sensor |
 
-Lights, locks, thermostats, garage door openers, cameras and doorbells are not supported. They were left out on purpose rather than written blind against hardware nobody tested.
+Lights, locks, thermostats, garage door openers, cameras and doorbells are not supported. They are left out on purpose, because nobody has tested them on real hardware.
 
 ## Configuration
 
@@ -85,7 +83,7 @@ See [troubleshooting](docs/README-DETAILED.md#troubleshooting), which lists the 
 
 ## Security
 
-Homebridge keeps your Alarm.com password and the two-factor cookie in plain text in `config.json`. Anyone who can read that file can sign in as you. Secure the host, use a separate login, and never paste credentials into issues or logs. The plugin talks only to Alarm.com, over TLS, and sends no telemetry. Details: [SECURITY.md](SECURITY.md).
+Homebridge keeps your Alarm.com password and the two-factor cookie in plain text in `config.json`. Anyone who can read that file can sign in as you. Secure the host, and never paste credentials into issues or logs. The plugin keeps secrets out of its log, talks only to Alarm.com over TLS, and sends no telemetry. Details: [SECURITY.md](SECURITY.md).
 
 Alarm.com publishes no consumer API and can change things or lock accounts without notice. Do not try to work around the plugin's pacing.
 

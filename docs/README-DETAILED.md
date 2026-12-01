@@ -12,39 +12,15 @@ Install and the options table are in the [README](../README.md). This page cover
 
 ## Configuration details
 
-Every option, with its default:
-
-```json
-{
-  "platforms": [
-    {
-      "platform": "MyAlarmCom",
-      "name": "MyAlarmCom",
-      "username": "you@example.com",
-      "password": "your-alarm-dot-com-password",
-      "twoFactorAuthenticationId": "the-cookie-value-you-copied",
-      "pollIntervalSeconds": 60,
-      "authIntervalMinutes": 10,
-      "useEventStream": true,
-      "allowHomeKitArming": true,
-      "allowSensorBypass": false,
-      "includeUnmonitoredSensors": false,
-      "ignoredDeviceIds": [],
-      "diagnosticsInterval": 0,
-      "pagerdutySignals": false,
-      "debug": false
-    }
-  ]
-}
-```
-
 The plugin reads its configuration once, at startup. Every change needs a Homebridge restart.
 
 **Bad values never take the bridge down.** A missing username or password, a six-digit code where the two-factor cookie belongs, or a whole cookie header pasted in place of one value is logged as an error, and this platform stays off while the rest of the bridge runs. A number outside its range is moved to the nearest allowed value, with a warning. Leaving a setting out, or setting it to `null`, uses its default. A true/false setting written any other way, such as `"false"` in quotes, falls back to its default with a warning, except `allowHomeKitArming`, which falls back to off.
 
 **`allowHomeKitArming`.** HomeKit has no PIN prompt, so anyone who can control this accessory, including through Siri and automations, can arm and disarm the panel. Turn it off to keep the tile as a display. The Alarm.com login's own permission to change the arming state applies either way: a login without it gets a display-only tile too.
 
-**`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask, so with this on, an arm from Siri or the Home app can leave an open door unmonitored, and only the Homebridge log says so. With it off, an arm over an open contact is refused at once and the log names the contact. On an account with more than one partition the plugin cannot tell which partition a sensor belongs to, so it sends the arm anyway; a panel that will not arm over an open contact does not answer, and the request gives up after a minute.
+**`allowSensorBypass`.** The Alarm.com app asks before bypassing an open sensor. HomeKit gives the plugin no way to ask. With this on, and a panel that offers bypass for the requested mode, an arm from Siri or the Home app can leave an open door unmonitored, and only the Homebridge log says so. With it off, or on a panel that does not offer bypass for that mode, an arm over an open contact is refused at once and the log names the contact.
+
+That refusal needs an account with one partition. With more than one, the plugin cannot tell which partition a sensor belongs to, so it sends the arm anyway. A panel that will not arm over an open contact does not answer, and the request gives up after a minute.
 
 **`includeUnmonitoredSensors`.** Sensors Alarm.com reports as unmonitored are hidden by default, because nobody is watching their readings. When you show them, HomeKit marks them inactive.
 
@@ -56,27 +32,26 @@ The plugin reads its configuration once, at startup. Every change needs a Homebr
 
 **`diagnosticsInterval`.** `0` is off. Otherwise at least `30`; at 30 seconds that is a lot of log lines, so prefer `300` or more. See [Reading a Health line](#reading-a-health-line).
 
-**`debug`.** Also needs Homebridge Debug Mode (the `-D` flag, or Settings → Homebridge Debug Mode in the UI). Without it Homebridge drops debug lines and this option does nothing. Credentials are redacted, but device names and Alarm.com IDs are not, so a debug log describes your home.
+**`debug`.** Also needs Homebridge Debug Mode (the `-D` flag, or Settings → Homebridge Debug Mode in the UI). Without it Homebridge drops debug lines and this option does nothing. Read [Collecting diagnostics](#collecting-diagnostics) before you share a debug log.
 
-**`pagerdutySignals`.** Needs Node 22.13 or later. See [PagerDuty](#pagerduty).
+**`pagerdutySignals`.** See [PagerDuty](#pagerduty).
 
 ## How the tiles behave
 
-**Unknown means "No Response", never a guess.** The plugin will not show "disarmed", "closed" or "no smoke" when it does not know.
+**Unknown is flagged, never shown as safe.** The plugin will not show a plain "disarmed", "closed" or "no smoke" when it does not know.
 
-- After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If sign-in fails at startup, the tiles stay that way until the problem is fixed and Homebridge is restarted.
+- After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If Alarm.com rejects the sign-in at startup, or its sign-in page cannot be read, the tiles stay that way until you fix the problem and restart Homebridge. Other startup failures are retried on their own.
 - A device not read for 5 minutes, or for twice the poll interval if that is longer, shows "No Response" and a fault until it is read again. The log says so once.
-- A panel state the plugin does not recognise keeps the previous tile and raises a fault. A sensor state it does not recognise is cross-checked against Alarm.com's normalised open/closed reading, and the mismatch is logged.
+- A sensor state the plugin does not recognise falls back to Alarm.com's open/closed reading, and the log says so. If the plugin cannot interpret either, or the device changes type, the tile shows "No Response" and a fault.
+- A panel state the plugin does not recognise keeps the previous state and raises a fault.
 
 **Triggered alarm.** During an alarm Alarm.com keeps reporting the arming mode, plus a separate alarm flag. The plugin shows the alarm.
 
 **Night arming.** Offered as a control only when the panel advertises it. Always shown when the panel reports it, because it can be set at the keypad.
 
-**Read-only panels.** If `allowHomeKitArming` is off, or the Alarm.com login may not change the arming state, the panel tile is display-only.
-
 **Arming takes a while.** Alarm.com holds an arming request open until the panel acknowledges, which takes about 20 seconds. HomeKit gives up waiting after 10, so the plugin answers HomeKit at 9 seconds, keeps the tile on the requested state, and logs the real outcome when it arrives. If the panel never reaches the requested state, the tile falls back to the panel's real state at the first read after about a minute and a half.
 
-**Devices added or removed at the panel** are picked up by an hourly check, with no restart needed. One device that disappears is removed at once. If several disappear at once, the plugin keeps their tiles and removes them only when a check at least 15 minutes later agrees, because that is more often a partial answer than a panel stripped of devices. Meanwhile they show "No Response" once their last reading is too old.
+**Devices added or removed at the panel** are picked up by an hourly check, with no restart needed. One device that disappears is removed at once. If several disappear at once, the plugin keeps their tiles until a later check, normally the next hourly one, agrees. That is more often an incomplete reply from Alarm.com than a real removal. Meanwhile they show "No Response" once their last reading is too old.
 
 ## How the plugin talks to Alarm.com
 
@@ -92,7 +67,7 @@ Wire-level details: [PROTOCOL.md](PROTOCOL.md). How the code is built: [DEVELOPM
 
 ## PagerDuty
 
-The plugin can page through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty). It needs Node 22.13 or later, and it is off until you turn it on.
+The plugin can page through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty). It is off until you turn it on, and it needs Node 22.13 or later. On an older Node the plugin logs one warning and runs without signals.
 
 1. Turn on **Send Signals to PagerDuty** (`pagerdutySignals`) in this plugin's settings, under **Advanced**.
 2. Restart Homebridge.
@@ -104,50 +79,54 @@ Each condition opens an alert while it holds and resolves it when it clears:
 | --- | --- | --- |
 | `alarm-active` | critical | A partition this plugin shows is in alarm. |
 | `smoke-active` | critical | A smoke detector this plugin shows is tripped. |
-| `auth-failed` | error | Sign-in has stopped: Alarm.com rejected the password or the two-factor cookie, or served a sign-in page the plugin cannot read. |
-| `cloud-offline` | error | No successful device read for 5 minutes. |
+| `auth-failed` | error | Sign-in failed in a way that needs a person, such as a rejected password or two-factor cookie, or a sign-in page the plugin cannot read. |
+| `cloud-offline` | error | No successful device read within 5 minutes of launch, or of the first failed read. |
 
 - **Alarm and smoke** are written from completed reads only. An open door, motion, or an arm or disarm does not page. A fire can open both alerts; mute one in homebridge-pagerduty if you want only one. A smoke detector the plugin does not show, such as an unmonitored one, does not page.
 - **Nothing is cleared without a read.** Alarm and smoke are not cleared while sign-in has never worked, while Alarm.com has not returned a device it lists, or while no partition or smoke detector is being shown. A restart during an alarm does not resolve the page before the panel has been read.
-- **`cloud-offline`** counts from launch, and again from the start of a later outage. It stays off while `auth-failed` is on, so one cause sends one page. A network failure, a session that will sign in again, a 403 or an open circuit breaker does not turn on `auth-failed`.
+- **`cloud-offline`** stays off while `auth-failed` is on, so one cause sends one page. A network failure, a session that will sign in again, a 403 or an open circuit breaker does not turn on `auth-failed`.
 - **Startup** logs `homebridge-pagerduty support is enabled (alarm-active, smoke-active, auth-failed, cloud-offline)` once, before signing in.
 - **Shutdown** closes the store and clears nothing. The next startup writes the current state once Alarm.com answers.
-- On a Node without `node:sqlite` the plugin logs one warning and runs without signals.
 
 Alert summaries are fixed sentences. They name no zone, account or address.
 
 ## Troubleshooting
 
-Search the log for the quoted text.
+Search the log for the quoted text. `N` and words in angle brackets stand for values that change.
 
+- **`is not starting because its configuration is unusable`.** The errors just above it name each problem. Fix them and restart Homebridge. The rest of the bridge keeps running.
+- **`Initial discovery failed: … Retrying in Ns`.** Startup could not read Alarm.com, usually because of a network problem or an Alarm.com outage. The plugin keeps trying on its own.
+- **`Initial discovery failed and will not be retried`.** The line says why, and an earlier line usually says what to do. Fix the problem and restart Homebridge.
 - **`requires two-factor verification`.** The `twoFactorAuthenticationId` cookie is missing, expired, for a different account, or was copied from a sign-in where "remember/trust this device" was not ticked. That last one is the common case, because Alarm.com sets the cookie either way. Copy a fresh one ([AUTH.md](AUTH.md)) and restart Homebridge. The plugin does not sign in again until then.
-- **`rejected the configured username or password`.** Fix them and restart Homebridge. The plugin does not sign in again until then, because repeated failed sign-ins lock Alarm.com accounts.
+- **`rejected the configured username or password`.** Fix them and restart Homebridge. The plugin does not sign in again until then.
 - **`Could not find the login form fields`.** Alarm.com changed its sign-in page. Please open an issue.
 - **`issued a new two-factor trust token`.** Alarm.com did not accept the configured cookie and handed back a different one. Requests still work for now. Copy a fresh cookie before they stop.
 - **`Skipping "<name>"`.** That sensor is an unsupported type, or Alarm.com reports it as unmonitored (see `includeUnmonitoredSensors`). A device in `ignoredDeviceIds` is left out without a line of its own.
 - **`cannot change the arming state`** or **`HomeKit arming is turned off`.** The panel is display-only. Use a login that may arm and disarm, or turn `allowHomeKitArming` back on.
 - **`Did not send the request for "<name>"`.** An arm or disarm arrived before Alarm.com had been read since Homebridge started. Nothing was sent.
-- **`cannot reach <state> because <sensors> is open`.** The arm was refused before sending, because a contact is open and `allowSensorBypass` is off:
+- **`cannot reach <state> because`.** The arm was refused before sending, because a contact is open and no bypass will happen: `allowSensorBypass` is off, or the panel does not offer bypass for that mode. The line names the contacts and says which:
 
     ```
     Alarm Panel: cannot reach Armed Stay because Zone One is open. Close it, or turn on "Allow arming with open sensors" to have the panel bypass them.
     ```
 
-- **`requesting <state>`, then `<state>, accepted in Ns`.** Normal. Arming takes about 20 seconds, during which the Home app shows the state as pending.
+- **`requesting <state>`, then `<state>, accepted in Ns`.** Normal. See "Arming takes a while" under [How the tiles behave](#how-the-tiles-behave).
 - **`did not reach <state>`.** The panel ended up somewhere other than the requested state, usually because of an open zone or a keypad abort. The tile shows the panel's real state.
 - **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again.
 - **`could not reach <state>`.** The request was refused, or never sent. The line says which.
-- **`Alarm.com has not been read for N minutes`** or **`has not returned "<name>"`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. `being read again` follows when they recover.
-- **`Circuit breaker CLOSED -> OPEN`.** Repeated failures, so requests are refused locally for a while. A matching `-> CLOSED` line follows when Alarm.com answers again.
+- **`Alarm.com has not been read for N minutes`** or **`Alarm.com has not returned <names> for N minutes`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. `being read again` follows when they recover.
+- **`Circuit breaker CLOSED -> OPEN`.** Requests failed repeatedly, so the plugin stops sending them for 30 seconds at a time. A `-> CLOSED` line follows when Alarm.com answers again.
 - **`keep-alive failed repeatedly`.** The session was dropped after repeated failed keep-alives, and the next request signs in again. Usually a network blip.
 - **`no longer lists N devices that are in HomeKit`.** Several devices disappeared from Alarm.com's list at once. They are kept until a later check agrees. If you removed them at the panel, they go away on their own.
-- **`returned no detail for N device(s)`.** Alarm.com listed devices but did not describe them. Their tiles are kept, and they show "No Response" if it goes on.
+- **`returned no detail for N device(s)`.** Alarm.com listed devices but did not describe them. Their tiles are kept, and show "No Response" if Alarm.com keeps leaving them out.
 - **`reported an arming state this plugin does not recognise`.** The tile keeps its last value and shows a fault. Please open an issue with the state number.
-- **`is now reporting as a <kind> sensor`.** An Alarm.com device ID changed hardware type. Its tile is left alone until you restart Homebridge.
+- **`which this plugin does not recognise as a matched pair`.** A sensor sent a reading the plugin does not fully understand. The line says which value the tile shows. Please open an issue with the numbers in the line.
+- **`neither of which this plugin recognises`.** The plugin cannot interpret a sensor's reading, so the tile shows "No Response" and a fault until a usable reading arrives. Please open an issue with the numbers in the line.
+- **`is now reporting as a <kind> sensor`.** An Alarm.com device ID changed hardware type. Its tile shows "No Response" until you restart Homebridge, which publishes it again as the new type.
 
 ## Collecting diagnostics
 
-Set `diagnosticsInterval` to `300` and `debug` to `true`, turn on Homebridge Debug Mode, restart, and reproduce the problem. Attach the `Health:` lines and the log around them.
+Set `diagnosticsInterval` to `300`, turn on [`debug`](#configuration-details), restart, and reproduce the problem. Attach the `Health:` lines and the log around them.
 
 Review the log before sharing it. Credentials are redacted, but device names and Alarm.com IDs are not, so a log describes your home's layout and activity.
 
@@ -173,6 +152,8 @@ Reasons for `degraded`:
 | `circuitBreakerOpen` | Requests are being refused locally after repeated failures. |
 | `webSocketDown` | The event stream is expected but has been down for over a minute. |
 | `apiErrorRateHigh` | More than half of recent requests failed. |
+
+When health changes between two lines, a `Health degraded:` warning or a `Health recovered:` line follows the regular one.
 
 `Diagnostics start` is logged once the platform is ready, and `Diagnostics stop` at shutdown. With `debug` on, the full report, including plugin version, uptime and the settings in use (never credentials), is logged at debug.
 
