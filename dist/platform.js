@@ -88,6 +88,14 @@ class MyAlarmComPlatform {
     /** Absent unless `pagerdutySignals` is on. Nothing touches the store while it is absent. */
     #signals;
     #cachedAccessories = new Map();
+    /**
+     * Cached accessories changed during this discovery, written back in one call.
+     *
+     * Homebridge saves its whole accessory cache to disk on every update call,
+     * so updating each device on its own wrote the file once per device, every
+     * hour.
+     */
+    #pendingCacheWrites = new Set();
     #partitions = new Map();
     /** How many partitions Alarm.com lists for the system, ignored ones included. */
     #listedPartitionCount = 0;
@@ -530,6 +538,7 @@ class MyAlarmComPlatform {
             reached ||= sensorIds.length > 0;
         }
         finally {
+            this.#flushCacheWrites();
             this.#unreadPartitionIds = new Set(partitionIds.filter((id) => !readPartitions.has(id)));
             this.#unreadSensorIds = new Set(sensorIds.filter((id) => !readSensors.has(id)));
             this.#recordDeviceSignals({
@@ -551,13 +560,22 @@ class MyAlarmComPlatform {
         // simply declined to publish.
         this.#removeStaleAccessories(new Set([...this.#partitions.keys(), ...this.#sensors.keys(), ...unreadable]), skipped);
     }
+    /** Write back every cached accessory this discovery changed, in one call. */
+    #flushCacheWrites() {
+        if (this.#pendingCacheWrites.size === 0) {
+            return;
+        }
+        const accessories = [...this.#pendingCacheWrites];
+        this.#pendingCacheWrites.clear();
+        this.api.updatePlatformAccessories(accessories);
+    }
     /** Find or create the accessory for a device, restoring from cache if present. */
     #resolveAccessory(deviceId, displayName, context) {
         const uuid = this.api.hap.uuid.generate(`${settings_1.UUID_PREFIX}${deviceId}`);
         const cached = this.#cachedAccessories.get(uuid);
         if (cached) {
             cached.context = { ...cached.context, ...context };
-            this.api.updatePlatformAccessories([cached]);
+            this.#pendingCacheWrites.add(cached);
             return { accessory: cached, isNew: false };
         }
         const accessory = new this.api.platformAccessory(displayName, uuid);
