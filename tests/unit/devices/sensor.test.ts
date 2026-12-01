@@ -210,6 +210,95 @@ describe('SensorAccessory', () => {
       expect(messagesAt(log, 'warn').join('\n')).toMatch(/unsupported device type 6/)
     })
 
+    /**
+     * A reading the plugin cannot interpret is not "closed" or "no smoke". The
+     * previous value is kept, but HomeKit is told it is not current.
+     */
+    describe('when a reading cannot be interpreted', () => {
+      it.each([
+        ['an unrecognised state with no open/closed reading', { state: 42, openClosedStatus: 0 }],
+        ['a state that is not a number', { state: undefined, openClosedStatus: undefined }],
+        ['a type this plugin does not handle', { deviceType: 6 }],
+        ['a different type than the one published', { deviceType: 2 }],
+      ])('answers "No Response" with a fault for %s', async (_label, overrides) => {
+        const resource = sensorNamed('Upstairs Smoke')
+        const accessory = mount(resource, 'smoke')
+        accessory.update(resource)
+
+        accessory.update(withAttributes(resource, overrides as Partial<SensorAttributes>))
+
+        await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+          .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+        expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+        expect(accessory.isTriggered).toBeNull()
+      })
+
+      it('recovers on the next reading it can use', async () => {
+        const resource = sensorNamed('Upstairs Smoke')
+        const accessory = mount(resource, 'smoke')
+        accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+
+        accessory.update(resource)
+
+        await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+          .resolves.toBe(Characteristic.SmokeDetected.SMOKE_NOT_DETECTED)
+        expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+        expect(accessory.isTriggered).toBe(false)
+      })
+
+      it('does not count as an open contact', () => {
+        const resource = sensorNamed('Kitchen Window')
+        const accessory = mount(resource, 'contact')
+        accessory.update(resource)
+
+        accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+
+        expect(accessory.isOpenContact).toBe(false)
+      })
+
+      it('says so once per run, and again after a usable reading', () => {
+        const resource = sensorNamed('Upstairs Smoke')
+        const unknown = withAttributes(resource, { state: 42, openClosedStatus: 0 })
+        const accessory = mount(resource, 'smoke')
+
+        accessory.update(unknown)
+        accessory.update(unknown)
+        accessory.update(resource)
+        accessory.update(unknown)
+
+        const warnings = messagesAt(log, 'warn').filter((line) => line.includes('neither of which'))
+        expect(warnings).toHaveLength(2)
+        expect(messagesAt(log, 'info')).toContain('Sensor "Upstairs Smoke" is sending readings this plugin can use again.')
+      })
+
+      // The two warnings name different problems; one must not silence the other.
+      it('still warns after a mismatch warning for the same sensor', () => {
+        const resource = sensorNamed('Front Door')
+        const accessory = mount(resource, 'contact')
+
+        accessory.update(withAttributes(resource, { state: 1, openClosedStatus: 3 }))
+        accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+
+        const warnings = messagesAt(log, 'warn').join('\n')
+        expect(warnings).toMatch(/matched pair/)
+        expect(warnings).toMatch(/neither of which this plugin recognises/)
+      })
+
+      it('stays "No Response" when it stops being stale', async () => {
+        const resource = sensorNamed('Upstairs Smoke')
+        const accessory = mount(resource, 'smoke')
+        accessory.update(resource)
+        accessory.setStale(true)
+        accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+
+        accessory.setStale(false)
+
+        await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+          .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+        expect(valueOf(Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+      })
+    })
+
     it('warns about a reading it cannot reconcile, and says what it assumed', () => {
       const resource = sensorNamed('Front Door')
       const accessory = mount(resource, 'contact')
@@ -220,6 +309,18 @@ describe('SensorAccessory', () => {
       expect(warning).toMatch(/does not recognise as a matched pair/)
       expect(warning).toMatch(/Treating it as "Closed"/)
       expect(warning).toMatch(/please report this/)
+    })
+
+    // The state is unknown, so the tile follows openClosedStatus; the line says what the tile shows.
+    it('names the value it shows when it falls back to the open/closed reading', () => {
+      const resource = sensorNamed('Front Door')
+      const accessory = mount(resource, 'contact')
+
+      accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 3 }))
+
+      expect(messagesAt(log, 'warn').join('\n')).toMatch(/Treating it as "Open"/)
+      expect(valueOf(Characteristic.ContactSensorState))
+        .toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
     })
 
     it('stays quiet about a reading that reconciles', () => {
@@ -394,6 +495,47 @@ describe('SensorAccessory', () => {
 
       expect(valueOf(Characteristic.ContactSensorState))
         .toBe(Characteristic.ContactSensorState.CONTACT_DETECTED)
+    })
+
+    /**
+     * Reads answer "No Response" for such a sensor, but a pushed value still
+     * reaches the Home app and runs "door closed" automations. Only a read may
+     * change what is shown.
+     */
+    describe('for a sensor whose state cannot be confirmed', () => {
+      beforeEach(() => {
+        jest.useFakeTimers()
+      })
+
+      afterEach(() => {
+        jest.useRealTimers()
+      })
+
+      it.each([
+        ['stale', (accessory: SensorAccessory, resource: Resource<SensorAttributes>): void => {
+          accessory.update(resource)
+          accessory.setStale(true)
+        }],
+        ['unreadable', (accessory: SensorAccessory, resource: Resource<SensorAttributes>): void => {
+          accessory.update(resource)
+          accessory.update(withAttributes(resource, { state: 42, openClosedStatus: 0 }))
+        }],
+      ])('ignores a push event while %s', async (_label, makeUnconfirmed) => {
+        const resource = sensorNamed('Kitchen Window')
+        const accessory = mount(resource, 'contact')
+        makeUnconfirmed(accessory, resource)
+        const infoBefore = messagesAt(log, 'info').length
+
+        accessory.applyImmediateState(false)
+        accessory.applyImmediateState(true, true)
+
+        expect(valueOf(Characteristic.ContactSensorState))
+          .toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(messagesAt(log, 'info')).toHaveLength(infoBefore)
+        await expect(service().getCharacteristic(Characteristic.ContactSensorState).handleGetRequest())
+          .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+      })
     })
 
     it('is overridden by the reading that follows it', () => {

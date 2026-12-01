@@ -1270,6 +1270,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       pollingCadenceSec: () => this.#config.pollIntervalSeconds,
       eventStreamExpected: () => this.#config.useEventStream,
       isStateStale: () => this.#isStateStale,
+      hasUnreadableSensors: () => [...this.#sensors.values()].some((sensor) => sensor.isUnreadable),
     }
   }
 
@@ -1359,6 +1360,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const smokeActive = observedSignal(
       smokeSensors.some((sensor) => sensor.isTriggered === true),
       smokeSensors.length > 0
+        // A detector whose reading cannot be interpreted is not known to be clear.
+        && smokeSensors.every((sensor) => sensor.isTriggered !== null)
         && this.#unreadSensorIds.size === 0
         && read.sensorIds.every((id) => read.readSensors.has(id)),
     )

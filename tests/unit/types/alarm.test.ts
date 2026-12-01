@@ -33,6 +33,7 @@ describe('readSensorState', () => {
         label: 'Closed',
         isTriggered: false,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 
@@ -41,6 +42,7 @@ describe('readSensorState', () => {
         label: 'Open',
         isTriggered: true,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 
@@ -49,6 +51,7 @@ describe('readSensorState', () => {
         label: 'Idle',
         isTriggered: false,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 
@@ -57,6 +60,7 @@ describe('readSensorState', () => {
         label: 'Activated',
         isTriggered: true,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 
@@ -65,6 +69,7 @@ describe('readSensorState', () => {
         label: 'Not Reset',
         isTriggered: false,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 
@@ -73,6 +78,7 @@ describe('readSensorState', () => {
         label: 'Activated',
         isTriggered: true,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 
@@ -124,6 +130,7 @@ describe('readSensorState', () => {
         label: 'Unknown',
         isTriggered: true,
         isAmbiguous: true,
+        isKnown: true,
       })
     })
 
@@ -136,6 +143,7 @@ describe('readSensorState', () => {
         label: 'Unknown',
         isTriggered: false,
         isAmbiguous: true,
+        isKnown: true,
       })
     })
 
@@ -144,16 +152,34 @@ describe('readSensorState', () => {
         .toBe('UNKNOWN')
     })
 
-    it('is ambiguous when neither the state nor openClosedStatus is usable', () => {
-      expect(readSensorState(SensorDeviceType.CONTACT, 42, OpenClosedStatus.UNKNOWN)).toEqual({
+    /**
+     * Not a reading at all. Reporting it as at rest showed a smoke detector in
+     * an unrecognised state as clear.
+     */
+    it('is unknown when neither the state nor openClosedStatus is usable', () => {
+      expect(readSensorState(SensorDeviceType.SMOKE, 42, OpenClosedStatus.UNKNOWN)).toEqual({
         label: 'Unknown',
         isTriggered: false,
         isAmbiguous: true,
+        isKnown: false,
       })
     })
 
-    it('is ambiguous when the state is unfamiliar and openClosedStatus is absent', () => {
-      expect(readSensorState(SensorDeviceType.CONTACT, 42).isAmbiguous).toBe(true)
+    it('is unknown when the state is unfamiliar and openClosedStatus is absent', () => {
+      expect(readSensorState(SensorDeviceType.CONTACT, 42)).toMatchObject({ isAmbiguous: true, isKnown: false })
+    })
+
+    it('is unknown when the state is not a number and openClosedStatus is absent', () => {
+      expect(readSensorState(SensorDeviceType.SMOKE, 'tripped')).toMatchObject({ isKnown: false })
+    })
+
+    it('falls back to openClosedStatus when the state is not a number', () => {
+      expect(readSensorState(SensorDeviceType.SMOKE, null, OpenClosedStatus.OPEN))
+        .toMatchObject({ isTriggered: true, isKnown: true })
+    })
+
+    it('does not treat an unrecognised openClosedStatus as a fallback', () => {
+      expect(readSensorState(SensorDeviceType.CONTACT, 42, 7)).toMatchObject({ isKnown: false })
     })
   })
 
@@ -163,6 +189,7 @@ describe('readSensorState', () => {
         label: 'Closed',
         isTriggered: false,
         isAmbiguous: true,
+        isKnown: true,
       })
     })
 
@@ -171,6 +198,7 @@ describe('readSensorState', () => {
         label: 'Open',
         isTriggered: true,
         isAmbiguous: true,
+        isKnown: true,
       })
     })
   })
@@ -181,6 +209,7 @@ describe('readSensorState', () => {
         label: 'Activated',
         isTriggered: true,
         isAmbiguous: false,
+        isKnown: true,
       })
     })
 

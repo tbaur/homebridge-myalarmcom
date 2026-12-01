@@ -379,6 +379,20 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     expect(row('smoke-active')).toMatchObject({ active: 1 })
   })
 
+  // A reading the plugin cannot interpret is not a clear.
+  it('keeps a smoke page open when a detector reports a state it cannot interpret', async () => {
+    const seed = new PagerDutySignals({ plugin: PLUGIN_NAME, storagePath, log: { warn: () => undefined } })
+    seed.write('smoke-active', { active: true, severity: 'critical', summary: SMOKE_ACTIVE_SUMMARY })
+    seed.close()
+    interceptSignIn()
+    interceptAccount(partitionsFixture, twoDetectors({ state: 42, openClosedStatus: 0 }))
+
+    await launch()
+
+    expect(api.registeredNames).toEqual(expect.arrayContaining(['Upstairs Smoke', 'Zone Two']))
+    expect(row('smoke-active')).toMatchObject({ active: 1 })
+  })
+
   // Alarm.com answered discovery; there is simply nothing to read.
   it('counts an account with every device ignored as reached', async () => {
     const reached = jest.spyOn(AlarmComSignals.prototype, 'noteReached')

@@ -148,6 +148,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Closed',
       isTriggered: false,
       isAmbiguous: false,
+      isKnown: true,
     })
   })
 
@@ -158,6 +159,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Open',
       isTriggered: true,
       isAmbiguous: false,
+      isKnown: true,
     })
   })
 
@@ -168,6 +170,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Activated',
       isTriggered: true,
       isAmbiguous: false,
+      isKnown: true,
     })
   })
 
@@ -178,6 +181,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Idle',
       isTriggered: false,
       isAmbiguous: false,
+      isKnown: true,
     })
   })
 
@@ -188,6 +192,7 @@ describe('toHomeKitSensorState', () => {
       label: 'Not Reset',
       isTriggered: false,
       isAmbiguous: false,
+      isKnown: true,
     })
   })
 
@@ -210,6 +215,7 @@ describe('toHomeKitSensorState', () => {
     expect(toHomeKitSensorState(attributes)).toMatchObject({
       value: HomeKitContactState.CONTACT_DETECTED,
       isAmbiguous: true,
+      isKnown: true,
     })
   })
 

@@ -69,6 +69,8 @@ export interface DiagnosticsReaders {
   eventStreamExpected: () => boolean
   /** Whether HomeKit is being told the last full read is too old to show. */
   isStateStale: () => boolean
+  /** Whether any sensor's latest reading cannot be interpreted. */
+  hasUnreadableSensors: () => boolean
 }
 
 interface CollectorOptions {
@@ -98,6 +100,19 @@ interface ReaderSnapshot {
   ws: EventStreamStatus | null
   isEventStreamExpected: boolean
   isStateStale: boolean
+  hasUnreadableSensors: boolean
+}
+
+/** Reasons HomeKit is answering "No Response" for some devices. */
+function unconfirmedStateReasons(snapshot: ReaderSnapshot): string[] {
+  const reasons: string[] = []
+  if (snapshot.isStateStale) {
+    reasons.push('stateStale')
+  }
+  if (snapshot.hasUnreadableSensors) {
+    reasons.push('sensorUnreadable')
+  }
+  return reasons
 }
 
 /** Read every reader exactly once. */
@@ -107,6 +122,7 @@ function readSnapshot(readers: DiagnosticsReaders): ReaderSnapshot {
     ws: readers.wsStatus(),
     isEventStreamExpected: readers.eventStreamExpected(),
     isStateStale: readers.isStateStale(),
+    hasUnreadableSensors: readers.hasUnreadableSensors(),
   }
 }
 
@@ -249,21 +265,19 @@ export class DiagnosticsCollector {
   /**
    * Classify current health from live readers.
    *
-   * Degraded when HomeKit is being told the state is stale, the circuit
-   * breaker is open, the expected event stream has been down longer than the
-   * threshold, or the recent API error rate is high.
+   * Degraded when HomeKit is being told the state is stale or a sensor's
+   * reading cannot be interpreted, the circuit breaker is open, the expected
+   * event stream has been down longer than the threshold, or the recent API
+   * error rate is high.
    */
   rollup(readers: DiagnosticsReaders, prefetched?: ReaderSnapshot): HealthRollup {
-    const reasons: string[] = []
     // Readers are cheap but not free: `clientStatus()` builds both the breaker
     // and pacing snapshots, and both prune their timestamp arrays as a side
     // effect. `#buildReport` already has these, so it passes them in rather than
     // making every report do two full status builds.
-    const { status, ws, isEventStreamExpected, isStateStale } = prefetched ?? readSnapshot(readers)
-
-    if (isStateStale) {
-      reasons.push('stateStale')
-    }
+    const snapshot = prefetched ?? readSnapshot(readers)
+    const { status, ws, isEventStreamExpected } = snapshot
+    const reasons = unconfirmedStateReasons(snapshot)
 
     if (status.circuitBreaker.state === CircuitState.OPEN) {
       reasons.push('circuitBreakerOpen')

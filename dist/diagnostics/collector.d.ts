@@ -48,6 +48,8 @@ export interface DiagnosticsReaders {
     eventStreamExpected: () => boolean;
     /** Whether HomeKit is being told the last full read is too old to show. */
     isStateStale: () => boolean;
+    /** Whether any sensor's latest reading cannot be interpreted. */
+    hasUnreadableSensors: () => boolean;
 }
 interface CollectorOptions {
     pluginVersion: string;
@@ -61,6 +63,7 @@ interface ReaderSnapshot {
     ws: EventStreamStatus | null;
     isEventStreamExpected: boolean;
     isStateStale: boolean;
+    hasUnreadableSensors: boolean;
 }
 /** Health classification result. */
 export interface HealthRollup {
@@ -98,9 +101,10 @@ export declare class DiagnosticsCollector {
     /**
      * Classify current health from live readers.
      *
-     * Degraded when HomeKit is being told the state is stale, the circuit
-     * breaker is open, the expected event stream has been down longer than the
-     * threshold, or the recent API error rate is high.
+     * Degraded when HomeKit is being told the state is stale or a sensor's
+     * reading cannot be interpreted, the circuit breaker is open, the expected
+     * event stream has been down longer than the threshold, or the recent API
+     * error rate is high.
      */
     rollup(readers: DiagnosticsReaders, prefetched?: ReaderSnapshot): HealthRollup;
     /**

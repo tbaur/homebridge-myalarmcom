@@ -100,6 +100,8 @@ export interface MappedSensorState {
     isTriggered: boolean;
     /** Set when the underlying reading was not conclusive. */
     isAmbiguous: boolean;
+    /** False when there was no usable reading at all; see {@link readSensorState}. */
+    isKnown: boolean;
 }
 /** The characteristic value representing a triggered or resting sensor. */
 export type SensorCharacteristicValue = HomeKitContactState | HomeKitSmokeState | boolean;

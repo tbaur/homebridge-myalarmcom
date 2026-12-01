@@ -115,29 +115,38 @@ const STATE_LABELS = new Map([
  * reading rather than indexing a table with whatever arrived.
  */
 function readSensorState(deviceType, state, openClosedStatus) {
-    if (typeof state !== 'number') {
-        return { label: 'Unknown', isTriggered: false, isAmbiguous: true };
-    }
-    const labels = typeof deviceType === 'number' ? STATE_LABELS.get(deviceType) : undefined;
-    const label = labels?.get(state) ?? SensorState[state] ?? 'Unknown';
-    const isStateTriggered = TRIGGERED_SENSOR_STATES.has(state);
-    const isStateResting = RESTING_SENSOR_STATES.has(state);
+    const stateValue = typeof state === 'number' ? state : undefined;
+    const label = sensorLabel(deviceType, stateValue);
+    const isStateTriggered = stateValue !== undefined && TRIGGERED_SENSOR_STATES.has(stateValue);
+    const isStateResting = stateValue !== undefined && RESTING_SENSOR_STATES.has(stateValue);
     const isStateKnown = isStateTriggered || isStateResting;
-    const openClosed = typeof openClosedStatus === 'number' ? openClosedStatus : undefined;
-    if (openClosed === undefined || openClosed === OpenClosedStatus.UNKNOWN) {
-        return { label, isTriggered: isStateTriggered, isAmbiguous: !isStateKnown };
+    const isOpenKnown = openClosedStatus === OpenClosedStatus.CLOSED
+        || openClosedStatus === OpenClosedStatus.OPEN;
+    // Nothing usable to fall back on. An unrecognised state with no normalised
+    // reading is no reading at all, and is reported as unknown rather than at rest.
+    if (!isOpenKnown) {
+        return { label, isTriggered: isStateTriggered, isAmbiguous: !isStateKnown, isKnown: isStateKnown };
     }
-    const isOpenTriggered = openClosed === OpenClosedStatus.OPEN;
+    const isOpenTriggered = openClosedStatus === OpenClosedStatus.OPEN;
     // Unrecognised state: fall back to the normalised reading rather than
     // reporting a tripped smoke detector as safe.
     if (!isStateKnown) {
-        return { label, isTriggered: isOpenTriggered, isAmbiguous: true };
+        return { label, isTriggered: isOpenTriggered, isAmbiguous: true, isKnown: true };
     }
     return {
         label,
         isTriggered: isStateTriggered,
         isAmbiguous: isStateTriggered !== isOpenTriggered,
+        isKnown: true,
     };
+}
+/** Alarm.com's wording for a state on this kind of device, or "Unknown". */
+function sensorLabel(deviceType, state) {
+    if (state === undefined) {
+        return 'Unknown';
+    }
+    const labels = typeof deviceType === 'number' ? STATE_LABELS.get(deviceType) : undefined;
+    return labels?.get(state) ?? SensorState[state] ?? 'Unknown';
 }
 /**
  * Security panel arming state.

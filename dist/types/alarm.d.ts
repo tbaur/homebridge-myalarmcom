@@ -104,6 +104,12 @@ export interface SensorReading {
     isTriggered: boolean;
     /** True when `state` and `openClosedStatus` disagree, or `state` is unknown. */
     isAmbiguous: boolean;
+    /**
+     * False when neither `state` nor `openClosedStatus` is a value this plugin
+     * recognises. Then `isTriggered` is not a reading at all, and showing it as
+     * "closed" or "no smoke" would be a guess.
+     */
+    isKnown: boolean;
 }
 /**
  * Resolve a sensor's raw reading.

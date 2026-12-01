@@ -40,12 +40,15 @@ export declare class SensorAccessory {
      */
     get isOpenContact(): boolean;
     /**
-     * Latest reading, or null before the first one.
+     * Latest reading, or null before the first one and while the latest reading
+     * cannot be interpreted.
      *
      * The smoke PagerDuty signal follows this value, which is also what HomeKit
      * is showing. A missing reading is not a clear.
      */
     get isTriggered(): boolean | null;
+    /** Whether HomeKit is told this sensor's latest reading cannot be interpreted. */
+    get isUnreadable(): boolean;
     /**
      * Republish the name when Alarm.com reports a different one.
      *
@@ -65,6 +68,11 @@ export declare class SensorAccessory {
      * correct this value, so the cost of being wrong here is a brief flicker
      * rather than a persistently wrong state.
      *
+     * Ignored while the reading is stale or cannot be interpreted. HomeKit reads
+     * answer "No Response" then, and pushing a value would still reach the Home
+     * app and run automations on a state that no read has confirmed. The read
+     * that follows the event decides.
+     *
      * @param isTransient The event already implies a return to rest, so the pulse
      *   is cleared on a timer if the confirming read never lands. Without that,
      *   a failed re-read leaves a door that has already shut showing open until
@@ -74,9 +82,11 @@ export declare class SensorAccessory {
     /**
      * Push a fresh Alarm.com reading into HomeKit.
      *
-     * An unmappable device type leaves the previous value in place rather than
-     * substituting a default, so a sensor never quietly reports "all clear"
-     * because its type was unrecognised.
+     * A reading that cannot be used (a type this plugin does not handle, a
+     * different type than was published, or a state it cannot interpret) leaves
+     * the previous value in place rather than substituting a default. Reads
+     * answer "No Response" with a fault until a usable reading arrives, so a
+     * sensor never quietly reports "all clear".
      */
     update(resource: Resource<SensorAttributes>): void;
     /**
