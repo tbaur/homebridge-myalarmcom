@@ -20,8 +20,8 @@ const retry_1 = require("./retry");
  * is retried, because giving up leaves a security integration silently dead
  * with no polling, no push updates, and one line in the log. That includes a
  * 403, which Alarm.com hands out transiently, a sign-in page without its form,
- * and a sign-in that comes back without the API cookie: a maintenance page can
- * cause either, and the running plugin already retries both.
+ * which a maintenance page also produces, and a sign-in that comes back without
+ * the API cookie, which the running plugin already retries.
  */
 function isPermanent(error) {
     return error instanceof errors_1.CredentialsRejectedError

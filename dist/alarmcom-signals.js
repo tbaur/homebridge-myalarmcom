@@ -12,7 +12,7 @@
  * is no stale row to look up.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AlarmComSignals = exports.CLOUD_OFFLINE_SUMMARY = exports.AUTH_LOGIN_FORM_SUMMARY = exports.AUTH_REJECTED_SUMMARY = exports.SMOKE_ACTIVE_SUMMARY = exports.ALARM_ACTIVE_SUMMARY = exports.CLOUD_OFFLINE_GRACE_MS = exports.SIGNAL_CLOUD_OFFLINE = exports.SIGNAL_AUTH_FAILED = exports.SIGNAL_SMOKE_ACTIVE = exports.SIGNAL_ALARM_ACTIVE = exports.PAGERDUTY_STARTUP_LOG = void 0;
+exports.AlarmComSignals = exports.CLOUD_OFFLINE_SUMMARY = exports.AUTH_NO_SESSION_SUMMARY = exports.AUTH_LOGIN_FORM_SUMMARY = exports.AUTH_REJECTED_SUMMARY = exports.SMOKE_ACTIVE_SUMMARY = exports.ALARM_ACTIVE_SUMMARY = exports.CLOUD_OFFLINE_GRACE_MS = exports.SIGNAL_CLOUD_OFFLINE = exports.SIGNAL_AUTH_FAILED = exports.SIGNAL_SMOKE_ACTIVE = exports.SIGNAL_ALARM_ACTIVE = exports.PAGERDUTY_STARTUP_LOG = void 0;
 exports.signalFailureFrom = signalFailureFrom;
 exports.observedSignal = observedSignal;
 exports.createAlarmComSignals = createAlarmComSignals;
@@ -34,15 +34,22 @@ exports.CLOUD_OFFLINE_GRACE_MS = 5 * 60 * 1000;
 exports.ALARM_ACTIVE_SUMMARY = 'The security system is in alarm.';
 exports.SMOKE_ACTIVE_SUMMARY = 'A smoke detector is active.';
 exports.AUTH_REJECTED_SUMMARY = 'Alarm.com rejected the sign-in. This plugin has stopped until the username, password, or two-factor cookie is corrected in Homebridge.';
-exports.AUTH_LOGIN_FORM_SUMMARY = "Alarm.com's sign-in page could not be read. This plugin has stopped until it is updated.";
+exports.AUTH_LOGIN_FORM_SUMMARY = "Alarm.com's sign-in page could not be read. This plugin keeps trying. If this continues, it needs an update.";
+exports.AUTH_NO_SESSION_SUMMARY = 'Alarm.com accepted the sign-in but did not start a session. This plugin keeps trying.';
 exports.CLOUD_OFFLINE_SUMMARY = 'Homebridge has not reached Alarm.com for 5 minutes. Panel state in HomeKit may be stale.';
+const AUTH_SUMMARIES = {
+    'rejected': exports.AUTH_REJECTED_SUMMARY,
+    'login-form': exports.AUTH_LOGIN_FORM_SUMMARY,
+    'no-session': exports.AUTH_NO_SESSION_SUMMARY,
+};
 /**
  * Classify a failure for the signal store.
  *
  * `undefined` means the failure says nothing about reaching Alarm.com:
  * shutdown cancelled the work, or Alarm.com answered with an incomplete
- * account. A rejected sign-in and an unreadable login page both raise
- * `auth-failed`. Everything else is one more moment without a device read.
+ * account. A rejected sign-in, an unreadable sign-in page and a sign-in
+ * without a session all raise `auth-failed`. Everything else is one more
+ * moment without a device read.
  */
 function signalFailureFrom(error) {
     if (error instanceof errors_1.OperationAbortedError || error instanceof errors_1.SystemUnavailableError) {
@@ -51,8 +58,11 @@ function signalFailureFrom(error) {
     if (error instanceof errors_1.LoginFormError) {
         return 'login-form';
     }
-    if (error instanceof errors_1.AuthenticationError) {
+    if (error instanceof errors_1.CredentialsRejectedError || error instanceof errors_1.TwoFactorRequiredError) {
         return 'rejected';
+    }
+    if (error instanceof errors_1.AuthenticationError) {
+        return 'no-session';
     }
     return 'unreachable';
 }
@@ -143,7 +153,7 @@ class AlarmComSignals {
      * Alarm.com answered, so `cloud-offline` clears. Alarm and smoke are left
      * untouched: this call does not know whether the panel is in alarm.
      */
-    noteSignInStopped(failure) {
+    noteSignInFailed(failure) {
         if (this.#isClosed) {
             return;
         }
@@ -211,7 +221,7 @@ class AlarmComSignals {
         this.#writer.write(exports.SIGNAL_AUTH_FAILED, {
             active,
             severity: 'error',
-            summary: failure === 'login-form' ? exports.AUTH_LOGIN_FORM_SUMMARY : exports.AUTH_REJECTED_SUMMARY,
+            summary: AUTH_SUMMARIES[failure],
         });
     }
     #writeCloud() {

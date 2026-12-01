@@ -1138,7 +1138,7 @@ class MyAlarmComPlatform {
             this.#signals?.noteUnreachable();
             return;
         }
-        this.#signals?.noteSignInStopped(failure);
+        this.#signals?.noteSignInFailed(failure);
     }
     /**
      * Write alarm and smoke from the devices actually read.

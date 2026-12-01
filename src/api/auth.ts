@@ -148,10 +148,7 @@ export async function authenticate(
 
   // Checked before scraping. A 503 maintenance page or a bot-check interstitial
   // has no `__VIEWSTATE` either, and reporting that as "Alarm.com changed its
-  // sign-in page" is both wrong and permanent: LoginFormError is classified as
-  // needing a human, so a ten-second blip that coincided with a restart used to
-  // disable the plugin until someone noticed — and sent them looking for an
-  // update that does not exist.
+  // sign-in page" sends people looking for an update that does not exist.
   if (!pageResponse.ok) {
     throw createApiError(
       pageResponse.status,

@@ -1353,7 +1353,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       this.#signals?.noteUnreachable()
       return
     }
-    this.#signals?.noteSignInStopped(failure)
+    this.#signals?.noteSignInFailed(failure)
   }
 
   /**

@@ -79,7 +79,7 @@ Each condition opens an alert while it holds and resolves it when it clears:
 | --- | --- | --- |
 | `alarm-active` | critical | A partition this plugin shows is in alarm. |
 | `smoke-active` | critical | A smoke detector this plugin shows is tripped. |
-| `auth-failed` | error | Sign-in failed in a way that needs a person, such as a rejected password or two-factor cookie, or a sign-in page the plugin cannot read. The plugin keeps trying an unreadable sign-in page, and the signal clears once a read succeeds. |
+| `auth-failed` | error | Sign-in failed in a way that may need a person: a rejected password or two-factor cookie, a sign-in page the plugin cannot read, or a sign-in that Alarm.com accepted without starting a session. The plugin keeps trying the last two, and the signal clears once a read succeeds. |
 | `cloud-offline` | error | No successful device read within 5 minutes of launch, or of the first failed read. |
 
 - **Alarm and smoke** are written from completed reads only. An open door, motion, or an arm or disarm does not page. A fire can open both alerts; mute one in homebridge-pagerduty if you want only one. A smoke detector the plugin does not show, such as an unmonitored one, does not page.
