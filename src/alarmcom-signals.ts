@@ -46,7 +46,7 @@ export const AUTH_REJECTED_SUMMARY =
 export const AUTH_LOGIN_FORM_SUMMARY =
   "Alarm.com's sign-in page could not be read. This plugin keeps trying. If this continues, it needs an update."
 export const AUTH_NO_SESSION_SUMMARY =
-  'Alarm.com accepted the sign-in but did not start a session. This plugin keeps trying.'
+  'Alarm.com answered the sign-in without the cookie this plugin needs. This plugin keeps trying.'
 export const CLOUD_OFFLINE_SUMMARY =
   'Homebridge has not reached Alarm.com for 5 minutes. Panel state in HomeKit may be stale.'
 
@@ -132,6 +132,8 @@ export class AlarmComSignals {
   #offlineTimer: ReturnType<typeof setTimeout> | null = null
   #isCloudOfflineConfirmed = false
   #isAuthRejected = false
+  /** Why `auth-failed` is on, so a later sign-in can clear the kinds that are retried. */
+  #authFailure: SignInFailure | null = null
   #hasStarted = false
   #isClosed = false
 
@@ -167,10 +169,30 @@ export class AlarmComSignals {
       return
     }
     this.#isAuthRejected = false
+    this.#authFailure = null
     this.#isCloudOfflineConfirmed = false
     this.#clearOfflineTimer()
     this.#writeAuth(false, 'rejected')
     this.#writeCloud()
+  }
+
+  /**
+   * A sign-in succeeded.
+   *
+   * Clears an `auth-failed` that was being retried, so a later outage can
+   * raise `cloud-offline` instead of leaving the page blaming sign-in. A
+   * rejection is left alone: Alarm.com can accept the sign-in and then refuse
+   * the two-factor cookie on every request, and clearing it here would close
+   * and reopen the page on every attempt.
+   */
+  noteSignedIn(): void {
+    if (this.#isClosed || this.#authFailure === null || this.#authFailure === 'rejected') {
+      return
+    }
+    const failure = this.#authFailure
+    this.#isAuthRejected = false
+    this.#authFailure = null
+    this.#writeAuth(false, failure)
   }
 
   /**
@@ -201,6 +223,7 @@ export class AlarmComSignals {
       return
     }
     this.#isAuthRejected = true
+    this.#authFailure = failure
     this.#isCloudOfflineConfirmed = false
     this.#clearOfflineTimer()
     this.#writeAuth(true, failure)

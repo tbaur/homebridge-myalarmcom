@@ -35,7 +35,7 @@ exports.ALARM_ACTIVE_SUMMARY = 'The security system is in alarm.';
 exports.SMOKE_ACTIVE_SUMMARY = 'A smoke detector is active.';
 exports.AUTH_REJECTED_SUMMARY = 'Alarm.com rejected the sign-in. This plugin has stopped until the username, password, or two-factor cookie is corrected in Homebridge.';
 exports.AUTH_LOGIN_FORM_SUMMARY = "Alarm.com's sign-in page could not be read. This plugin keeps trying. If this continues, it needs an update.";
-exports.AUTH_NO_SESSION_SUMMARY = 'Alarm.com accepted the sign-in but did not start a session. This plugin keeps trying.';
+exports.AUTH_NO_SESSION_SUMMARY = 'Alarm.com answered the sign-in without the cookie this plugin needs. This plugin keeps trying.';
 exports.CLOUD_OFFLINE_SUMMARY = 'Homebridge has not reached Alarm.com for 5 minutes. Panel state in HomeKit may be stale.';
 const AUTH_SUMMARIES = {
     'rejected': exports.AUTH_REJECTED_SUMMARY,
@@ -94,6 +94,8 @@ class AlarmComSignals {
     #offlineTimer = null;
     #isCloudOfflineConfirmed = false;
     #isAuthRejected = false;
+    /** Why `auth-failed` is on, so a later sign-in can clear the kinds that are retried. */
+    #authFailure = null;
     #hasStarted = false;
     #isClosed = false;
     constructor(writer, graceMs = exports.CLOUD_OFFLINE_GRACE_MS) {
@@ -126,10 +128,29 @@ class AlarmComSignals {
             return;
         }
         this.#isAuthRejected = false;
+        this.#authFailure = null;
         this.#isCloudOfflineConfirmed = false;
         this.#clearOfflineTimer();
         this.#writeAuth(false, 'rejected');
         this.#writeCloud();
+    }
+    /**
+     * A sign-in succeeded.
+     *
+     * Clears an `auth-failed` that was being retried, so a later outage can
+     * raise `cloud-offline` instead of leaving the page blaming sign-in. A
+     * rejection is left alone: Alarm.com can accept the sign-in and then refuse
+     * the two-factor cookie on every request, and clearing it here would close
+     * and reopen the page on every attempt.
+     */
+    noteSignedIn() {
+        if (this.#isClosed || this.#authFailure === null || this.#authFailure === 'rejected') {
+            return;
+        }
+        const failure = this.#authFailure;
+        this.#isAuthRejected = false;
+        this.#authFailure = null;
+        this.#writeAuth(false, failure);
     }
     /**
      * Alarm.com did not answer, and the failure will be retried.
@@ -158,6 +179,7 @@ class AlarmComSignals {
             return;
         }
         this.#isAuthRejected = true;
+        this.#authFailure = failure;
         this.#isCloudOfflineConfirmed = false;
         this.#clearOfflineTimer();
         this.#writeAuth(true, failure);

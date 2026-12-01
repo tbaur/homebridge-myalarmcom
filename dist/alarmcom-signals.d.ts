@@ -28,7 +28,7 @@ export declare const ALARM_ACTIVE_SUMMARY = "The security system is in alarm.";
 export declare const SMOKE_ACTIVE_SUMMARY = "A smoke detector is active.";
 export declare const AUTH_REJECTED_SUMMARY = "Alarm.com rejected the sign-in. This plugin has stopped until the username, password, or two-factor cookie is corrected in Homebridge.";
 export declare const AUTH_LOGIN_FORM_SUMMARY = "Alarm.com's sign-in page could not be read. This plugin keeps trying. If this continues, it needs an update.";
-export declare const AUTH_NO_SESSION_SUMMARY = "Alarm.com accepted the sign-in but did not start a session. This plugin keeps trying.";
+export declare const AUTH_NO_SESSION_SUMMARY = "Alarm.com answered the sign-in without the cookie this plugin needs. This plugin keeps trying.";
 export declare const CLOUD_OFFLINE_SUMMARY = "Homebridge has not reached Alarm.com for 5 minutes. Panel state in HomeKit may be stale.";
 /**
  * Why sign-in failed. The summary depends on it; the signal name does not.
@@ -89,6 +89,16 @@ export declare class AlarmComSignals {
      * `auth-failed` clears as well.
      */
     noteReached(): void;
+    /**
+     * A sign-in succeeded.
+     *
+     * Clears an `auth-failed` that was being retried, so a later outage can
+     * raise `cloud-offline` instead of leaving the page blaming sign-in. A
+     * rejection is left alone: Alarm.com can accept the sign-in and then refuse
+     * the two-factor cookie on every request, and clearing it here would close
+     * and reopen the page on every attempt.
+     */
+    noteSignedIn(): void;
     /**
      * Alarm.com did not answer, and the failure will be retried.
      *

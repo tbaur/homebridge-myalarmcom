@@ -196,6 +196,28 @@ describe('AlarmComSignals', () => {
       })
     })
 
+    // Left on, it blamed sign-in for a later outage and kept cloud-offline from paging.
+    it('clears a retried sign-in failure once a sign-in succeeds, so an outage can page', () => {
+      signals.start()
+      signals.noteSignInFailed('no-session')
+
+      signals.noteSignedIn()
+      signals.noteUnreachable()
+      jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
+
+      expect(lastState(writer, SIGNAL_AUTH_FAILED)).toMatchObject({ active: false })
+      expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)).toMatchObject({ active: true })
+    })
+
+    // Alarm.com can accept the sign-in and then refuse the two-factor cookie on every request.
+    it('keeps a rejection on through a later sign-in', () => {
+      signals.noteSignInFailed('rejected')
+
+      signals.noteSignedIn()
+
+      expect(lastState(writer, SIGNAL_AUTH_FAILED)).toMatchObject({ active: true })
+    })
+
     it('says the plugin may need an update when the sign-in page cannot be read', () => {
       signals.noteSignInFailed('login-form')
 
