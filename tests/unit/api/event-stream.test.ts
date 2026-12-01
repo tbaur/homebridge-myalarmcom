@@ -19,6 +19,7 @@ import {
   WEBSOCKET_RECONNECT_BASE_MS,
   WEBSOCKET_RECONNECT_MAX_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
+  WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../../../src/settings'
 import { createRecordingLogger, messagesAt, type RecordingLogger } from '../../helpers/logger'
 import eventsFixture from '../../fixtures/events.json'
@@ -47,13 +48,18 @@ jest.mock('ws', () => {
       // 'WebSocket was closed before the connection was established'.
       // Real ws does this on nextTick; emit here synchronously so tests catch
       // a missing error sink without flushing the event loop.
-      if (this.readyState === MockWebSocket.CONNECTING) {
+      const wasConnecting = this.readyState === MockWebSocket.CONNECTING
+      if (wasConnecting) {
         this.emit(
           'error',
           new Error('WebSocket was closed before the connection was established'),
         )
       }
       this.readyState = MockWebSocket.CLOSED
+      // ws follows the aborted handshake's error with a close.
+      if (wasConnecting) {
+        this.emit('close', 1006)
+      }
     }
   }
 
@@ -490,6 +496,40 @@ describe('EventStream', () => {
       expect(firstSocket.closeCount).toBe(1)
       expect(MockWebSocket.instances).toHaveLength(2)
       expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream refreshed')
+    })
+
+    /**
+     * A failing refresh used to retry every five seconds forever, while a
+     * socket Alarm.com had stopped sending on read as connected.
+     */
+    it('backs off failed refreshes, then treats the expired live socket as dropped', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockRejectedValue(new Error('token endpoint down'))
+
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS + WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+
+      const delays = messagesAt(log, 'debug')
+        .map((message) => /retrying event stream refresh in (\d+)s/.exec(message)?.[1])
+        .filter((value): value is string => value !== undefined)
+        .map(Number)
+      expect(delays.slice(0, 3)).toEqual([5, 10, 20])
+      expect(live.closeCount).toBe(1)
+      expect(stream.isConnected).toBe(false)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/outlived its token; treating it as dropped/)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
+    })
+
+    // With a listener on it, ws left a refused upgrade open until the handshake timeout.
+    it('gives up on a refused upgrade at once', async () => {
+      const { pending, socket } = await startPending()
+
+      socket.emit('unexpected-response', {}, { statusCode: 401 })
+      await pending
+
+      expect(socket.closeCount).toBe(1)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
     })
 
     it('keeps the live socket when a refresh token fetch fails', async () => {

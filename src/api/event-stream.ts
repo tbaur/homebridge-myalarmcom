@@ -28,6 +28,7 @@ import {
   WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
   WEBSOCKET_REFRESH_JITTER_MS,
+  WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../settings'
 import type { EventStreamToken } from '../types/alarm'
 import { EVENT_TYPE_USER_LOGGED_IN, type AlarmComEvent } from '../types/events'
@@ -126,6 +127,10 @@ export class EventStream {
    */
   #giveUpCount = 0
   #lastEventAt: number | null = null
+  /** When the live socket opened, which is about when its token was issued. */
+  #liveSince: number | null = null
+  /** Failed refreshes since the live socket opened, for backing off. */
+  #refreshFailures = 0
   /** When the live socket was lost; cleared on the next successful open. */
   #disconnectedAt: number | null = null
   /** Completes a pending {@link #connect} handshake wait when stop interrupts it. */
@@ -432,6 +437,10 @@ export class EventStream {
           ctx,
           `the server refused the connection upgrade with HTTP ${response.statusCode}`,
         )
+        // With a listener here, ws leaves the refused request open, so the
+        // refusal waited out the handshake timeout. Closing aborts it now, and
+        // the close that follows takes the usual path.
+        socket.close()
       })
     })
   }
@@ -602,6 +611,7 @@ export class EventStream {
     const wasOpen = this.#socket.readyState === WebSocket.OPEN
     const socket = this.#socket
     this.#socket = null
+    this.#liveSince = null
     if (wasOpen || this.#hadConnected) {
       this.#noteDisconnect()
     }
@@ -654,6 +664,8 @@ export class EventStream {
 
   #handleOpen(): void {
     this.#isConnecting = false
+    this.#liveSince = Date.now()
+    this.#refreshFailures = 0
     this.#consecutiveFailures = 0
     this.#giveUpCount = 0
     this.#disconnectedAt = null
@@ -717,20 +729,41 @@ export class EventStream {
     this.#refreshTimer.unref?.()
   }
 
-  /** Retry a failed refresh cutover without disposing the live socket. */
+  /**
+   * Retry a failed refresh cutover without disposing the live socket, until
+   * that socket's token has run out.
+   *
+   * This used to retry every five seconds for as long as refreshes failed,
+   * with no backoff and no give-up, while a socket Alarm.com had stopped
+   * sending on still read as connected. Retries now back off, never past the
+   * token's expiry, and a socket past its token is handed to the drop path,
+   * which backs off and gives up to polling.
+   */
   #scheduleRefreshRetry(): void {
     if (this.#isStopped || this.#reconnectTimer) {
       return
     }
 
+    const expiresAt = (this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
+    if (Date.now() >= expiresAt) {
+      this.#log.debug('the live event stream socket has outlived its token; treating it as dropped')
+      this.#disposeSocket()
+      this.#connectReason = 'drop'
+      this.#scheduleReconnect()
+      return
+    }
+
+    this.#refreshFailures++
+    const backoffMs = computeBackoffMs(this.#refreshFailures, WEBSOCKET_RECONNECT_BASE_MS, WEBSOCKET_RECONNECT_MAX_MS)
+    const delayMs = Math.max(WEBSOCKET_RECONNECT_BASE_MS, Math.min(backoffMs, expiresAt - Date.now()))
     this.#log.debug(
-      `retrying event stream refresh in ${Math.round(WEBSOCKET_RECONNECT_BASE_MS / MS_PER_SECOND)}s; keeping the live socket`,
+      `retrying event stream refresh in ${Math.round(delayMs / MS_PER_SECOND)}s; keeping the live socket`,
     )
     this.#connectReason = 'refresh'
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = null
       this.#reconnect('refresh')
-    }, WEBSOCKET_RECONNECT_BASE_MS)
+    }, delayMs)
     this.#reconnectTimer.unref?.()
   }
 

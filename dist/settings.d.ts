@@ -388,4 +388,12 @@ export declare const WEBSOCKET_REFRESH_INTERVAL_MS: number;
  * multiple Homebridge instances.
  */
 export declare const WEBSOCKET_REFRESH_JITTER_MS: number;
+/**
+ * How long a stream token lasts. Inferred, see docs/PROTOCOL.md.
+ *
+ * A socket stops receiving frames about this long after its token was issued,
+ * and is not always closed. A socket this old that could not be refreshed is
+ * treated as dropped, even if it still reads as open.
+ */
+export declare const WEBSOCKET_TOKEN_LIFETIME_MS: number;
 //# sourceMappingURL=settings.d.ts.map
