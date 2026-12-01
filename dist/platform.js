@@ -15,6 +15,7 @@ const event_stream_1 = require("./api/event-stream");
 const session_manager_1 = require("./api/session-manager");
 const collector_1 = require("./diagnostics/collector");
 const reporter_1 = require("./diagnostics/reporter");
+const awaiting_read_1 = require("./devices/awaiting-read");
 const partition_1 = require("./devices/partition");
 const sensor_1 = require("./devices/sensor");
 const errors_1 = require("./errors");
@@ -224,6 +225,9 @@ class MyAlarmComPlatform {
     /** Homebridge replays cached accessories here on startup. */
     configureAccessory(accessory) {
         this.#cachedAccessories.set(accessory.UUID, accessory);
+        // Homebridge publishes it right away with the values saved at shutdown.
+        // Until discovery reads the device, those are not known to be current.
+        (0, awaiting_read_1.refuseUntilFirstRead)(this, accessory, this.#log);
     }
     async #start() {
         const sessionManager = this.#sessionManager;

@@ -55,6 +55,13 @@ export class FakePlatformAccessory {
     this.services.push(service)
     return service
   }
+
+  removeService(service: Service): void {
+    const index = this.services.indexOf(service)
+    if (index !== -1) {
+      this.services.splice(index, 1)
+    }
+  }
 }
 
 /** The services an accessory has published, in the order they were added. */

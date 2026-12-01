@@ -19,6 +19,7 @@ import {
   toCharacteristicValue,
   toHomeKitSensorState,
   toImmediateSensorLabel,
+  type SensorCharacteristicValue,
 } from '../utils/mappers'
 import { createChangeLogger } from './change-log'
 import type { ChangeLogger } from './change-log'
@@ -64,6 +65,12 @@ export class SensorAccessory {
     this.#logChange = createChangeLogger(log)
     this.#name = (accessory.context as SensorAccessoryContext).displayName
     this.#service = this.#resolveService()
+
+    // Replaces the cached-accessory guard (see `refuseUntilFirstRead`), which
+    // would otherwise go on refusing reads after real readings arrive.
+    this.#service
+      .getCharacteristic(this.#primaryCharacteristic())
+      .onGet(() => this.#readPrimary())
   }
 
   get deviceId(): string {
@@ -122,15 +129,30 @@ export class SensorAccessory {
     this.#clearTransientReset()
   }
 
-  /** Find or create the HomeKit service matching this sensor's kind. */
+  /**
+   * Find or create the HomeKit service matching this sensor's kind.
+   *
+   * Services of the other two kinds are removed. A device id that Alarm.com
+   * now reports as a different kind keeps its old service in the cache, where
+   * it went on showing a frozen reading, and since the cached-accessory guard
+   * it would refuse every read for good.
+   */
   #resolveService(): Service {
     const { Service: HapService, Characteristic } = this.#platform
-    const serviceType = this.#kind === 'contact'
-      ? HapService.ContactSensor
-      : this.#kind === 'motion'
-        ? HapService.MotionSensor
-        : HapService.SmokeSensor
+    const serviceTypes = {
+      contact: HapService.ContactSensor,
+      motion: HapService.MotionSensor,
+      smoke: HapService.SmokeSensor,
+    }
 
+    for (const [kind, type] of Object.entries(serviceTypes)) {
+      const stale = kind === this.#kind ? undefined : this.#accessory.getService(type)
+      if (stale) {
+        this.#accessory.removeService(stale)
+      }
+    }
+
+    const serviceType = serviceTypes[this.#kind]
     const service = this.#accessory.getService(serviceType)
       ?? this.#accessory.addService(serviceType)
 
@@ -149,6 +171,19 @@ export class SensorAccessory {
       return Characteristic.MotionDetected
     }
     return Characteristic.SmokeDetected
+  }
+
+  /**
+   * Answer a HomeKit read with the latest reading, or "No Response" before one.
+   *
+   * A sensor with no reading yet must not report "closed" or "no smoke".
+   */
+  #readPrimary(): SensorCharacteristicValue {
+    if (this.#isTriggered === null) {
+      const { HapStatusError, HAPStatus } = this.#platform.api.hap
+      throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    }
+    return toCharacteristicValue(this.#kind, this.#isTriggered)
   }
 
   /**

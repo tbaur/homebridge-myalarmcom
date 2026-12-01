@@ -262,6 +262,41 @@ describe('discovering an Alarm.com account', () => {
     expect(log.errors.join('\n')).toMatch(/Initial discovery failed/)
   })
 
+  /**
+   * Homebridge publishes cached accessories with the values saved at shutdown.
+   * When sign-in is rejected and startup stops, those values must not pass for
+   * current, and an arm from HomeKit must not be reported as done.
+   */
+  it('keeps cached accessories answering "No Response" when startup stops', async () => {
+    nock.cleanAll()
+    nock(BASE_URL).get('/login').reply(200, LOGIN_PAGE_HTML)
+    nock(BASE_URL).post('/web/Default.aspx').reply(200, LOGIN_PAGE_HTML)
+    const command = nock(BASE_URL).post(/\/web\/api\/devices\/partitions\//).reply(200, {})
+
+    const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    const cached = new api.platformAccessory('Home', api.hap.uuid.generate('myalarmcom-1234567-127'))
+    cached.context = { deviceId: '1234567-127', kind: 'partition', displayName: 'Home' }
+    const panel = cached.addService(api.hap.Service.SecuritySystem)
+    panel.updateCharacteristic(
+      api.hap.Characteristic.SecuritySystemCurrentState,
+      api.hap.Characteristic.SecuritySystemCurrentState.DISARMED,
+    )
+    platform.configureAccessory(cached as never)
+
+    api.emit('didFinishLaunching')
+    await waitFor(() => /Initial discovery failed/.test(log.errors.join('\n')), {
+      description: 'startup to stop',
+    })
+
+    await expect(panel.getCharacteristic(api.hap.Characteristic.SecuritySystemCurrentState).handleGetRequest())
+      .rejects.toBe(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    await expect(
+      panel.getCharacteristic(api.hap.Characteristic.SecuritySystemTargetState)
+        .handleSetRequest(api.hap.Characteristic.SecuritySystemTargetState.AWAY_ARM),
+    ).rejects.toBe(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    expect(command.isDone()).toBe(false)
+  })
+
   it('retries initial discovery after a transient failure and still reaches Ready', async () => {
     nock.cleanAll()
     interceptSignIn()

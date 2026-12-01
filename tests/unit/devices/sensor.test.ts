@@ -9,7 +9,7 @@
  * somebody's Home app.
  */
 
-import { Characteristic, Service } from '@homebridge/hap-nodejs'
+import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { SensorAccessory, type SensorAccessoryContext } from '../../../src/devices/sensor'
 import { TRANSIENT_HINT_RESET_MS } from '../../../src/settings'
 import type { Resource, SensorAttributes } from '../../../src/types/alarm'
@@ -305,6 +305,33 @@ describe('SensorAccessory', () => {
       accessory.applyImmediateState(true)
 
       expect(messagesAt(log, 'info')).toContain('Front Door: Open')
+    })
+  })
+
+  describe('answering a HomeKit read', () => {
+    // "Closed" or "no smoke" is not a safe guess for a sensor nobody has read.
+    it('answers "No Response" before the first reading', async () => {
+      mount(sensorNamed('Upstairs Smoke'), 'smoke')
+
+      await expect(service().getCharacteristic(Characteristic.SmokeDetected).handleGetRequest())
+        .rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    })
+
+    it('answers with the latest reading', async () => {
+      const accessory = mount(sensorNamed('Front Door'), 'contact')
+      accessory.update(withAttributes(sensorNamed('Front Door'), { state: 2, openClosedStatus: 3 }))
+
+      await expect(service().getCharacteristic(Characteristic.ContactSensorState).handleGetRequest())
+        .resolves.toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+    })
+
+    it('answers with a state taken from a push event', async () => {
+      const accessory = mount(sensorNamed('Front Door'), 'contact')
+      accessory.update(sensorNamed('Front Door'))
+      accessory.applyImmediateState(true)
+
+      await expect(service().getCharacteristic(Characteristic.ContactSensorState).handleGetRequest())
+        .resolves.toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
     })
   })
 
