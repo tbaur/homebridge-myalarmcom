@@ -431,7 +431,6 @@ describe('EventStream', () => {
       const { pending, socket } = await startPending()
 
       socket.emit('unexpected-response', {}, { statusCode: 401 })
-      socket.emit('close', 1006)
       await pending
 
       expect(messagesAt(log, 'debug').join('\n')).toMatch(/refused the connection upgrade with HTTP 401/)
@@ -519,6 +518,56 @@ describe('EventStream', () => {
       expect(stream.isConnected).toBe(false)
       expect(messagesAt(log, 'debug').join('\n')).toMatch(/outlived its token; treating it as dropped/)
       expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
+    })
+
+    // A refresh still waiting on its token must not keep a quiet socket reading as connected.
+    it('drops the live socket when its token runs out, even while a refresh is pending', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockReturnValue(new Promise(() => undefined))
+
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS)
+
+      expect(live.closeCount).toBe(1)
+      expect(stream.isConnected).toBe(false)
+      expect(stream.getStatus().isConnected).toBe(false)
+    })
+
+    // The old socket's expiry must not cut short the reconnect that replaced it.
+    it('leaves a reconnect alone when the dropped socket would have expired', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockReturnValue(new Promise(() => undefined))
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS - 10_000)
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+      requestToken.mockResolvedValue({ token: 'next-token' })
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+      const reconnecting = currentSocket()
+
+      // Past the old socket's expiry, with the reconnect still in its handshake.
+      await jest.advanceTimersByTimeAsync(6_000)
+
+      expect(reconnecting).not.toBe(live)
+      expect(reconnecting.closeCount).toBe(0)
+      expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
+    })
+
+    it('keeps a socket that a refresh replaced in time', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const replacement = currentSocket()
+      replacement.readyState = MockWebSocket.OPEN
+      replacement.emit('open')
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS - WEBSOCKET_REFRESH_INTERVAL_MS + 1_000)
+
+      expect(replacement.closeCount).toBe(0)
+      expect(stream.isConnected).toBe(true)
+      expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
     })
 
     // With a listener on it, ws left a refused upgrade open until the handshake timeout.

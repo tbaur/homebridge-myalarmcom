@@ -42,6 +42,8 @@ class EventStream {
     #reconnectTimer = null;
     #refreshTimer = null;
     #recoveryTimer = null;
+    /** Fires when the live socket's token runs out, unless a refresh replaced it first. */
+    #expiryTimer = null;
     #consecutiveFailures = 0;
     #isStopped = false;
     #isConnecting = false;
@@ -145,6 +147,54 @@ class EventStream {
             clearTimeout(this.#recoveryTimer);
             this.#recoveryTimer = null;
         }
+        this.#clearExpiryTimer();
+    }
+    #clearExpiryTimer() {
+        if (this.#expiryTimer) {
+            clearTimeout(this.#expiryTimer);
+            this.#expiryTimer = null;
+        }
+    }
+    /**
+     * Treat the live socket as dropped once its token has run out.
+     *
+     * Alarm.com stops sending on it then and does not always close it. Waiting
+     * for a failed refresh to notice left Health saying "connected" for up to
+     * a minute and a half after the stream had gone quiet.
+     */
+    #armExpiryTimer() {
+        this.#clearExpiryTimer();
+        const socket = this.#socket;
+        this.#expiryTimer = setTimeout(() => {
+            this.#expiryTimer = null;
+            // Only the socket it was armed for. A reconnect in progress is not expired.
+            if (this.#socket === socket) {
+                this.#dropExpiredSocket();
+            }
+        }, settings_1.WEBSOCKET_TOKEN_LIFETIME_MS);
+        this.#expiryTimer.unref?.();
+    }
+    /** Hand a socket past its token to the drop path, which backs off and gives up to polling. */
+    #dropExpiredSocket() {
+        if (this.#isStopped || !this.#socket) {
+            return;
+        }
+        this.#log.debug('the live event stream socket has outlived its token; treating it as dropped');
+        // Supersedes a refresh still fetching its token or opening its candidate.
+        this.#connectGeneration++;
+        this.#isConnecting = false;
+        this.#disposeCandidate();
+        this.#disposeSocket();
+        if (this.#reconnectTimer) {
+            clearTimeout(this.#reconnectTimer);
+            this.#reconnectTimer = null;
+        }
+        if (this.#refreshTimer) {
+            clearTimeout(this.#refreshTimer);
+            this.#refreshTimer = null;
+        }
+        this.#connectReason = 'drop';
+        this.#scheduleReconnect();
     }
     /**
      * Decide which host the stream token may be sent to.
@@ -484,6 +534,7 @@ class EventStream {
         const socket = this.#socket;
         this.#socket = null;
         this.#liveSince = null;
+        this.#clearExpiryTimer();
         if (wasOpen || this.#hadConnected) {
             this.#noteDisconnect();
         }
@@ -534,6 +585,7 @@ class EventStream {
         this.#isConnecting = false;
         this.#liveSince = Date.now();
         this.#refreshFailures = 0;
+        this.#armExpiryTimer();
         this.#consecutiveFailures = 0;
         this.#giveUpCount = 0;
         this.#disconnectedAt = null;
@@ -595,9 +647,10 @@ class EventStream {
      *
      * This used to retry every five seconds for as long as refreshes failed,
      * with no backoff and no give-up, while a socket Alarm.com had stopped
-     * sending on still read as connected. Retries now back off, never past the
-     * token's expiry, and a socket past its token is handed to the drop path,
-     * which backs off and gives up to polling.
+     * sending on still read as connected. Retries now back off, and are not
+     * scheduled past the token's expiry by more than the shortest wait. At expiry
+     * {@link #dropExpiredSocket} hands the socket to the drop path, which backs
+     * off and gives up to polling.
      */
     #scheduleRefreshRetry() {
         if (this.#isStopped || this.#reconnectTimer) {
@@ -605,10 +658,7 @@ class EventStream {
         }
         const expiresAt = (this.#liveSince ?? Date.now()) + settings_1.WEBSOCKET_TOKEN_LIFETIME_MS;
         if (Date.now() >= expiresAt) {
-            this.#log.debug('the live event stream socket has outlived its token; treating it as dropped');
-            this.#disposeSocket();
-            this.#connectReason = 'drop';
-            this.#scheduleReconnect();
+            this.#dropExpiredSocket();
             return;
         }
         this.#refreshFailures++;
