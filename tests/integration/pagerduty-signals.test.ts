@@ -256,6 +256,16 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
     expect(row('smoke-active')).toMatchObject({ active: 1, severity: 'critical', summary: SMOKE_ACTIVE_SUMMARY })
   })
 
+  // "Not Reset" is the resting state, but the open/closed reading says tripped.
+  it('pages a smoke detector whose two readings disagree', async () => {
+    interceptSignIn()
+    interceptAccount(partitionsFixture, twoDetectors({ state: 1, openClosedStatus: 3 }))
+
+    await launch()
+
+    expect(row('smoke-active')).toMatchObject({ active: 1, severity: 'critical', summary: SMOKE_ACTIVE_SUMMARY })
+  })
+
   it('does not page a tripped smoke detector this plugin is not publishing', async () => {
     interceptSignIn()
     interceptAccount(

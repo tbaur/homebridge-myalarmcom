@@ -183,17 +183,30 @@ describe('readSensorState', () => {
     })
   })
 
+  /**
+   * One of Alarm.com's two fields says tripped. Showing the other one, "closed"
+   * or "no smoke", would put a safe-looking value on a sensor that may not be
+   * safe, so the tripped reading wins either way round.
+   */
   describe('when state and openClosedStatus disagree', () => {
-    it('keeps the state reading but flags the disagreement', () => {
+    it('shows the tripped reading when only openClosedStatus says tripped', () => {
       expect(readSensorState(SensorDeviceType.CONTACT, SensorState.CLOSED, OpenClosedStatus.OPEN)).toEqual({
         label: 'Closed',
-        isTriggered: false,
+        isTriggered: true,
         isAmbiguous: true,
         isKnown: true,
       })
     })
 
-    it('still trusts the state when it reports tripped and openClosedStatus does not', () => {
+    it('shows smoke on a detector at "Not Reset" whose openClosedStatus says tripped', () => {
+      expect(readSensorState(SensorDeviceType.SMOKE, SensorState.CLOSED, OpenClosedStatus.OPEN)).toMatchObject({
+        label: 'Not Reset',
+        isTriggered: true,
+        isAmbiguous: true,
+      })
+    })
+
+    it('shows the tripped reading when only the state says tripped', () => {
       expect(readSensorState(SensorDeviceType.CONTACT, SensorState.OPEN, OpenClosedStatus.CLOSED)).toEqual({
         label: 'Open',
         isTriggered: true,

@@ -209,11 +209,12 @@ describe('toHomeKitSensorState', () => {
     expect(toHomeKitSensorState(sensorNamed('Glass Break'))).toBeUndefined()
   })
 
+  // The open/closed reading says open, so the tile shows open, never a guessed "closed".
   it('passes ambiguity through so the caller can warn about it', () => {
     const attributes: SensorAttributes = { ...sensorNamed('Front Door'), state: 1, openClosedStatus: 3 }
 
     expect(toHomeKitSensorState(attributes)).toMatchObject({
-      value: HomeKitContactState.CONTACT_DETECTED,
+      value: HomeKitContactState.CONTACT_NOT_DETECTED,
       isAmbiguous: true,
       isKnown: true,
     })

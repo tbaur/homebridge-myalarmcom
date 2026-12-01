@@ -29,7 +29,7 @@ The development scripts in `scripts/` are not shipped. [scripts/README.md](scrip
 - **Strict everywhere.** TypeScript runs with the strict settings in `tsconfig.json`, and linting is type-aware, so a floating promise is an error. That matters in a codebase built from timers and background work.
 - **Remote data is untrusted.** Payloads are parsed without validation, so readers take `unknown` and check before use. Lookup tables keyed by remote values are `Map`s: an object literal resolves `"constructor"` to a function.
 - **Never take the bridge down.** Homebridge does not guard a platform constructor, and a throw there stops every plugin in the house. Config validation reports problems and leaves this platform off instead of throwing.
-- **Never show a guess as fact.** A reading that is missing, stale or cannot be interpreted answers "No Response" with a fault. Never fill in a safe-looking default ("disarmed", "closed", "no smoke"): on an alarm that is a false-safety signal.
+- **Never show a guess as fact.** A reading that is missing, stale or cannot be interpreted answers "No Response" with a fault. Never fill in a safe-looking default ("disarmed", "closed", "no smoke"): on an alarm that is a false-safety signal. When two of Alarm.com's fields disagree, show the tripped one.
 - **One-way coupling.** `platform.ts` imports the accessories; the accessories import the platform only as a type. `consistent-type-imports` is an error so that cannot become a runtime cycle.
 - **Secrets never reach the log.** All logging goes through `createScopedLogger`, which redacts. The rules are in [SECURITY.md](SECURITY.md).
 

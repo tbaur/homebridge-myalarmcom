@@ -105,10 +105,14 @@ const STATE_LABELS = new Map([
 /**
  * Resolve a sensor's raw reading.
  *
- * `state` is authoritative when recognised, with `openClosedStatus` used to
- * cover states this plugin has not seen. Disagreement is surfaced via
- * `isAmbiguous` rather than silently resolved, so the platform can log it
- * instead of guessing wrong in either direction.
+ * `state` decides when it is recognised, with `openClosedStatus` used to cover
+ * states this plugin has not seen. When both are recognised and disagree, the
+ * tripped one wins and `isAmbiguous` is set so the platform logs it. Letting
+ * `state` win showed "no smoke" while Alarm.com's own open/closed reading said
+ * the detector had tripped. A false "open" or "smoke" can be checked and
+ * cleared; a false "closed" or "no smoke" is the failure an alarm must not have.
+ *
+ * `label` stays Alarm.com's text for `state`, which is what its app shows.
  *
  * Arguments are typed `unknown` because they come from an API response parsed
  * without validation; a non-numeric value resolves to an ambiguous "Unknown"
@@ -135,7 +139,7 @@ function readSensorState(deviceType, state, openClosedStatus) {
     }
     return {
         label,
-        isTriggered: isStateTriggered,
+        isTriggered: isStateTriggered || isOpenTriggered,
         isAmbiguous: isStateTriggered !== isOpenTriggered,
         isKnown: true,
     };

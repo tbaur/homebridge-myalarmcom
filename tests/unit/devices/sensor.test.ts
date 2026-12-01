@@ -307,7 +307,7 @@ describe('SensorAccessory', () => {
 
       const warning = messagesAt(log, 'warn').join('\n')
       expect(warning).toMatch(/does not recognise as a matched pair/)
-      expect(warning).toMatch(/Treating it as "Closed"/)
+      expect(warning).toMatch(/Treating it as "Open"/)
       expect(warning).toMatch(/please report this/)
     })
 
