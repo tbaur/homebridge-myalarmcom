@@ -24,7 +24,6 @@ import {
   TwoFactorRequiredError,
 } from '../../../src/errors'
 import { BASE_URL, MAX_IDS_PER_REQUEST } from '../../../src/settings'
-import type { PartitionAttributes, Resource } from '../../../src/types/alarm'
 import * as retry from '../../../src/utils/retry'
 import { captureRejection } from '../../helpers/errors'
 import { createRecordingLogger, messagesAt } from '../../helpers/logger'
@@ -109,6 +108,14 @@ describe('AlarmComClient', () => {
     it('reports a retryable failure when the identity list is empty', async () => {
       const { client } = createClient()
       nock(BASE_URL).get('/web/api/identities').reply(200, { data: [] })
+
+      await expect(client.getSystemId()).rejects.toThrow(SystemUnavailableError)
+    })
+
+    // A TypeError here was treated as a plugin defect and ended startup for good.
+    it('reports a retryable failure when the answer is null', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/identities').reply(200, 'null')
 
       await expect(client.getSystemId()).rejects.toThrow(SystemUnavailableError)
     })
@@ -242,6 +249,35 @@ describe('AlarmComClient', () => {
   })
 
   describe('getSensors', () => {
+    /**
+     * A malformed 200 threw a TypeError, which startup treats as a defect in
+     * the plugin and does not retry. An Alarm.com answer it cannot read is
+     * something that may clear, so it must be an Alarm.com error.
+     */
+    it.each([
+      ['a body of null', 'null'],
+      ['a data member that is not a list', '{"data":{"id":"1234567-1"}}'],
+    ])('reports %s as an unreadable answer, not a crash', async (_label, body) => {
+      const { client, sessionManager } = createClient()
+      nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, body)
+
+      const error = await captureRejection(client.getSensors(['1234567-1']))
+
+      expect(error).toBeInstanceOf(ApiParseError)
+      // Not a lapsed session: the body was JSON, so signing in again would not help.
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+    })
+
+    it('leaves out entries without an id or attributes', async () => {
+      const { client } = createClient()
+      const usable = { id: '1234567-1', type: 'devices/sensor', attributes: { state: 1 } }
+      nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, {
+        data: [usable, null, { id: '1234567-2' }, { attributes: { state: 1 } }],
+      })
+
+      await expect(client.getSensors(['1234567-1', '1234567-2'])).resolves.toEqual([usable])
+    })
+
     it('splits 120 ids across three batched requests', async () => {
       const { client } = createClient()
       const batches: string[][] = []
@@ -330,7 +366,7 @@ describe('AlarmComClient', () => {
     // nock 15 hands the reply callback a Fetch Request. The body is the raw
     // text the client sent, whatever content type labelled it.
     async function captureCommandBody(
-      run: (client: AlarmComClient) => Promise<Resource<PartitionAttributes>>,
+      run: (client: AlarmComClient) => Promise<unknown>,
       action: string,
     ): Promise<Record<string, unknown>> {
       const { client } = createClient()
@@ -355,7 +391,7 @@ describe('AlarmComClient', () => {
 
       const partition = await client.commandPartition(partitionId, 'armAway')
 
-      expect(partition.id).toBe(partitionId)
+      expect(partition?.id).toBe(partitionId)
     })
 
     // Regression test for issue #65. Labelling the body application/vnd.api+json
@@ -426,6 +462,27 @@ describe('AlarmComClient', () => {
       })
       expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
       expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+    })
+
+    /**
+     * Alarm.com holds a command until the panel answers, so a 200 means it was
+     * very likely carried out. A reply that cannot be read leaves that unknown,
+     * which the caller reports as "no confirmation", never as "could not reach".
+     */
+    it('reports a 200 it cannot read as unreadable, not as a crash', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).post(`/web/api/devices/partitions/${partitionId}/armAway`).reply(200, 'null')
+
+      const error = await captureRejection(client.commandPartition(partitionId, 'armAway'))
+
+      expect(error).toBeInstanceOf(ApiParseError)
+    })
+
+    it('accepts a 200 document without the partition, which nothing reads', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).post(`/web/api/devices/partitions/${partitionId}/armAway`).reply(200, {})
+
+      await expect(client.commandPartition(partitionId, 'armAway')).resolves.toBeUndefined()
     })
 
     it('always asks for a real command rather than a state poll', async () => {
@@ -595,6 +652,13 @@ describe('AlarmComClient', () => {
     it('complains when no token came back', async () => {
       const { client } = createClient()
       nock(BASE_URL).get('/web/api/websockets/token').reply(200, {})
+
+      await expect(client.getEventStreamToken()).rejects.toThrow(ApiParseError)
+    })
+
+    it.each([['null'], ['{"value":42}']])('complains when the answer is %s', async (body) => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/websockets/token').reply(200, body)
 
       await expect(client.getEventStreamToken()).rejects.toThrow(ApiParseError)
     })

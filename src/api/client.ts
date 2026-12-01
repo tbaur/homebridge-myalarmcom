@@ -196,6 +196,38 @@ function isUsableId(value: unknown): value is string {
 }
 
 /** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
+/** Whether a parsed value is an object, not null, an array or a primitive. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Whether a value has what every reader of a resource relies on: an id and attributes. */
+function isResource<T>(value: unknown): value is Resource<T> {
+  return isRecord(value) && isUsableId(value.id) && isRecord(value.attributes)
+}
+
+/**
+ * The resources in a collection answer.
+ *
+ * A body of `null`, or a `data` that is not a list, used to throw a TypeError.
+ * That is not an Alarm.com error, so startup treated it as a defect in the
+ * plugin and stopped for good. An entry without an id or attributes is left
+ * out, so it counts as a device Alarm.com did not describe.
+ */
+function readCollection<T>(response: unknown, url: string): Resource<T>[] {
+  if (!isRecord(response)) {
+    throw new ApiParseError(`Alarm.com sent an answer that is not a document for ${sanitizeUrl(url)}`)
+  }
+  const data = response.data
+  if (data === undefined || data === null) {
+    return []
+  }
+  if (!Array.isArray(data)) {
+    throw new ApiParseError(`Alarm.com sent a device list that is not a list for ${sanitizeUrl(url)}`)
+  }
+  return data.filter((entry): entry is Resource<T> => isResource<T>(entry))
+}
+
 function isLapsedSession(error: unknown): boolean {
   return error instanceof SessionExpiredError || error instanceof ApiParseError
 }
@@ -523,11 +555,11 @@ export class AlarmComClient {
 
   /** Resolve the system this account has selected. */
   async getSystemId(signal?: AbortSignal): Promise<string> {
-    const response = await this.#request<CollectionResponse<unknown>>(
+    const response = await this.#request<CollectionResponse<unknown> | null>(
       IDENTITIES_URL,
       signal ? { signal } : {},
     )
-    const identity = response.data?.[0]
+    const identity = Array.isArray(response?.data) ? response.data[0] : undefined
     const selected = identity?.relationships?.selectedSystem?.data
 
     if (!selected || Array.isArray(selected) || !isUsableId(selected.id)) {
@@ -583,11 +615,9 @@ export class AlarmComClient {
     // Sequential, not parallel: concurrent bursts are what the pacing exists to
     // prevent, and discovery is not latency-sensitive.
     for (const chunk of chunkIds(ids)) {
-      const response = await this.#request<CollectionResponse<T>>(
-        buildBatchUrl(baseUrl, chunk),
-        signal ? { signal } : {},
-      )
-      results.push(...(response.data ?? []))
+      const url = buildBatchUrl(baseUrl, chunk)
+      const response = await this.#request<unknown>(url, signal ? { signal } : {})
+      results.push(...readCollection<T>(response, url))
     }
 
     return results
@@ -631,7 +661,7 @@ export class AlarmComClient {
     partitionId: string,
     action: PartitionAction,
     options: PartitionCommandOptions = {},
-  ): Promise<Resource<PartitionAttributes>> {
+  ): Promise<Resource<PartitionAttributes> | undefined> {
     const url = `${PARTITIONS_URL}/${encodeURIComponent(partitionId)}/${action}`
     const isDisarm = action === 'disarm'
 
@@ -657,7 +687,7 @@ export class AlarmComClient {
     // (sign-in, pacing, an open breaker) cannot have reached the panel, and
     // the caller tells the user so instead of "check whether it happened".
     let isSent = false
-    const attempt = this.#guardedAttempt<SingleResponse<PartitionAttributes>>(url, {
+    const attempt = this.#guardedAttempt<unknown>(url, {
       method: 'POST',
       body,
       tag,
@@ -676,7 +706,12 @@ export class AlarmComClient {
         `during command [${tag}]`,
         isRejectedOutright,
       )
-      return response.data
+      // A 200 that is not a document cannot say whether the panel acted. It is
+      // reported as unknown, like a reply that is not JSON at all.
+      if (!isRecord(response)) {
+        throw new ApiParseError(`Alarm.com accepted the command [${tag}], but its reply could not be read`)
+      }
+      return isResource<PartitionAttributes>(response.data) ? response.data : undefined
     } catch (error) {
       throw isSent ? error : new CommandNotSentError(error)
     }
@@ -689,21 +724,20 @@ export class AlarmComClient {
    * unlike every other route on this surface.
    */
   async getEventStreamToken(): Promise<EventStreamToken> {
-    const response = await this.#request<{
-      value?: string
-      metaData?: { endpoint?: string }
-    }>(WEBSOCKET_TOKEN_URL)
+    const response = await this.#request<unknown>(WEBSOCKET_TOKEN_URL)
+    const token = isRecord(response) ? response.value : undefined
 
-    if (!response.value) {
+    if (typeof token !== 'string' || token === '') {
       throw new ApiParseError('Alarm.com did not return an event stream token')
     }
 
     // The endpoint is nested under metaData, not alongside the token.
-    const endpoint = response.metaData?.endpoint
+    const metaData = isRecord(response) ? response.metaData : undefined
+    const endpoint = isRecord(metaData) && typeof metaData.endpoint === 'string' ? metaData.endpoint : undefined
 
     return endpoint
-      ? { token: response.value, endpoint }
-      : { token: response.value }
+      ? { token, endpoint }
+      : { token }
   }
 
   /** Diagnostics for the resilience layers. */

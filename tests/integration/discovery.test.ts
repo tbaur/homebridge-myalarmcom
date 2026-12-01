@@ -385,6 +385,22 @@ describe('discovering an Alarm.com account', () => {
     expect(api.registered.length).toBeGreaterThan(0)
   })
 
+  // A TypeError from an unreadable answer was taken for a plugin defect, and startup stopped for good.
+  it('retries initial discovery after an answer it cannot read', async () => {
+    nock.cleanAll()
+    interceptSignIn()
+    nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, 'null')
+    interceptDiscovery()
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITH_EVERY_SENSOR)
+
+    await launch()
+
+    expect(log.warnings.join('\n')).toMatch(/Initial discovery failed:.*Retrying/)
+    expectOneMessage(log.infoMessages, 'Ready')
+    expect(log.errors).toEqual([])
+    expect(api.registered.length).toBeGreaterThan(0)
+  })
+
   /**
    * Homebridge does not guard a platform constructor: a throw escapes
    * `loadPlatforms()`, rejects `Server.start()`, and SIGTERMs the process. One
