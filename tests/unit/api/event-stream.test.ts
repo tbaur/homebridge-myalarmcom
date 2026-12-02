@@ -12,7 +12,8 @@
 
 import type { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
-import { EventStream, type AlarmComEvent } from '../../../src/api/event-stream'
+import { EventStream, formatDuration, type AlarmComEvent } from '../../../src/api/event-stream'
+import { CircuitBreakerError, ForbiddenError } from '../../../src/errors'
 import {
   DEFAULT_WEBSOCKET_ENDPOINT,
   WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
@@ -203,7 +204,7 @@ describe('EventStream', () => {
         await startOpen()
 
         expect(currentSocket().url).toBe(`${DEFAULT_WEBSOCKET_ENDPOINT}?auth=stream-token`)
-        expect(messagesAt(log, 'warn').join('\n')).toMatch(/event stream endpoint/i)
+        expect(messagesAt(log, 'warn').join('\n')).toMatch(/WebSocket endpoint/)
       })
 
       it('accepts the canonical host itself, not only its subdomains', async () => {
@@ -239,17 +240,31 @@ describe('EventStream', () => {
       await pending
     })
 
-    it('logs when the stream connects and quietly when it reconnects', async () => {
+    it('logs a drop, the reconnect it schedules, and the connection that ends it', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
       await startOpen()
 
-      expect(messagesAt(log, 'info')).toContain('Alarm.com event stream connected')
+      expect(messagesAt(log, 'info')).toEqual(['WebSocket authenticated and ready'])
 
+      await jest.advanceTimersByTimeAsync(100_000)
       currentSocket().emit('close', 1006)
       await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
 
-      // A brief mid-session drop that never reaches give-up stays at debug.
-      expect(messagesAt(log, 'info')).not.toContain('Alarm.com event stream reconnected')
-      expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream reconnected')
+      // Every step of a drop is shown, so the failure and the recovery pair up.
+      expect(messagesAt(log, 'info')).toEqual([
+        'WebSocket authenticated and ready',
+        'WebSocket closed: 1006 (connection dropped) after 1m 40s',
+        'WebSocket reconnecting in 5s (1/5)',
+        'WebSocket authenticated and ready',
+      ])
+    })
+
+    it('says when the remote closed the connection normally', async () => {
+      await startOpen()
+
+      currentSocket().emit('close', 1000)
+
+      expect(messagesAt(log, 'info')).toContain('WebSocket closed normally by remote after 0s')
     })
 
     it('abandons a hung handshake and schedules a reconnect', async () => {
@@ -263,14 +278,13 @@ describe('EventStream', () => {
       ).resolves.toBeUndefined()
       await pending
 
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/handshake timed out/)
-      expect(messagesAt(log, 'warn').join('\n')).not.toMatch(/handshake timed out/)
+      expect(messagesAt(log, 'error')).toEqual(['WebSocket connection timeout'])
       expect(socket.closeCount).toBe(1)
       expect(socket.readyState).toBe(MockWebSocket.CLOSED)
       expect(stream.isConnected).toBe(false)
 
       await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
-      expect(messagesAt(log, 'info')).toContain('Alarm.com event stream connected')
+      expect(messagesAt(log, 'info')).toContain('WebSocket authenticated and ready')
     })
 
     it('can replace a still-connecting socket without crashing', async () => {
@@ -319,7 +333,7 @@ describe('EventStream', () => {
     it('discards an unparseable frame without throwing', () => {
       expect(() => currentSocket().emit('message', 'not json at all {')).not.toThrow()
       expect(onDeviceEvent).not.toHaveBeenCalled()
-      expect(messagesAt(log, 'debug')).toContain('discarding an unparseable event stream frame')
+      expect(messagesAt(log, 'debug')).toContain('Failed to parse WebSocket message; discarding it')
     })
 
     it('ignores a frame that names no device', () => {
@@ -368,12 +382,27 @@ describe('EventStream', () => {
       }
 
       expect(onUnavailable).toHaveBeenCalledTimes(1)
-      expect(messagesAt(log, 'debug')).toContain(
-        'Alarm.com event stream unavailable; falling back to polling. Will retry in 15 minutes.',
-      )
-      expect(messagesAt(log, 'warn')).not.toContain(
-        'Alarm.com event stream unavailable; falling back to polling. Will retry in 15 minutes.',
-      )
+      expect(messagesAt(log, 'warn')).toEqual([
+        'WebSocket unavailable after 5 attempts: trying again in 15 minutes',
+      ])
+    })
+
+    it('says so once per outage, not on every recovery cycle', async () => {
+      requestToken.mockRejectedValue(new Error('no token for you'))
+
+      await stream.start()
+      await jest.advanceTimersByTimeAsync(60 * 60_000)
+
+      // An hour of failed recovery cycles: one give-up line, and the attempts
+      // after it at debug.
+      expect(messagesAt(log, 'warn')).toEqual([
+        'WebSocket unavailable after 5 attempts: trying again in 15 minutes',
+      ])
+      expect(messagesAt(log, 'error')).toHaveLength(6)
+      expect(messagesAt(log, 'info')).toHaveLength(5)
+      expect(messagesAt(log, 'debug').filter((message) => (
+        message === 'WebSocket unavailable after 5 attempts: trying again in 15 minutes'
+      )).length).toBeGreaterThan(1)
     })
 
     it('retries the stream after giving up, once the recovery interval elapses', async () => {
@@ -392,9 +421,7 @@ describe('EventStream', () => {
       for (let step = 0; step < 50; step++) {
         await jest.advanceTimersToNextTimerAsync()
         await flushConnect()
-        if (messagesAt(log, 'info').some((message) => (
-          message.includes('Retrying the Alarm.com event stream after a prior give-up')
-        ))) {
+        if (messagesAt(log, 'debug').includes('WebSocket retrying after giving up')) {
           break
         }
       }
@@ -405,51 +432,59 @@ describe('EventStream', () => {
       recovered.emit('open')
       await flushConnect()
 
-      expect(messagesAt(log, 'info')).toContain('Alarm.com event stream recovered; push updates resumed')
+      expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket authenticated and ready')
       expect(stream.isConnected).toBe(true)
     })
 
-    /**
-     * Failure reasons stay at debug; give-up is the loud line and carries the
-     * latest reason. Token-fetch failures share the API breaker, so warning
-     * here used to restate CLOSED -> OPEN (timeout, then breaker open).
-     */
-    it('records failure reasons at debug only', async () => {
+    it('reports a socket error, then the close and the reconnect it schedules', async () => {
       const { pending, socket } = await startPending()
 
       socket.emit('error', new Error('socket hang up'))
-      socket.emit('error', new Error('certificate has expired'))
       socket.emit('close', 1006)
       await pending
 
-      expect(messagesAt(log, 'warn')).toEqual([])
-      expect(messagesAt(log, 'debug').join('\n')).toContain('event stream: socket hang up')
-      expect(messagesAt(log, 'debug').join('\n')).toContain('event stream: certificate has expired')
+      expect(messagesAt(log, 'error')).toEqual(['WebSocket error: socket hang up'])
+      expect(messagesAt(log, 'info')).toEqual([
+        'WebSocket closed: 1006 (connection dropped)',
+        expect.stringMatching(/^WebSocket reconnecting in \d+s \(1\/5\)$/),
+      ])
     })
 
-    it('reports the status code when the upgrade itself is refused', async () => {
+    it('reports the status code when the upgrade itself is refused, once', async () => {
       const { pending, socket } = await startPending()
 
       socket.emit('unexpected-response', {}, { statusCode: 401 })
       await pending
 
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/refused the connection upgrade with HTTP 401/)
-      expect(messagesAt(log, 'warn').join('\n')).not.toMatch(/refused the connection upgrade/)
+      // Closing the refused socket makes ws emit an error of its own, which
+      // is about the same failure and stays at debug.
+      expect(messagesAt(log, 'error')).toEqual(['WebSocket error: Unexpected server response: 401'])
+      expect(messagesAt(log, 'debug')).toContain(
+        'WebSocket error: WebSocket was closed before the connection was established',
+      )
     })
 
-    it('keeps token-fetch failures quiet until a short give-up line', async () => {
-      requestToken.mockRejectedValue(new Error('Circuit breaker is open. Service unavailable until 2099-01-01T00:00:00.000Z'))
+    it('names a failed token request briefly, with the detail at debug', async () => {
+      requestToken.mockRejectedValue(new CircuitBreakerError(30_000))
 
       await stream.start()
-      for (let attempt = 0; attempt < 20 && onUnavailable.mock.calls.length === 0; attempt++) {
-        await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_MAX_MS)
-      }
 
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/Circuit breaker is open/)
-      expect(messagesAt(log, 'debug')).toContain(
-        'Alarm.com event stream unavailable; falling back to polling. Will retry in 15 minutes.',
+      expect(messagesAt(log, 'error')).toEqual([
+        'Failed to create WebSocket: Alarm.com requests failing',
+      ])
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(
+        /WebSocket token request failed: Circuit breaker is open/,
       )
-      expect(messagesAt(log, 'warn')).toEqual([])
+    })
+
+    it('keeps the request URL out of a failed token request line', async () => {
+      requestToken.mockRejectedValue(
+        new ForbiddenError('Alarm.com returned 403 for https://www.alarm.com/web/api/example [abc123, 297ms]'),
+      )
+
+      await stream.start()
+
+      expect(messagesAt(log, 'error')).toEqual(['Failed to create WebSocket: Alarm.com returned 403'])
     })
   })
 
@@ -463,8 +498,9 @@ describe('EventStream', () => {
 
       expect(requestToken).toHaveBeenCalledTimes(2)
       expect(fixtureAt(MockWebSocket.instances, 0, 'sockets').closeCount).toBe(1)
-      expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream refreshed')
-      expect(messagesAt(log, 'info')).not.toContain('Alarm.com event stream reconnected')
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+      // A routine refresh every few minutes would bury everything else at info.
+      expect(messagesAt(log, 'info')).toEqual(['WebSocket authenticated and ready'])
     })
 
     it('keeps the live socket until a refresh token arrives', async () => {
@@ -494,7 +530,7 @@ describe('EventStream', () => {
 
       expect(firstSocket.closeCount).toBe(1)
       expect(MockWebSocket.instances).toHaveLength(2)
-      expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream refreshed')
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
     })
 
     /**
@@ -510,14 +546,17 @@ describe('EventStream', () => {
       await flushConnect()
 
       const delays = messagesAt(log, 'debug')
-        .map((message) => /retrying event stream refresh in (\d+)s/.exec(message)?.[1])
+        .map((message) => /WebSocket refresh retrying in (\d+)s/.exec(message)?.[1])
         .filter((value): value is string => value !== undefined)
         .map(Number)
       expect(delays.slice(0, 3)).toEqual([5, 10, 20])
       expect(live.closeCount).toBe(1)
       expect(stream.isConnected).toBe(false)
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/outlived its token; treating it as dropped/)
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
+      // The refresh failures were quiet; running out of token is the outage.
+      expect(messagesAt(log, 'warn')).toEqual(['WebSocket token expired: reconnecting'])
+      expect(messagesAt(log, 'info')).toContainEqual(
+        expect.stringMatching(/^WebSocket reconnecting in \d+s \(1\/5\)$/),
+      )
     })
 
     // A refresh still waiting on its token must not keep a quiet socket reading as connected.
@@ -551,7 +590,7 @@ describe('EventStream', () => {
 
       expect(reconnecting).not.toBe(live)
       expect(reconnecting.closeCount).toBe(0)
-      expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
+      expect(messagesAt(log, 'warn')).not.toContain('WebSocket token expired: reconnecting')
     })
 
     // Alarm.com may close it first; that close belongs to the drop path alone.
@@ -565,9 +604,10 @@ describe('EventStream', () => {
       live.emit('close', 1006)
       await jest.advanceTimersByTimeAsync(3_000)
 
-      const debug = messagesAt(log, 'debug').join('\n')
-      expect(debug).not.toMatch(/outlived its token/)
-      expect(debug.match(/reconnecting to the event stream in/g)).toHaveLength(1)
+      expect(messagesAt(log, 'warn')).not.toContain('WebSocket token expired: reconnecting')
+      expect(messagesAt(log, 'info').filter((message) => (
+        message.startsWith('WebSocket reconnecting in')
+      ))).toHaveLength(1)
     })
 
     it('keeps a socket that a refresh replaced in time', async () => {
@@ -583,7 +623,7 @@ describe('EventStream', () => {
 
       expect(replacement.closeCount).toBe(0)
       expect(stream.isConnected).toBe(true)
-      expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
+      expect(messagesAt(log, 'warn')).not.toContain('WebSocket token expired: reconnecting')
     })
 
     // With a listener on it, ws left a refused upgrade open until the handshake timeout.
@@ -594,7 +634,9 @@ describe('EventStream', () => {
       await pending
 
       expect(socket.closeCount).toBe(1)
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
+      expect(messagesAt(log, 'info')).toContainEqual(
+        expect.stringMatching(/^WebSocket reconnecting in \d+s \(1\/5\)$/),
+      )
     })
 
     it('keeps the live socket when a refresh token fetch fails', async () => {
@@ -609,11 +651,13 @@ describe('EventStream', () => {
 
       expect(firstSocket.closeCount).toBe(0)
       expect(stream.isConnected).toBe(true)
-      expect(messagesAt(log, 'warn').join('\n')).not.toMatch(/could not obtain a stream token/)
+      // Push updates still arrive on the live socket, so nothing has failed yet.
+      expect(messagesAt(log, 'warn')).toEqual([])
+      expect(messagesAt(log, 'error')).toEqual([])
       expect(messagesAt(log, 'debug').join('\n')).toMatch(/keeping the live socket/)
     })
 
-    it('still WARNs about a later drop failure after a quiet refresh-token miss', async () => {
+    it('still reports a later drop failure after a quiet refresh-token miss', async () => {
       jest.spyOn(Math, 'random').mockReturnValue(0)
 
       await startOpen()
@@ -622,18 +666,15 @@ describe('EventStream', () => {
       await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
       await flushConnect()
       expect(messagesAt(log, 'warn')).toHaveLength(0)
+      expect(messagesAt(log, 'error')).toHaveLength(0)
 
       requestToken.mockRejectedValue(new Error('still no token'))
       currentSocket().emit('close', 1006)
       await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
       await flushConnect()
 
-      // Already connected once — token failures on the drop path stay at debug
-      // until give-up, which is what carries the last error at warn.
-      expect(messagesAt(log, 'warn')).toEqual([])
-      expect(messagesAt(log, 'debug').join('\n')).toContain(
-        'event stream: could not obtain a stream token: still no token',
-      )
+      expect(messagesAt(log, 'error')).toEqual(['Failed to create WebSocket: still no token'])
+      expect(messagesAt(log, 'debug')).toContain('WebSocket token request failed: still no token')
     })
 
     it('abandons a deferred refresh when the socket drops and recovers during the token fetch', async () => {
@@ -662,8 +703,7 @@ describe('EventStream', () => {
       firstSocket.emit('close', 1006)
       const recovered = await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
       expect(stream.isConnected).toBe(true)
-      expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream reconnected')
-      expect(messagesAt(log, 'info')).not.toContain('Alarm.com event stream reconnected')
+      expect(messagesAt(log, 'info').filter((message) => message === 'WebSocket authenticated and ready')).toHaveLength(2)
 
       const socketsBeforeStaleResume = MockWebSocket.instances.length
       releaseRefreshToken({ token: 'stale-refresh-token' })
@@ -673,7 +713,7 @@ describe('EventStream', () => {
       expect(MockWebSocket.instances).toHaveLength(socketsBeforeStaleResume)
       expect(recovered.closeCount).toBe(0)
       expect(stream.isConnected).toBe(true)
-      expect(messagesAt(log, 'debug')).not.toContain('Alarm.com event stream refreshed')
+      expect(messagesAt(log, 'debug')).not.toContain('WebSocket refreshed')
     })
 
     it('keeps the live socket when a refresh handshake times out', async () => {
@@ -702,9 +742,9 @@ describe('EventStream', () => {
       expect(stream.isConnected).toBe(true)
       expect(candidate.closeCount).toBe(1)
       expect(onReconnect).not.toHaveBeenCalled()
-      expect(messagesAt(log, 'info')).not.toContain('Alarm.com event stream reconnected')
-      expect(messagesAt(log, 'warn').join('\n')).not.toMatch(/handshake timed out/)
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/refresh handshake timed out/)
+      expect(messagesAt(log, 'info')).toEqual(['WebSocket authenticated and ready'])
+      expect(messagesAt(log, 'error')).toEqual([])
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/WebSocket refresh timed out/)
       expect(messagesAt(log, 'debug').join('\n')).toMatch(/keeping the live socket/)
     })
 
@@ -727,11 +767,10 @@ describe('EventStream', () => {
 
       await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
       expect(stream.isConnected).toBe(true)
-      expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream reconnected')
-      expect(messagesAt(log, 'info')).not.toContain('Alarm.com event stream reconnected')
+      expect(messagesAt(log, 'info').filter((message) => message === 'WebSocket authenticated and ready')).toHaveLength(2)
     })
 
-    it('keeps every mid-session reconnect at debug', async () => {
+    it('logs every mid-session drop and the connection that ends it', async () => {
       await startOpen()
 
       currentSocket().emit('close', 1006)
@@ -739,12 +778,9 @@ describe('EventStream', () => {
       currentSocket().emit('close', 1006)
       await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
 
-      expect(messagesAt(log, 'info').filter((message) => (
-        message === 'Alarm.com event stream reconnected'
-      ))).toHaveLength(0)
-      expect(messagesAt(log, 'debug').filter((message) => (
-        message === 'Alarm.com event stream reconnected'
-      )).length).toBeGreaterThanOrEqual(2)
+      const info = messagesAt(log, 'info')
+      expect(info.filter((message) => message.startsWith('WebSocket closed: 1006'))).toHaveLength(2)
+      expect(info.filter((message) => message === 'WebSocket authenticated and ready')).toHaveLength(3)
     })
 
     it('does not WARN when a deferred refresh token fails while drop reconnect is pending', async () => {
@@ -777,7 +813,7 @@ describe('EventStream', () => {
       await flushConnect()
 
       expect(messagesAt(log, 'warn').join('\n')).not.toMatch(/stale refresh token failed/)
-      expect(messagesAt(log, 'debug').join('\n')).toMatch(/abandoned refresh token fetch after drop/)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/WebSocket refresh abandoned after a drop/)
 
       await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
       expect(stream.isConnected).toBe(true)
@@ -821,6 +857,7 @@ describe('EventStream', () => {
       expect(recovered.closeCount).toBe(0)
       expect(stream.isConnected).toBe(true)
       expect(messagesAt(log, 'warn').join('\n')).not.toMatch(/stale refresh token failed/)
+      expect(messagesAt(log, 'error').join('\n')).not.toMatch(/stale refresh token failed/)
     })
 
     it('cancels a pending refresh when the socket drops, so only one reconnect runs', async () => {
@@ -834,9 +871,19 @@ describe('EventStream', () => {
       await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
 
       expect(MockWebSocket.instances).toHaveLength(2)
-      expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream reconnected')
-      expect(messagesAt(log, 'info')).not.toContain('Alarm.com event stream reconnected')
-      expect(messagesAt(log, 'debug')).not.toContain('Alarm.com event stream refreshed')
+      expect(messagesAt(log, 'info').filter((message) => message === 'WebSocket authenticated and ready')).toHaveLength(2)
+      expect(messagesAt(log, 'debug')).not.toContain('WebSocket refreshed')
+    })
+  })
+
+  describe('formatDuration', () => {
+    it.each([
+      [0, '0s'],
+      [45_000, '45s'],
+      [100_000, '1m 40s'],
+      [11_520_000, '3h 12m'],
+    ])('formats %d ms as %s', (ms, expected) => {
+      expect(formatDuration(ms)).toBe(expected)
     })
   })
 
@@ -895,7 +942,7 @@ describe('EventStream', () => {
       await startOpen()
 
       expect(MockWebSocket.instances).toHaveLength(2)
-      expect(messagesAt(log, 'info')).toContain('Alarm.com event stream connected')
+      expect(messagesAt(log, 'info')).toContain('WebSocket authenticated and ready')
       expect(stream.isConnected).toBe(true)
     })
   })

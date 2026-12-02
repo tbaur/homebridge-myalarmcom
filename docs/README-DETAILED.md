@@ -118,8 +118,11 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
 - **`did not reach <state>`.** The panel ended up somewhere other than the requested state, usually because of an open zone or a keypad abort. The tile shows the panel's real state.
 - **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again.
 - **`could not reach <state>`.** The request was refused, or never sent. The line says which.
-- **`Alarm.com has not been read for N minutes`** or **`Alarm.com has not returned <names> for N minutes`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. `being read again` follows when they recover.
-- **`Circuit breaker CLOSED -> OPEN`.** Requests failed repeatedly, so the plugin has stopped sending them for now. A `-> CLOSED` line follows when Alarm.com answers again.
+- **`Alarm.com cloud connectivity lost`.** No device has been read for long enough to trust, so HomeKit shows the panel and sensors as not responding. The lines before it usually say why. With `debug` on, each failed read's full error is on a `Poll failed` line. `Alarm.com cloud connectivity restored` follows when a read works again.
+- **`Alarm.com has not returned <names> for N minutes`.** Alarm.com answered but left those devices out, so HomeKit shows them as not responding. `Alarm.com returns every device again` follows when it includes them.
+- **`Alarm.com requests failing (Circuit Breaker CLOSED -> OPEN)`.** Requests failed repeatedly, so the plugin refuses them locally for 30 seconds at a time until Alarm.com answers again. `Alarm.com requests successful (Circuit Breaker HALF_OPEN -> CLOSED)` follows when it does.
+- **`WebSocket closed`**, **`WebSocket error`**, **`WebSocket connection timeout`**, **`WebSocket token expired`** or **`Failed to create WebSocket`.** Push updates stopped. The plugin reconnects on its own (`WebSocket reconnecting in Ns`) and logs `WebSocket authenticated and ready` when they work again. Polling keeps HomeKit current in the meantime. An occasional drop is normal.
+- **`WebSocket unavailable after N attempts`.** The WebSocket kept failing, usually during an Alarm.com outage. The plugin relies on polling and tries again every 15 minutes. Later attempts in the same outage are logged only with `debug` on, until `WebSocket authenticated and ready`.
 - **`keep-alive failed repeatedly`.** The session was dropped after repeated failed keep-alives, and the next request signs in again. Usually a network blip.
 - **`no longer lists N devices that are in HomeKit`.** Several devices disappeared from Alarm.com's list at once. They are kept until a later check agrees. If you removed them at the panel, they go away on their own.
 - **`returned no detail for N device(s)`.** Alarm.com listed devices but did not describe them. Their tiles are kept, and show "No Response" if Alarm.com keeps leaving them out.
@@ -146,7 +149,7 @@ Health: healthy | devices 1p/19s | ws connected | api p50 120ms p95 410ms (req 4
 | --- | --- |
 | `healthy` / `degraded` | Overall state. A degraded line lists its reasons in brackets. |
 | `devices 1p/19s` | Partitions and sensors shown in HomeKit. |
-| `ws` | Event stream: `connected`, `connecting`, `disconnected`, `closed`, or `disabled` when `useEventStream` is off. |
+| `ws` | WebSocket: `connected`, `connecting`, `disconnected`, `closed`, or `disabled` when `useEventStream` is off. |
 | `api p50 / p95` | Typical and slow request times over recent requests. |
 | `req` / `err` | Requests and errors since the previous `Health:` line, or since startup on `Diagnostics start` and `Diagnostics stop`. |
 
@@ -157,7 +160,7 @@ Reasons for `degraded`:
 | `stateStale` | Some devices have not been read for long enough that HomeKit shows them as not responding. |
 | `sensorUnreadable` | A sensor sent a reading the plugin cannot interpret, so HomeKit shows it as not responding. |
 | `circuitBreakerOpen` | Requests are being refused locally after repeated failures. |
-| `webSocketDown` | The event stream is expected but has been down for over a minute. |
+| `webSocketDown` | The WebSocket is expected but has been down for over a minute. |
 | `apiErrorRateHigh` | More than half of recent requests failed. |
 
 When health changes between two lines, a `Health degraded:` warning or a `Health recovered:` line follows the regular one.

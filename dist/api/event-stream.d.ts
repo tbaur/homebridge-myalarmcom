@@ -17,6 +17,8 @@ import type { EventStreamToken } from '../types/alarm';
 import { type AlarmComEvent } from '../types/events';
 import type { Logger } from '../utils/logger';
 export type { AlarmComEvent };
+/** Formats a duration as "45s", "12m 5s" or "3h 12m". */
+export declare function formatDuration(ms: number): string;
 export interface EventStreamOptions {
     log: Logger;
     /** Fetches a fresh token and endpoint. Called on every (re)connect. */

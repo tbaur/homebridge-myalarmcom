@@ -6,16 +6,19 @@
  */
 
 import {
+  ApiParseError,
   ApiResponseError,
   AuthenticationError,
   CircuitBreakerError,
   ConfigurationError,
   CredentialsRejectedError,
+  createApiError,
   ForbiddenError,
   NetworkError,
+  TimeoutError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
-import { failureLogLevel, failureSignature } from '../../../src/utils/failure-log-level'
+import { failureLogLevel, failureSignature, shortFailureReason } from '../../../src/utils/failure-log-level'
 
 describe('failureLogLevel', () => {
   it('keeps open-circuit failures at debug so polls do not ERROR-spam', () => {
@@ -69,5 +72,26 @@ describe('failureSignature', () => {
   it('keys an unexpected error on its message', () => {
     expect(failureSignature(new TypeError('a'))).toBe(failureSignature(new TypeError('a')))
     expect(failureSignature(new TypeError('a'))).not.toBe(failureSignature(new TypeError('b')))
+  })
+})
+
+describe('shortFailureReason', () => {
+  const URL_DETAIL = 'for https://www.alarm.com/web/api/example [abc123, 297ms]'
+
+  it.each([
+    ['an open circuit breaker', new CircuitBreakerError(30_000), 'Alarm.com requests failing'],
+    ['a 401', createApiError(401, `Alarm.com returned 401 ${URL_DETAIL}`), 'Alarm.com returned 401'],
+    ['a 403', createApiError(403, `Alarm.com returned 403 ${URL_DETAIL}`), 'Alarm.com returned 403'],
+    ['a 429', createApiError(429, `Alarm.com returned 429 ${URL_DETAIL}`), 'Alarm.com returned 429'],
+    ['a 503', new ApiResponseError(503, `Alarm.com returned 503 ${URL_DETAIL}`), 'Alarm.com returned 503'],
+    ['a timeout', new TimeoutError('Request to https://www.alarm.com/x timed out after 10000ms'), 'request timed out'],
+    ['a network failure', new NetworkError('Request to https://www.alarm.com/x failed: ECONNRESET'), 'network error'],
+    ['an unreadable answer', new ApiParseError('Alarm.com sent an empty answer for https://www.alarm.com/x'), 'Alarm.com sent an answer this plugin cannot read'],
+  ])('names %s without its URL or request tag', (_label, error, expected) => {
+    expect(shortFailureReason(error)).toBe(expected)
+  })
+
+  it('falls back to the sanitized message for anything else', () => {
+    expect(shortFailureReason(new Error('still no token'))).toBe('still no token')
   })
 })

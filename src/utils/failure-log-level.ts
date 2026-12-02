@@ -10,12 +10,18 @@
 
 import {
   AlarmComError,
+  ApiParseError,
   ApiResponseError,
   CircuitBreakerError,
   ForbiddenError,
+  NetworkError,
   OperationAbortedError,
+  RateLimitError,
   RequestPacingError,
+  SessionExpiredError,
+  TimeoutError,
 } from '../errors'
+import { sanitizeError } from './sanitizers'
 
 /**
  * Log level for a failure the user may or may not be able to act on.
@@ -77,4 +83,40 @@ export function failureSignature(error: unknown): string {
     return `${error.name}:${error.message}`
   }
   return String(error)
+}
+
+/**
+ * A failure as a few words for a line people read at default log levels.
+ *
+ * The full message names the URL, a request tag and the duration. That detail
+ * belongs on the debug line next to it, not in a line meant to be scanned. An
+ * open circuit breaker is described by what it means: its own message names a
+ * UTC reset time, which reads as a wrong clock in a log written in local time.
+ */
+export function shortFailureReason(error: unknown): string {
+  if (error instanceof CircuitBreakerError) {
+    return 'Alarm.com requests failing'
+  }
+  if (error instanceof ApiResponseError) {
+    return `Alarm.com returned ${error.status}`
+  }
+  if (error instanceof SessionExpiredError) {
+    return 'Alarm.com returned 401'
+  }
+  if (error instanceof ForbiddenError) {
+    return 'Alarm.com returned 403'
+  }
+  if (error instanceof RateLimitError) {
+    return 'Alarm.com returned 429'
+  }
+  if (error instanceof TimeoutError) {
+    return 'request timed out'
+  }
+  if (error instanceof NetworkError) {
+    return 'network error'
+  }
+  if (error instanceof ApiParseError) {
+    return 'Alarm.com sent an answer this plugin cannot read'
+  }
+  return sanitizeError(error)
 }

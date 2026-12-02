@@ -32,11 +32,44 @@ import {
 } from '../settings'
 import type { EventStreamToken } from '../types/alarm'
 import { EVENT_TYPE_USER_LOGGED_IN, type AlarmComEvent } from '../types/events'
+import { shortFailureReason } from '../utils/failure-log-level'
 import type { Logger } from '../utils/logger'
 import { computeBackoffMs } from '../utils/retry'
 import { sanitizeError } from '../utils/sanitizers'
 
 export type { AlarmComEvent }
+
+/** What each WebSocket close code means, in the words the log uses. */
+const CLOSE_CODES: Readonly<Record<number, string>> = {
+  1000: 'normal closure',
+  1001: 'server going away',
+  1002: 'protocol error',
+  1003: 'unsupported data',
+  1006: 'connection dropped',
+  1007: 'invalid data',
+  1008: 'policy violation',
+  1009: 'message too big',
+  1010: 'extension required',
+  1011: 'server error',
+  1012: 'service restart',
+  1013: 'try again later',
+  1014: 'bad gateway',
+}
+
+/** Formats a duration as "45s", "12m 5s" or "3h 12m". */
+export function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / MS_PER_SECOND))
+  const hours = Math.floor(totalSec / 3600)
+  const minutes = Math.floor((totalSec % 3600) / 60)
+  const seconds = totalSec % 60
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`
+  }
+  return `${seconds}s`
+}
 
 export interface EventStreamOptions {
   log: Logger
@@ -260,7 +293,9 @@ export class EventStream {
     if (this.#isStopped || !this.#socket) {
       return
     }
-    this.#log.debug('the live event stream socket has outlived its token; treating it as dropped')
+    // Only a refresh that kept failing lets the token run out, so this is the
+    // first sign of an outage on the stream.
+    this.#log.warn('WebSocket token expired: reconnecting')
     // Supersedes a refresh still fetching its token or opening its candidate.
     this.#connectGeneration++
     this.#isConnecting = false
@@ -303,11 +338,11 @@ export class EventStream {
       }
 
       this.#log.warn(
-        `Ignoring an event stream endpoint Alarm.com reported as ${protocol}//${hostname}, `
+        `Ignoring a WebSocket endpoint Alarm.com reported as ${protocol}//${hostname}, `
           + 'which is not a secure alarm.com address. Using the default instead.',
       )
     } catch {
-      this.#log.warn('Ignoring an unparseable event stream endpoint. Using the default instead.')
+      this.#log.warn('Ignoring an unparseable WebSocket endpoint. Using the default instead.')
     }
 
     return DEFAULT_WEBSOCKET_ENDPOINT
@@ -396,7 +431,7 @@ export class EventStream {
     // Node's built-in one.
     const url = `${target}?auth=${token}`
 
-    this.#log.debug(`connecting to the event stream at ${target}`)
+    this.#log.debug(`Connecting to WebSocket: ${target}`)
 
     if (attempt.shouldDeferDispose && this.isConnected) {
       // Make-before-break: open a candidate beside the live socket. Bump
@@ -477,20 +512,26 @@ export class EventStream {
           this.#handleMessage(data)
         }
       })
+      // One failure per socket is reported. Closing a refused upgrade makes ws
+      // emit its own "closed before the connection was established" error,
+      // which would otherwise be a second error line for the same failure.
+      let hasReportedFailure = false
+      const reportFailure = (message: string): void => {
+        this.#onHandshakeTransportFailure(ctx, message, hasReportedFailure)
+        hasReportedFailure = true
+      }
       socket.on('error', (error) => {
-        this.#onHandshakeTransportFailure(ctx, error.message)
+        reportFailure(`WebSocket error: ${error.message || 'Unknown error'}`)
       })
       socket.on('close', (code) => {
         this.#onHandshakeClose(ctx, code, settle)
       })
       // Emitted when the HTTP upgrade is rejected. The status code is the one
       // piece of information that distinguishes a bad token from a blocked
-      // client, and it is not available anywhere else.
+      // client, and it is not available anywhere else. The wording is the one
+      // ws uses when nothing listens for this event.
       socket.on('unexpected-response', (_request, response) => {
-        this.#onHandshakeTransportFailure(
-          ctx,
-          `the server refused the connection upgrade with HTTP ${response.statusCode}`,
-        )
+        reportFailure(`WebSocket error: Unexpected server response: ${response.statusCode}`)
         // With a listener here, ws leaves the refused request open, so the
         // refusal waited out the handshake timeout. Closing aborts it now, and
         // the close that follows takes the usual path.
@@ -507,7 +548,7 @@ export class EventStream {
     this.#isConnecting = false
     if (ctx.isRefreshCandidate && ctx.isCandidateSocket() && this.isConnected) {
       this.#log.debug(
-        `refresh handshake timed out after ${WEBSOCKET_HANDSHAKE_TIMEOUT_MS}ms; `
+        `WebSocket refresh timed out after ${WEBSOCKET_HANDSHAKE_TIMEOUT_MS}ms; `
           + 'keeping the live socket',
       )
       this.#disposeCandidate()
@@ -521,9 +562,7 @@ export class EventStream {
       settle()
       return
     }
-    this.#recordFailureReason(
-      `handshake timed out after ${WEBSOCKET_HANDSHAKE_TIMEOUT_MS}ms`,
-    )
+    this.#logOutage('error', 'WebSocket connection timeout')
     this.#disposeCandidate()
     this.#disposeSocket()
     settle()
@@ -565,7 +604,7 @@ export class EventStream {
       this.#isConnecting = false
       if (this.isConnected && !this.#isStopped) {
         this.#log.debug(
-          `refresh candidate closed with code ${code}; keeping the live socket`,
+          `WebSocket refresh closed with code ${code}; keeping the live socket`,
         )
         this.#scheduleRefreshRetry()
       } else if (!this.#isStopped && !this.isConnected) {
@@ -586,17 +625,26 @@ export class EventStream {
     settle()
   }
 
-  /** Surface a transport failure, or swallow it when a refresh candidate fails quietly. */
-  #onHandshakeTransportFailure(ctx: HandshakeContext, reason: string): void {
+  /**
+   * Surface a transport failure, or keep it quiet when a refresh candidate
+   * fails while the live socket still carries traffic.
+   *
+   * @param isFollowUp Another failure on this socket was already reported.
+   */
+  #onHandshakeTransportFailure(ctx: HandshakeContext, message: string, isFollowUp: boolean): void {
     if (!ctx.isCurrentGeneration()) {
       return
     }
     if (ctx.isRefreshCandidate && ctx.isCandidateSocket() && this.isConnected) {
-      this.#log.debug(`refresh ${reason}; keeping the live socket`)
+      this.#log.debug(`WebSocket refresh failed (${message}); keeping the live socket`)
       return
     }
     if (ctx.isLiveSocket() || ctx.isCandidateSocket()) {
-      this.#recordFailureReason(reason)
+      if (isFollowUp) {
+        this.#log.debug(message)
+      } else {
+        this.#logOutage('error', message)
+      }
     }
   }
 
@@ -617,7 +665,7 @@ export class EventStream {
     // already handled, on a path that runs whenever a socket is replaced.
     if (attempt.shouldDeferDispose && (this.#reconnectTimer || !this.isConnected)) {
       this.#isConnecting = false
-      this.#log.debug(`abandoned refresh token fetch after drop: ${sanitizeError(error)}`)
+      this.#log.debug(`WebSocket refresh abandoned after a drop: ${sanitizeError(error)}`)
       return
     }
 
@@ -628,13 +676,16 @@ export class EventStream {
     // the user could act on has gone wrong, and the retry is automatic.
     if (attempt.shouldDeferDispose && this.isConnected) {
       this.#log.debug(
-        `refresh token fetch failed; keeping the live socket: ${sanitizeError(error)}`,
+        `WebSocket refresh token request failed; keeping the live socket: ${sanitizeError(error)}`,
       )
       this.#scheduleRefreshRetry()
       return
     }
 
-    this.#recordFailureReason(`could not obtain a stream token: ${sanitizeError(error)}`)
+    // The full error carries the URL and request tag that tie it to the API
+    // client's own debug lines; the line people read gets the short form.
+    this.#log.debug(`WebSocket token request failed: ${sanitizeError(error)}`)
+    this.#logOutage('error', `Failed to create WebSocket: ${shortFailureReason(error)}`)
     this.#scheduleReconnect()
   }
 
@@ -690,15 +741,21 @@ export class EventStream {
   }
 
   /**
-   * Record why the stream failed (always at debug).
+   * Log a line about losing or regaining the stream, at `level` until the
+   * stream has given up once.
    *
-   * Token fetch shares the API client and circuit breaker, so a warn here
-   * restates an outage the breaker line already announced — often twice in a
-   * row (timeout, then "Circuit breaker is open"). Socket/handshake detail stays
-   * under debug; give-up is the single default-visible stream outage line.
+   * Every close, failure and reconnect is shown, so a drop and its recovery
+   * read as a pair. After a give-up the stream retries every recovery
+   * interval for as long as Alarm.com stays down; repeating the whole set each
+   * time would say nothing new, so later cycles stay at debug until a connection
+   * succeeds.
    */
-  #recordFailureReason(reason: string): void {
-    this.#log.debug(`event stream: ${reason}`)
+  #logOutage(level: 'info' | 'warn' | 'error', message: string): void {
+    if (this.#giveUpCount > 0) {
+      this.#log.debug(message)
+      return
+    }
+    this.#log[level](message)
   }
 
   /**
@@ -713,7 +770,7 @@ export class EventStream {
       callback?.()
     } catch (error) {
       const label = typeof name === 'string' ? name : name()
-      this.#log.warn(`event stream ${label} handler failed: ${sanitizeError(error)}`)
+      this.#log.warn(`WebSocket ${label} handler failed: ${sanitizeError(error)}`)
     }
   }
 
@@ -731,24 +788,21 @@ export class EventStream {
     const wasGivenUp = this.#hasGivenUp
     this.#hasGivenUp = false
 
-    if (this.#hadConnected) {
-      if (reason === 'refresh') {
-        // Scheduled token refresh — routine, not an outage.
-        this.#log.debug('Alarm.com event stream refreshed')
-      } else {
-        // Mid-session drop recovery is debug. A brief blip that never reached
-        // give-up must not pair a quiet failure with an info "reconnected".
-        // Give-up recovery has its own info line below.
-        this.#log.debug('Alarm.com event stream reconnected')
+    if (this.#hadConnected && reason === 'refresh') {
+      // Scheduled token refresh — routine, not an outage. It happens every few
+      // minutes, so a line at info for each one would bury everything else.
+      this.#log.debug('WebSocket refreshed')
+    } else {
+      // The first connection, or the end of a drop. The drop itself was
+      // logged when it happened, so this line closes the pair.
+      this.#log.info('WebSocket authenticated and ready')
+      if (this.#hadConnected) {
         this.#notify('reconnect', this.#onReconnect)
       }
-    } else {
-      this.#log.info('Alarm.com event stream connected')
     }
     this.#hadConnected = true
 
     if (wasGivenUp) {
-      this.#log.info('Alarm.com event stream recovered; push updates resumed')
       this.#notify('recovered', this.#onRecovered)
     }
 
@@ -779,7 +833,7 @@ export class EventStream {
       // Cleared like every other timer callback here. Leaving a fired handle in
       // place makes any future `if (this.#refreshTimer)` guard read a lie.
       this.#refreshTimer = null
-      this.#log.debug('refreshing the event stream connection')
+      this.#log.debug('WebSocket refreshing before its token expires')
       this.#reconnect('refresh')
     }, delayMs)
     this.#refreshTimer.unref?.()
@@ -811,7 +865,7 @@ export class EventStream {
     const backoffMs = computeBackoffMs(this.#refreshFailures, WEBSOCKET_RECONNECT_BASE_MS, WEBSOCKET_RECONNECT_MAX_MS)
     const delayMs = Math.max(WEBSOCKET_RECONNECT_BASE_MS, Math.min(backoffMs, expiresAt - Date.now()))
     this.#log.debug(
-      `retrying event stream refresh in ${Math.round(delayMs / MS_PER_SECOND)}s; keeping the live socket`,
+      `WebSocket refresh retrying in ${Math.round(delayMs / MS_PER_SECOND)}s; keeping the live socket`,
     )
     this.#connectReason = 'refresh'
     this.#reconnectTimer = setTimeout(() => {
@@ -828,7 +882,14 @@ export class EventStream {
     this.#isConnecting = false
     this.#noteDisconnect()
     this.#clearExpiryTimer()
-    this.#log.debug(`event stream closed with code ${code}`)
+    // How long the connection lasted, when it opened at all.
+    const after = this.#liveSince === null ? '' : ` after ${formatDuration(Date.now() - this.#liveSince)}`
+    this.#logOutage(
+      'info',
+      code === 1000
+        ? `WebSocket closed normally by remote${after}`
+        : `WebSocket closed: ${code} (${CLOSE_CODES[code] ?? 'unknown'})${after}`,
+    )
     // Drop path owns the next connect. Cancel a pending proactive refresh or
     // refresh-retry so neither can race the backoff into a second socket.
     if (this.#refreshTimer) {
@@ -865,16 +926,15 @@ export class EventStream {
       this.#hasGivenUp = true
       this.#giveUpCount++
 
-      // Debug only: the circuit breaker (and Health, when enabled) already
-      // announce the outage at default log levels. Notify the platform once per
-      // give-up episode so it can lean on polling without repeating this every
-      // recovery cycle.
-      const summary = 'Alarm.com event stream unavailable; falling back to polling. '
-        + `Will retry in ${Math.round(WEBSOCKET_RECOVERY_INTERVAL_MS / MS_PER_MINUTE)} minutes.`
-
-      this.#log.debug(summary)
+      // Once per outage, like the platform notification: a long outage gives
+      // up again every recovery interval, and the first line already said so.
+      const message = `WebSocket unavailable after ${WEBSOCKET_MAX_FAILURES} attempts: `
+        + `trying again in ${Math.round(WEBSOCKET_RECOVERY_INTERVAL_MS / MS_PER_MINUTE)} minutes`
       if (this.#giveUpCount === 1) {
+        this.#log.warn(message)
         this.#notify('unavailable', this.#onUnavailable)
+      } else {
+        this.#log.debug(message)
       }
 
       this.#scheduleRecovery()
@@ -887,7 +947,11 @@ export class EventStream {
       WEBSOCKET_RECONNECT_MAX_MS,
     )
 
-    this.#log.debug(`reconnecting to the event stream in ${Math.round(delayMs / MS_PER_SECOND)}s`)
+    this.#logOutage(
+      'info',
+      `WebSocket reconnecting in ${Math.round(delayMs / MS_PER_SECOND)}s `
+        + `(${this.#consecutiveFailures}/${WEBSOCKET_MAX_FAILURES})`,
+    )
 
     // Failure reconnects are outages, not proactive refreshes — even when the
     // attempt that failed began as a refresh cutover.
@@ -912,12 +976,8 @@ export class EventStream {
       if (this.#isStopped) {
         return
       }
-      const message = 'Retrying the Alarm.com event stream after a prior give-up'
-      if (this.#giveUpCount <= 1) {
-        this.#log.info(message)
-      } else {
-        this.#log.debug(message)
-      }
+      // Debug: whether it worked is what matters, and the ready line says so.
+      this.#log.debug('WebSocket retrying after giving up')
       this.#consecutiveFailures = 0
       this.#connectReason = 'drop'
       void this.#connect()
@@ -931,7 +991,7 @@ export class EventStream {
     try {
       event = JSON.parse(decodeFrame(data)) as AlarmComEvent
     } catch {
-      this.#log.debug('discarding an unparseable event stream frame')
+      this.#log.debug('Failed to parse WebSocket message; discarding it')
       return
     }
 
@@ -953,7 +1013,7 @@ export class EventStream {
     // the call whether or not the line is ever written. `isDebugEnabled` exists
     // for exactly this, and the hottest path was the one place not using it.
     if (this.#log.isDebugEnabled) {
-      this.#log.debug(`event type ${event.EventType} for device ${deviceResourceId}`)
+      this.#log.debug(`WebSocket event type ${event.EventType} for device ${deviceResourceId}`)
     }
 
     this.#notify(

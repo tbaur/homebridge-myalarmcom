@@ -34,4 +34,13 @@ export declare function failureLogLevel(error: unknown): 'debug' | 'error';
  * error is keyed on its name and message, which is all it has.
  */
 export declare function failureSignature(error: unknown): string;
+/**
+ * A failure as a few words for a line people read at default log levels.
+ *
+ * The full message names the URL, a request tag and the duration. That detail
+ * belongs on the debug line next to it, not in a line meant to be scanned. An
+ * open circuit breaker is described by what it means: its own message names a
+ * UTC reset time, which reads as a wrong clock in a log written in local time.
+ */
+export declare function shortFailureReason(error: unknown): string;
 //# sourceMappingURL=failure-log-level.d.ts.map

@@ -318,7 +318,7 @@ export class AlarmComClient {
   }
 
   /**
-   * Surface circuit-breaker transitions as bare `from -> to` lines.
+   * Surface circuit-breaker transitions, saying what they mean first.
    *
    * Only the edges into and out of "unavailable" are loud. During an outage the
    * breaker necessarily flaps OPEN -> HALF_OPEN -> OPEN once per poll cycle as
@@ -327,21 +327,20 @@ export class AlarmComClient {
    * scrolling to understand the outage, burying the one line that explains it.
    */
   #logCircuitTransition(from: CircuitState, to: CircuitState): void {
-    const message = `Circuit breaker ${from} -> ${to}`
-
+    // Each line is written out whole so the docs test can find the text people search for.
     if (to === CircuitState.OPEN && !this.#hasReportedCircuitOpen) {
       this.#hasReportedCircuitOpen = true
-      this.#log.warn(message)
+      this.#log.warn(`Alarm.com requests failing (Circuit Breaker ${from} -> ${to})`)
       return
     }
 
     if (to === CircuitState.CLOSED && this.#hasReportedCircuitOpen) {
       this.#hasReportedCircuitOpen = false
-      this.#log.info(message)
+      this.#log.info(`Alarm.com requests successful (Circuit Breaker ${from} -> ${to})`)
       return
     }
 
-    this.#log.debug(message)
+    this.#log.debug(`Circuit Breaker ${from} -> ${to}`)
   }
 
   /**
