@@ -65,7 +65,16 @@ function isCookieValue(value) {
     }
     return true;
 }
-function readRequiredString(value, field, report) {
+/**
+ * Read a required text setting, without spaces at either end.
+ *
+ * A secret that had spaces removed gets a warning. Trimming has always applied,
+ * so an install with a stray space in its saved password signs in, and sending
+ * the password as written would break it on upgrade and count a refused sign-in
+ * against the account. The warning is for the rarer password that really starts
+ * or ends with a space, which Alarm.com then refuses with no other clue.
+ */
+function readRequiredString(value, field, report, options = {}) {
     if (typeof value !== 'string' || value.trim().length === 0) {
         report.errors.push(`"${field}" is required in the ${settings_1.PLATFORM_NAME} platform config`);
         return '';
@@ -74,6 +83,10 @@ function readRequiredString(value, field, report) {
     if (trimmed.length > MAX_CONFIG_STRING_LENGTH) {
         report.errors.push(`"${field}" is longer than ${MAX_CONFIG_STRING_LENGTH} characters; check for a paste error`);
         return '';
+    }
+    if (options.isSecret === true && trimmed !== value) {
+        report.warnings.push(`"${field}" starts or ends with a space, which is removed before signing in. `
+            + 'If Alarm.com rejects the sign-in and your password really has a space there, this plugin cannot use it.');
     }
     return trimmed;
 }
@@ -232,7 +245,7 @@ function validateConfig(raw) {
     const { warnings } = report;
     const config = {
         username: readRequiredString(raw.username, 'username', report),
-        password: readRequiredString(raw.password, 'password', report),
+        password: readRequiredString(raw.password, 'password', report, { isSecret: true }),
         twoFactorAuthenticationId: parseMfaCookie(raw.twoFactorAuthenticationId, report),
         pollIntervalSeconds: clampToRange(raw.pollIntervalSeconds, {
             field: 'pollIntervalSeconds',
