@@ -300,6 +300,7 @@ describe('staying up to date after discovery', () => {
     const { CONTACT_NOT_DETECTED } = api.hap.Characteristic.ContactSensorState
 
     pushEvent(DOOR_OPENED)
+    const pushedAt = Date.now()
     // Alarm.com catches up just before the last follow-up read.
     let readsWhenCaughtUp: number | null = null
     setTimeout(() => {
@@ -310,6 +311,11 @@ describe('staying up to date after discovery', () => {
     await waitFor(
       () => readsWhenCaughtUp !== null && targetedReadsOf(FRONT_DOOR).length > readsWhenCaughtUp,
       { description: 'the read sent at the end of the window', timeoutMs: 6_000 },
+    )
+    // Past the grace, when a held read would have been shown had that read not decided.
+    await waitFor(
+      () => Date.now() - pushedAt > mockPushWindowMs + mockSettleGraceMs + 300,
+      { description: 'the grace to pass', timeoutMs: 8_000 },
     )
 
     expect(contactStateOf('Front Door')).toBe(CONTACT_NOT_DETECTED)

@@ -296,7 +296,7 @@ export declare const PUSH_CONFIRM_WINDOW_MS: number;
  * How long after {@link PUSH_CONFIRM_WINDOW_MS} a held read is shown anyway.
  *
  * The last follow-up read is sent as the window ends and decides. Only if that
- * read never arrives, because Alarm.com cannot be reached, is the latest read
+ * read never arrives or is slow, because Alarm.com cannot be reached, is the latest read
  * held during the window shown instead. Ending the wait at the window itself
  * raced that last read and skipped it.
  */

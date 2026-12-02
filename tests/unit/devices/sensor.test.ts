@@ -624,7 +624,6 @@ describe('SensorAccessory', () => {
         expect(messagesAt(log, 'warn')).toEqual([])
       })
 
-      // The last follow-up read can fail; the latest held read must still win.
       // The read sent at the end of the window can fail; the latest held read must still win.
       it('shows the latest held read when no read arrives after the window', () => {
         const accessory = mount(door, 'contact')

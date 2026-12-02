@@ -89,9 +89,10 @@ export class SensorAccessory {
   /** Set while the latest read's `state` and `openClosedStatus` disagree. */
   #isDisputed = false
   /**
-   * The state a push event showed, until a read agrees with it or
-   * {@link PUSH_CONFIRM_WINDOW_MS} has passed. Alarm.com's API lags its event
-   * stream, so a read soon after an event can still report the old state.
+   * The state a push event showed, until a read agrees with it, a read after
+   * {@link PUSH_CONFIRM_WINDOW_MS} decides, or {@link PUSH_SETTLE_GRACE_MS}
+   * more has passed with no such read. Alarm.com's API lags its event stream,
+   * so a read soon after an event can still report the old state.
    */
   #pushed: PushedState | null = null
   /** The latest read held back while {@link #pushed} waits, applied when the wait ends. */
@@ -350,7 +351,7 @@ export class SensorAccessory {
     this.#logChange.report(this.#name, toImmediateSensorLabel(this.#kind, isTriggered))
   }
 
-  /** Wait for a read that agrees with a push event, for at most the window. */
+  /** Wait for a read that agrees with a push event, for at most the window plus the grace. */
   #startPush(isTriggered: boolean, before: boolean | null): void {
     this.#endPush()
     const pushed: PushedState = { isTriggered, before, at: Date.now() }
