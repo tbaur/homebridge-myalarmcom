@@ -236,6 +236,26 @@ describe('discovering an Alarm.com account', () => {
     expect(api.updated).toContain(cached)
   })
 
+  // Homebridge saves the whole cache file on each call, so one discovery makes one call.
+  it('writes every restored accessory back to the cache in one call', async () => {
+    const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    const devices = [
+      { deviceId: '1234567-1', name: 'Front Door' },
+      { deviceId: '1234567-2', name: 'Kitchen Window' },
+    ]
+    for (const { deviceId, name } of devices) {
+      const cached = new api.platformAccessory(name, api.hap.uuid.generate(`myalarmcom-${deviceId}`))
+      cached.context = { deviceId, kind: 'contact', displayName: name }
+      platform.configureAccessory(cached as never)
+    }
+
+    api.emit('didFinishLaunching')
+    await waitForDiscovery()
+
+    expect(api.updateCalls).toBe(1)
+    expect(api.updated.map((accessory) => accessory.displayName).sort()).toEqual(['Front Door', 'Kitchen Window'])
+  })
+
   it('unregisters an accessory for a device that is no longer on the account', async () => {
     const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
     const stale = new api.platformAccessory('Old Garage Door', api.hap.uuid.generate('myalarmcom-1234567-3'))

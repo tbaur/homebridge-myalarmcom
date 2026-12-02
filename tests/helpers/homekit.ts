@@ -148,6 +148,8 @@ export class FakeHomebridgeApi extends EventEmitter {
 
   readonly registered: FakePlatformAccessory[] = []
   readonly unregistered: FakePlatformAccessory[] = []
+  /** How many times the cache was written back, since each call saves the whole file. */
+  updateCalls = 0
   readonly updated: FakePlatformAccessory[] = []
 
   registerPlatformAccessories(
@@ -167,6 +169,7 @@ export class FakeHomebridgeApi extends EventEmitter {
   }
 
   updatePlatformAccessories(accessories: FakePlatformAccessory[]): void {
+    this.updateCalls++
     this.updated.push(...accessories)
   }
 

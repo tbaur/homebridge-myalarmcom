@@ -142,6 +142,14 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   /** Absent unless `pagerdutySignals` is on. Nothing touches the store while it is absent. */
   readonly #signals: AlarmComSignals | undefined
   readonly #cachedAccessories = new Map<string, PlatformAccessory>()
+  /**
+   * Cached accessories changed during this discovery, written back in one call.
+   *
+   * Homebridge saves its whole accessory cache to disk on every update call,
+   * so updating each device on its own wrote the file once per device, every
+   * hour.
+   */
+  readonly #pendingCacheWrites = new Set<PlatformAccessory>()
   readonly #partitions = new Map<string, PartitionAccessory>()
   /** How many partitions Alarm.com lists for the system, ignored ones included. */
   #listedPartitionCount = 0
@@ -653,6 +661,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
       reached ||= sensorIds.length > 0
     } finally {
+      this.#flushCacheWrites()
       this.#unreadPartitionIds = new Set(partitionIds.filter((id) => !readPartitions.has(id)))
       this.#unreadSensorIds = new Set(sensorIds.filter((id) => !readSensors.has(id)))
       this.#recordDeviceSignals({
@@ -683,6 +692,16 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     )
   }
 
+  /** Write back every cached accessory this discovery changed, in one call. */
+  #flushCacheWrites(): void {
+    if (this.#pendingCacheWrites.size === 0) {
+      return
+    }
+    const accessories = [...this.#pendingCacheWrites]
+    this.#pendingCacheWrites.clear()
+    this.api.updatePlatformAccessories(accessories)
+  }
+
   /** Find or create the accessory for a device, restoring from cache if present. */
   #resolveAccessory(
     deviceId: string,
@@ -694,7 +713,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
 
     if (cached) {
       cached.context = { ...cached.context, ...context }
-      this.api.updatePlatformAccessories([cached])
+      this.#pendingCacheWrites.add(cached)
       return { accessory: cached, isNew: false }
     }
 
