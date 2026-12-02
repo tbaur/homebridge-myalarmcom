@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.4](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.3...v2.2.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* log WebSocket outages clearly and resume push updates sooner ([d023e19](https://github.com/tbaur/homebridge-myalarmcom/commit/d023e19e02caf19107181a00fa5da26884a183ac))
+
 ## [2.2.3](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.2...v2.2.3) (2026-12-02)
 
 
