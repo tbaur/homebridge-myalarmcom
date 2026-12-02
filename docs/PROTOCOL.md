@@ -286,9 +286,16 @@ When a door is opened and closed quickly, Alarm.com sends one `100` frame. The r
 Three contact events are therefore decoded and published immediately, ahead of the confirming read: `0`, `15`, and `100`. This is deliberately the narrowest exception that solves the problem:
 
 - It applies only to devices discovery identified as contact sensors, never to a type claimed by the frame. The same numeric codes are not assumed to mean the same thing elsewhere, so a `100` from a motion sensor is still treated as an opaque hint.
-- The re-read still runs and still wins. A wrong guess self-corrects within seconds instead of persisting, which is what makes the exception acceptable at all.
+- The re-reads still run. If Alarm.com still disagrees a minute after the event, its reading wins, so a wrong guess cannot persist. That is what makes the exception acceptable at all.
+- A frame whose own `openClosedStatusWord` contradicts its type is not decoded.
 - Every other event type is unchanged and takes the re-read-only path.
 
 Sustained changes never depended on this: a door left open reports `Open` on the re-read regardless.
+
+### The API lags the event stream
+
+**Verified.** A contact's close arrived as a push frame at once, but the API still read the contact as open one second later and seven seconds later, and read it as closed within about a minute. A second test showed the same pattern. The re-read straight after a frame can therefore report the state from before the event.
+
+So a pushed contact state is not undone by a read that disagrees with it for up to a minute. The plugin reads the contact again about 2, 5, 10, 20, 40 and 60 seconds after the event, and stops as soon as a read agrees. The read sent as the minute ends decides: if it still disagrees, it wins and the plugin logs a warning. If that read never arrives or is slow, the latest read is shown 15 seconds later instead. A later frame for that contact that cannot be decoded ends the wait at once, so the next read decides. Letting the first read win showed a door that had just shut as open until the next poll.
 
 `QstringForExtraData` can contain account detail and is never logged raw.

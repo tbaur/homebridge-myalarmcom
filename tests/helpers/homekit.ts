@@ -23,6 +23,7 @@ import {
 } from '@homebridge/hap-nodejs'
 import type { API, Logging, PlatformAccessory } from 'homebridge'
 import type { MyAlarmComPlatform } from '../../src/platform'
+import { DEBUG_PREFIX } from '../../src/utils/logger'
 
 /** The shape accessories rely on when asking for a service by type. */
 type ServiceConstructor = { UUID: string } & (new (displayName?: string, subtype?: string) => Service)
@@ -213,7 +214,13 @@ export function createHomebridgeLogging(): RecordingLogging {
   log.debug = (message: string, ...parameters: unknown[]) => {
     debugMessages.push(append(message, parameters))
   }
+  // The plugin writes its debug lines at info, marked, so Homebridge shows them
+  // without Debug Mode. Recorded as debug, which is what they are.
   log.info = (message: string, ...parameters: unknown[]) => {
+    if (message.startsWith(DEBUG_PREFIX)) {
+      debugMessages.push(append(message.slice(DEBUG_PREFIX.length), parameters))
+      return
+    }
     infoMessages.push(append(message, parameters))
   }
   log.warn = (message: string, ...parameters: unknown[]) => {

@@ -19,7 +19,7 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.REFRESH_DEBOUNCE_MS = exports.MAX_RETRY_BACKOFF_MS = exports.MAX_API_RETRY_ATTEMPTS = exports.INITIAL_DISCOVERY_RETRY_MAX_MS = exports.INITIAL_DISCOVERY_RETRY_BASE_MS = exports.STALE_STATE_MIN_MS = exports.POLL_FAILURE_WARN_THRESHOLD = exports.POLL_CYCLE_DEADLINE_MS = exports.MAX_LOGIN_FLOOR_WAIT_MS = exports.KEEPALIVE_INTERVAL_MS = exports.MIN_DIAGNOSTICS_INTERVAL_SEC = exports.MAX_DIAGNOSTICS_INTERVAL_SEC = exports.MAX_AUTH_INTERVAL_MIN = exports.DEFAULT_AUTH_INTERVAL_MIN = exports.MIN_AUTH_INTERVAL_MIN = exports.MAX_POLL_INTERVAL_SEC = exports.DEFAULT_POLL_INTERVAL_SEC = exports.MIN_POLL_INTERVAL_SEC = exports.KEEPALIVE_REQUEST_TIMEOUT_MS = exports.LOGIN_REQUEST_TIMEOUT_MS = exports.PARTITION_COMMAND_TIMEOUT_MS = exports.DEFAULT_REQUEST_TIMEOUT_MS = exports.MAX_IDS_PER_REQUEST = exports.CSRF_HEADER_NAME = exports.CSRF_COOKIE_NAME = exports.MFA_COOKIE_NAME = exports.EVENT_FIELD_SENTINEL = exports.IS_FROM_NEW_SITE_FIELD = exports.PASSWORD_FIELD = exports.USERNAME_FIELD = exports.LOGIN_FORM_FIELDS = exports.REQUEST_CONTENT_TYPE = exports.JSON_API_ACCEPT = exports.HOME_REFERER = exports.WEBSOCKET_TOKEN_URL = exports.SENSORS_URL = exports.PARTITIONS_URL = exports.SYSTEM_URL = exports.KEEPALIVE_URL = exports.IDENTITIES_URL = exports.LOGIN_POST_URL = exports.LOGIN_PAGE_URL = exports.ALLOWED_API_ORIGIN = exports.BASE_URL = exports.MS_PER_MINUTE = exports.MS_PER_SECOND = exports.MANUFACTURER = exports.UUID_PREFIX = exports.PLATFORM_NAME = exports.PLUGIN_NAME = void 0;
-exports.WEBSOCKET_TOKEN_LIFETIME_MS = exports.WEBSOCKET_REFRESH_JITTER_MS = exports.WEBSOCKET_REFRESH_INTERVAL_MS = exports.WEBSOCKET_RECOVERY_INTERVAL_MS = exports.WEBSOCKET_MAX_FAILURES = exports.WEBSOCKET_RECONNECT_MAX_MS = exports.WEBSOCKET_RECONNECT_BASE_MS = exports.WEBSOCKET_HANDSHAKE_TIMEOUT_MS = exports.ALARM_COM_APEX_HOST = exports.WEBSOCKET_HOST_SUFFIX = exports.DEFAULT_WEBSOCKET_ENDPOINT = exports.REDISCOVERY_INTERVAL_MS = exports.REMOVAL_CONFIRM_MS = exports.PARTITION_COMMAND_DEADLINE_MS = exports.PARTITION_TARGET_SETTLE_MS = exports.TRANSIENT_HINT_RESET_MS = void 0;
+exports.WEBSOCKET_TOKEN_LIFETIME_MS = exports.WEBSOCKET_REFRESH_JITTER_MS = exports.WEBSOCKET_REFRESH_INTERVAL_MS = exports.WEBSOCKET_RECOVERY_INTERVAL_MS = exports.WEBSOCKET_MAX_FAILURES = exports.WEBSOCKET_RECONNECT_MAX_MS = exports.WEBSOCKET_RECONNECT_BASE_MS = exports.WEBSOCKET_HANDSHAKE_TIMEOUT_MS = exports.ALARM_COM_APEX_HOST = exports.WEBSOCKET_HOST_SUFFIX = exports.DEFAULT_WEBSOCKET_ENDPOINT = exports.REDISCOVERY_INTERVAL_MS = exports.REMOVAL_CONFIRM_MS = exports.PARTITION_COMMAND_DEADLINE_MS = exports.PARTITION_TARGET_SETTLE_MS = exports.PUSH_FOLLOW_UP_DELAYS_MS = exports.PUSH_SETTLE_GRACE_MS = exports.PUSH_CONFIRM_WINDOW_MS = exports.TRANSIENT_HINT_RESET_MS = void 0;
 /** Name used to register the plugin with Homebridge (must match package.json name). */
 exports.PLUGIN_NAME = 'homebridge-myalarmcom';
 /** Platform identifier referenced in the user's Homebridge config. */
@@ -302,6 +302,33 @@ exports.REFRESH_DEBOUNCE_MS = 750;
  * in HomeKit until the next poll — which at the maximum poll interval is a day.
  */
 exports.TRANSIENT_HINT_RESET_MS = 10 * exports.MS_PER_SECOND;
+/**
+ * How long a contact state from the event stream stands against reads that
+ * disagree with it.
+ *
+ * Verified live: Alarm.com's API lags its event stream. A contact's close was
+ * pushed at once, but the API still read it as open one second and seven
+ * seconds later, and read it as closed within about a minute. Letting the read
+ * win put the tile back to "open" for that minute. Past this window, a read
+ * that still disagrees wins, with a warning.
+ */
+exports.PUSH_CONFIRM_WINDOW_MS = 60 * exports.MS_PER_SECOND;
+/**
+ * How long after {@link PUSH_CONFIRM_WINDOW_MS} a held read is shown anyway.
+ *
+ * The last follow-up read is sent as the window ends and decides. Only if that
+ * read never arrives or is slow, because Alarm.com cannot be reached, is the latest read
+ * held during the window shown instead. Ending the wait at the window itself
+ * raced that last read and skipped it.
+ */
+exports.PUSH_SETTLE_GRACE_MS = 15 * exports.MS_PER_SECOND;
+/**
+ * Gaps between the reads that follow a contact's push event, until Alarm.com's
+ * API agrees with it. The reads land about 2, 5, 10, 20, 40 and 60 seconds
+ * after the event, so the last one falls just after
+ * {@link PUSH_CONFIRM_WINDOW_MS} and settles any disagreement.
+ */
+exports.PUSH_FOLLOW_UP_DELAYS_MS = [2, 3, 5, 10, 20, 20].map((seconds) => seconds * exports.MS_PER_SECOND);
 /**
  * How long HomeKit may show a requested arming state before it is abandoned.
  *

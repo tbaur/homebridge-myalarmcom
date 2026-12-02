@@ -34,10 +34,9 @@ The most useful log comes from setting both of these in the plugin config, resta
 
 ```json
 { "debug": true, "diagnosticsInterval": 300 }
-
-DEBUG lines also require Homebridge Debug Mode (the -D flag, or
-Settings -> Homebridge Debug Mode in the UI). Both changes need a restart.
 ```
+
+Debug lines appear in the normal log, marked `[debug]`. Homebridge Debug Mode is not needed. Both changes need a restart.
 
 Then include the `Health:` lines and the surrounding output. How to read that line: [docs/README-DETAILED.md](../../docs/README-DETAILED.md#reading-a-health-line).
 

@@ -73,7 +73,7 @@ Lights, locks, thermostats, garage door openers, cameras and doorbells are not s
 | `ignoredDeviceIds` | `[]` | Alarm.com device IDs to leave out of HomeKit. |
 | `diagnosticsInterval` | `0` | Seconds between health lines in the log. `0` is off. |
 | `pagerdutySignals` | `false` | Send alarm, smoke, sign-in and outage conditions to homebridge-pagerduty. |
-| `debug` | `false` | Verbose logging. Also needs Homebridge Debug Mode. |
+| `debug` | `false` | Verbose logging, marked `[debug]`. Does not need Homebridge Debug Mode. |
 
 What each option means in practice, and how bad values are handled: [configuration details](docs/README-DETAILED.md#configuration-details).
 

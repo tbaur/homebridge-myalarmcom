@@ -39,7 +39,7 @@ export declare class DiagnosticsReporter {
      *
      * The INFO start line waits until after discovery so it is not a wall of
      * zeros. A permanent boot failure still needs a config echo for bug reports;
-     * that lands here at debug (requires Homebridge `-D` plus `debug: true`).
+     * that lands here at debug (needs `debug: true`).
      */
     noteBootFailure(): void;
     /** Clear the heartbeat and emit the shutdown snapshot. Idempotent. */
