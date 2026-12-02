@@ -1131,28 +1131,44 @@ class MyAlarmComPlatform {
         for (const [deviceId, sensor] of this.#sensors) {
             visit(deviceId, sensor);
         }
+        this.#announceStaleness(stale, total);
+    }
+    /**
+     * Say when Alarm.com stops or starts being read, and which devices it leaves out.
+     *
+     * No cause here: when requests fail, the circuit breaker's line says so,
+     * and every failure's full error is on a debug line.
+     */
+    #announceStaleness(stale, total) {
         const wasStale = this.#isStateStale;
         const wasConnectivityLost = this.#isConnectivityLost;
         this.#isStateStale = stale.length > 0;
         const isEveryDeviceStale = this.#isStateStale && stale.length === total;
-        // No cause here: when requests fail, the circuit breaker's line says so,
-        // and every failure's full error is on a debug line.
+        const warnOfMissing = () => {
+            const minutes = Math.round(Math.max(...stale.map((entry) => entry.ageMs)) / settings_1.MS_PER_MINUTE);
+            const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ');
+            this.#log.warn(`Alarm.com has not returned ${names} for ${minutes} minutes`);
+        };
         if (isEveryDeviceStale && !wasConnectivityLost) {
             // Also when only some devices had gone stale before: losing the rest is
             // the outage itself, and deserves its own line.
             this.#isConnectivityLost = true;
             this.#log.warn('Alarm.com cloud connectivity lost');
         }
+        else if (wasConnectivityLost && !isEveryDeviceStale) {
+            // Reads work again. Any device still left out gets its own line, or the
+            // log's last word would stay "lost" while polling works.
+            this.#isConnectivityLost = false;
+            this.#log.info('Alarm.com cloud connectivity restored');
+            if (this.#isStateStale) {
+                warnOfMissing();
+            }
+        }
         else if (!wasStale && this.#isStateStale && !isEveryDeviceStale) {
-            const minutes = Math.round(Math.max(...stale.map((entry) => entry.ageMs)) / settings_1.MS_PER_MINUTE);
-            const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ');
-            this.#log.warn(`Alarm.com has not returned ${names} for ${minutes} minutes`);
+            warnOfMissing();
         }
         else if (wasStale && !this.#isStateStale) {
-            this.#isConnectivityLost = false;
-            this.#log.info(wasConnectivityLost
-                ? 'Alarm.com cloud connectivity restored'
-                : 'Alarm.com returns every device again');
+            this.#log.info('Alarm.com returns every device again');
         }
     }
     /** Mark every published device stale, when no further read will come. */

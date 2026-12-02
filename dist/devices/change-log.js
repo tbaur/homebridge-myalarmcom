@@ -73,6 +73,8 @@ function createChangeLogger(log) {
             lastLabel = label;
             if (isChange) {
                 log.info(`${name}: ${label} (${source()})`);
+                // One push accounts for one change.
+                lastPush = null;
             }
             else if (log.isDebugEnabled) {
                 log.debug(`${name}: ${label} (${source()})`);

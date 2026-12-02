@@ -4,9 +4,9 @@
  * Licensed under the Apache License, Version 2.0
  * See LICENSE file for full license text
  *
- * Change lines name where a change came from. A read soon after a push event
- * speaks for the event, because the stream only says that a device changed
- * and the read is what finds the new state.
+ * Change lines name where a change came from. The first change a read finds
+ * soon after a push event speaks for the event, because the stream only says
+ * that a device changed and the read is what finds the new state.
  */
 
 import { createChangeLogger, measureDelivery } from '../../../src/devices/change-log'
@@ -67,6 +67,22 @@ describe('createChangeLogger', () => {
     changes.report('Zone One', 'Open')
 
     expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Alarm.com | Delivery: 820ms)'])
+  })
+
+  // A later change inside the window was not pushed, and the event's delivery time is not its own.
+  it('credits a push with one change only', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Idle')
+
+    changes.notePush(820)
+    changes.report('Zone One', 'Activated')
+    jest.advanceTimersByTime(30_000)
+    changes.report('Zone One', 'Idle')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Activated (Alarm.com | Delivery: 820ms)',
+      'Zone One: Idle (Plugin poll)',
+    ])
   })
 
   it('goes back to the poll once the push is older than the window', () => {

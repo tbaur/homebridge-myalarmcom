@@ -28,6 +28,7 @@ import {
   WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
   WEBSOCKET_REFRESH_JITTER_MS,
+  WEBSOCKET_STABLE_AFTER_MS,
   WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../settings'
 import type { EventStreamToken } from '../types/alarm'
@@ -154,7 +155,7 @@ export class EventStream {
   /** True after giving up until a recovery attempt succeeds. */
   #hasGivenUp = false
   /**
-   * Give-up cycles since the last successful connection.
+   * Give-up cycles since the last connection that lasted.
    *
    * Each recovery cycle resets the failure counters, so without this a
    * prolonged Alarm.com outage re-emitted the whole "gave up, falling back to
@@ -168,7 +169,7 @@ export class EventStream {
    * the one the plugin polls, so it tells the stream when it answers again.
    */
   #lastFailure: 'token' | 'socket' | null = null
-  /** Whether {@link retryAfterApiRecovery} has retried since the last connection. */
+  /** Whether {@link retryAfterApiRecovery} has retried since the last connection that lasted. */
   #hasRetriedAfterApiRecovery = false
   #lastEventAt: number | null = null
   /** When the live socket opened, which is about when its token was issued. */
@@ -338,6 +339,7 @@ export class EventStream {
     // Only a refresh that kept failing lets the token run out, so this is the
     // first sign of an outage on the stream.
     this.#log.warn('WebSocket token expired: reconnecting')
+    this.#forgetFailuresIfLasted()
     // Supersedes a refresh still fetching its token or opening its candidate.
     this.#connectGeneration++
     this.#isConnecting = false
@@ -783,6 +785,24 @@ export class EventStream {
   }
 
   /**
+   * Forget earlier failures once the live socket has lasted
+   * {@link WEBSOCKET_STABLE_AFTER_MS}.
+   *
+   * Checked when the live socket is lost or replaced, rather than when it
+   * opens. A socket that Alarm.com accepts and closes at once must keep
+   * counting toward a give-up, or it reconnects forever at the first backoff.
+   */
+  #forgetFailuresIfLasted(): void {
+    if (this.#liveSince === null || Date.now() - this.#liveSince < WEBSOCKET_STABLE_AFTER_MS) {
+      return
+    }
+    this.#consecutiveFailures = 0
+    this.#giveUpCount = 0
+    this.#lastFailure = null
+    this.#hasRetriedAfterApiRecovery = false
+  }
+
+  /**
    * Log a line about losing or regaining the stream, at `level` until the
    * stream has given up once.
    *
@@ -818,13 +838,11 @@ export class EventStream {
 
   #handleOpen(): void {
     this.#isConnecting = false
+    // On a refresh, the socket being replaced is still the live one here.
+    this.#forgetFailuresIfLasted()
     this.#liveSince = Date.now()
     this.#refreshFailures = 0
     this.#armExpiryTimer()
-    this.#consecutiveFailures = 0
-    this.#giveUpCount = 0
-    this.#lastFailure = null
-    this.#hasRetriedAfterApiRecovery = false
     this.#disconnectedAt = null
 
     const reason = this.#connectReason
@@ -836,6 +854,11 @@ export class EventStream {
       // Scheduled token refresh — routine, not an outage. It happens every few
       // minutes, so a line at info for each one would bury everything else.
       this.#log.debug('WebSocket refreshed')
+    } else if (this.#giveUpCount > 0 && this.#consecutiveFailures > 0) {
+      // After a give-up, a socket that opens and closes at once opens on every
+      // attempt. Only the first attempt of each recovery cycle is shown, like
+      // the rest of that cycle.
+      this.#log.debug('WebSocket authenticated and ready')
     } else {
       // The first connection, or the end of a drop. The drop itself was
       // logged when it happened, so this line closes the pair.
@@ -923,6 +946,7 @@ export class EventStream {
     if (this.#isStopped) {
       return
     }
+    this.#forgetFailuresIfLasted()
     this.#isConnecting = false
     this.#noteDisconnect()
     this.#clearExpiryTimer()

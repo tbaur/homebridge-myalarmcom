@@ -60,7 +60,7 @@ Zone One: Closed (Plugin poll)
 Alarm Panel: Armed Stay (HomeKit | 18.4s, accepted)
 ```
 
-- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or a read within a minute of a push found it. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival. It is left out when that time is missing, negative or over a minute.
+- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or it is the first change a read found within a minute of a push. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival. It is left out when that time is missing, negative or over a minute.
 - `Plugin poll`: a regular read found the change, with no push before it.
 - `HomeKit`: an arm or disarm sent from HomeKit. The time runs from sending the request to Alarm.com accepting it. Accepted is not confirmed: the reads that follow show what the panel did.
 
@@ -130,7 +130,7 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
 - **`did not reach <state>`.** The panel ended up somewhere other than the requested state, usually because of an open zone or a keypad abort. The tile shows the panel's real state.
 - **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again.
 - **`could not reach <state>`.** The request was refused, or never sent. The line says which.
-- **`Alarm.com cloud connectivity lost`.** No device has been read for long enough to trust, so HomeKit shows the panel and sensors as not responding. The lines before it usually say why. With `debug` on, each failed read's full error is on a `Poll failed` line. `Alarm.com cloud connectivity restored` follows when a read works again.
+- **`Alarm.com cloud connectivity lost`.** No device has been read for long enough to trust, so HomeKit shows the panel and sensors as not responding. The lines before it usually say why. With `debug` on, each failed read's full error is on a `Poll failed` line. `Alarm.com cloud connectivity restored` follows when a read works again, with a line naming any device Alarm.com still leaves out.
 - **`Alarm.com has not returned <names> for N minutes`.** Alarm.com answered but left those devices out, so HomeKit shows them as not responding. `Alarm.com returns every device again` follows when it includes them.
 - **`Alarm.com requests failing (Circuit Breaker CLOSED -> OPEN)`.** Requests failed repeatedly, so the plugin refuses them locally for 30 seconds at a time until Alarm.com answers again. `Alarm.com requests successful (Circuit Breaker HALF_OPEN -> CLOSED)` follows when it does.
 - **`WebSocket closed`**, **`WebSocket error`**, **`WebSocket connection timeout`**, **`WebSocket token expired`** or **`Failed to create WebSocket`.** Push updates stopped. The plugin reconnects on its own (`WebSocket reconnecting in Ns`) and logs `WebSocket authenticated and ready` when they work again. Polling keeps HomeKit current in the meantime. An occasional drop is normal.

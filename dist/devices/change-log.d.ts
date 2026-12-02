@@ -35,10 +35,11 @@ export interface ChangeLogger {
     /**
      * Note that Alarm.com pushed an event for this device.
      *
-     * A change reported within {@link PUSH_CONFIRM_WINDOW_MS} of it is labelled as
-     * Alarm.com's rather than the poll's. The stream only says that a device
-     * changed, and the reads that follow are what find the new state, so those
-     * reads speak for the event.
+     * The first change reported within {@link PUSH_CONFIRM_WINDOW_MS} of it is
+     * labelled as Alarm.com's rather than the poll's. The stream only says that
+     * a device changed, and the reads that follow are what find the new state,
+     * so the first change they find speaks for the event. Later changes were not
+     * pushed, and showing the event's delivery time on them would mislead.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
      */

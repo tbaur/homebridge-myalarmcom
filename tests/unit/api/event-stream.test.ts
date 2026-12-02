@@ -17,7 +17,9 @@ import { CircuitBreakerError, ForbiddenError } from '../../../src/errors'
 import {
   DEFAULT_WEBSOCKET_ENDPOINT,
   WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+  WEBSOCKET_MAX_FAILURES,
   WEBSOCKET_RECONNECT_BASE_MS,
+  WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_RECONNECT_MAX_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
   WEBSOCKET_TOKEN_LIFETIME_MS,
@@ -257,6 +259,56 @@ describe('EventStream', () => {
         'WebSocket reconnecting in 5s (1/5)',
         'WebSocket authenticated and ready',
       ])
+    })
+
+    /**
+     * Alarm.com can accept the upgrade and close the socket at once. Forgetting
+     * failures at open would hold that loop at its first reconnect, so it would
+     * never give up and would log every round.
+     */
+    it('gives up on a socket that Alarm.com accepts and closes at once', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+
+      for (let failure = 1; failure <= WEBSOCKET_MAX_FAILURES; failure++) {
+        currentSocket().emit('close', 1008)
+        await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS * 2 ** (failure - 1))
+      }
+      currentSocket().emit('close', 1008)
+
+      expect(onUnavailable).toHaveBeenCalledTimes(1)
+      expect(messagesAt(log, 'warn')).toEqual([
+        'WebSocket unavailable after 5 attempts: trying again in 15 minutes',
+      ])
+      expect(messagesAt(log, 'info').filter((message) => (
+        message.startsWith('WebSocket reconnecting in')
+      ))).toHaveLength(WEBSOCKET_MAX_FAILURES)
+
+      // A recovery cycle that goes the same way shows only its first open.
+      const infoBefore = messagesAt(log, 'info').length
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECOVERY_INTERVAL_MS)
+      await flushConnect()
+      const retried = currentSocket()
+      retried.readyState = MockWebSocket.OPEN
+      retried.emit('open')
+      retried.emit('close', 1008)
+      await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
+
+      expect(messagesAt(log, 'info').slice(infoBefore)).toEqual(['WebSocket authenticated and ready'])
+    })
+
+    it('starts counting again once a connection has lasted', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      currentSocket().emit('close', 1006)
+      await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
+
+      await jest.advanceTimersByTimeAsync(60_000)
+      currentSocket().emit('close', 1006)
+
+      expect(messagesAt(log, 'info').filter((message) => (
+        message.startsWith('WebSocket reconnecting in')
+      ))).toEqual(['WebSocket reconnecting in 5s (1/5)', 'WebSocket reconnecting in 5s (1/5)'])
     })
 
     it('says when the remote closed the connection normally', async () => {

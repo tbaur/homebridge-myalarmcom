@@ -277,6 +277,28 @@ describe('state that has gone unread too long', () => {
     expect(log.infoMessages).not.toContain('Alarm.com cloud connectivity restored')
   })
 
+  // Otherwise the log's last word stays "lost" while polling works again.
+  it('says connectivity is restored, and names a device still left out', async () => {
+    await launch()
+    isFailing = true
+    clockOffsetMs = 6 * MINUTE_MS
+    await pollUntil(() => staleWarnings().length > 0, 'the connectivity warning')
+
+    isFailing = false
+    omittedSensorIds = ['1234567-1']
+    clockOffsetMs = 8 * MINUTE_MS
+    await pollUntil(() => log.infoMessages.includes('Alarm.com cloud connectivity restored'), 'recovery')
+
+    expect(staleWarnings()).toEqual([
+      'Alarm.com cloud connectivity lost',
+      'Alarm.com has not returned "Front Door" for 8 minutes',
+    ])
+    await expect(readPanel()).resolves.toBeDefined()
+
+    omittedSensorIds = []
+    await pollUntil(() => log.infoMessages.includes('Alarm.com returns every device again'), 'the last device')
+  })
+
   // Losing the rest of the devices is the outage itself, even after one went missing first.
   it('says connectivity was lost when the rest go stale after one device did', async () => {
     await launch()
