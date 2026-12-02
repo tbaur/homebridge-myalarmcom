@@ -8,7 +8,7 @@
  * redaction impossible to forget at an individual call site.
  */
 
-import { createScopedLogger } from '../../../src/utils/logger'
+import { createScopedLogger, DEBUG_PREFIX } from '../../../src/utils/logger'
 import { createRecordingLogger } from '../../helpers/logger'
 
 describe('createScopedLogger', () => {
@@ -36,7 +36,7 @@ describe('createScopedLogger', () => {
     log.warn('sending afg=a3f9c1e2b7d4')
     log.error('sending afg=a3f9c1e2b7d4')
 
-    for (const level of [base.debug, base.info, base.warn, base.error]) {
+    for (const level of [base.info, base.warn, base.error]) {
       expect(level).toHaveBeenCalledWith(expect.stringContaining('afg=***'))
       expect(level).not.toHaveBeenCalledWith(expect.stringContaining('a3f9c1e2b7d4'))
     }
@@ -50,12 +50,14 @@ describe('createScopedLogger', () => {
     expect(base.debug).not.toHaveBeenCalled()
   })
 
-  it('passes debug messages through when debugging is on', () => {
+  // Homebridge drops its own debug level outside Debug Mode, so the setting alone printed nothing.
+  it('writes debug messages at info, marked, when debugging is on', () => {
     const base = createRecordingLogger()
 
     createScopedLogger(base, 'api', true).debug('verbose detail')
 
-    expect(base.debug).toHaveBeenCalledWith('verbose detail')
+    expect(base.info).toHaveBeenCalledWith(`${DEBUG_PREFIX}verbose detail`)
+    expect(base.debug).not.toHaveBeenCalled()
   })
 
   it('forwards additional parameters, preserving detail that is not sensitive', () => {
@@ -81,7 +83,7 @@ describe('createScopedLogger', () => {
       createScopedLogger(base, 'api', true)
         .debug('cookie header is', 'afg=a3f9c1e2b7d4; twoFactorAuthenticationId=trust-me')
 
-      const [, parameter] = base.debug.mock.calls[0] as [string, string]
+      const [, parameter] = base.info.mock.calls[0] as [string, string]
       expect(parameter).not.toContain('a3f9c1e2b7d4')
       expect(parameter).not.toContain('trust-me')
     })

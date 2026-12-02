@@ -17,6 +17,14 @@ export interface LogSink {
     warn(message: string, ...parameters: unknown[]): void;
     error(message: string, ...parameters: unknown[]): void;
 }
+/**
+ * Marks a debug line, which is written at info level.
+ *
+ * Homebridge drops its own debug level unless it runs in Debug Mode, so the
+ * plugin's `debug` setting alone used to print nothing. Writing at info with
+ * this prefix makes the setting work on its own.
+ */
+export declare const DEBUG_PREFIX = "[debug] ";
 /** A redacting logger. */
 export interface Logger extends LogSink {
     /**
@@ -38,7 +46,8 @@ export interface Logger extends LogSink {
  * @param _scope Retained for call-site documentation only (auth, events, …).
  *   Not written into the log line — Homebridge already scopes by plugin name.
  * @param isDebugEnabled When false, `debug` calls are dropped entirely rather
- *   than delegated, so verbose paths cost nothing in normal operation.
+ *   than delegated, so verbose paths cost nothing in normal operation. When
+ *   true, they are written at info level with {@link DEBUG_PREFIX}.
  */
 export declare function createScopedLogger(base: LogSink, _scope: string, isDebugEnabled: boolean): Logger;
 //# sourceMappingURL=logger.d.ts.map

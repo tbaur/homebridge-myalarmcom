@@ -44,6 +44,7 @@ import {
   PLUGIN_NAME,
   POLL_CYCLE_DEADLINE_MS,
   POLL_FAILURE_WARN_THRESHOLD,
+  PUSH_FOLLOW_UP_DELAYS_MS,
   STALE_STATE_MIN_MS,
   REDISCOVERY_INTERVAL_MS,
   REMOVAL_CONFIRM_MS,
@@ -181,6 +182,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   /** Interrupts a pending initial-discovery backoff when Homebridge shuts down. */
   #startupRetryResolve: (() => void) | null = null
   #pendingRefreshIds = new Set<string>()
+  /** The next follow-up read after a contact's push event, by device. */
+  readonly #followUpTimers = new Map<string, NodeJS.Timeout>()
   #systemId: string | null = null
   #isShuttingDown = false
   /**
@@ -967,8 +970,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * Where the event unambiguously implies a state, that state is published
    * immediately so a door opened and shut inside the refresh window still
    * registers in HomeKit. The re-read is always scheduled regardless and is
-   * authoritative, so an immediate value that turns out to be wrong is
-   * corrected within seconds instead of persisting.
+   * authoritative once it agrees, or once `PUSH_CONFIRM_WINDOW_MS` has
+   * passed, so an immediate value that turns out to be wrong cannot persist.
    */
   #handleDeviceEvent(deviceId: string, event: AlarmComEvent): void {
     const sensor = this.#sensors.get(deviceId)
@@ -980,6 +983,41 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
 
     this.#diagnostics.externalChange()
     this.requestDeviceRefresh(deviceId)
+    if (sensor?.hasUnconfirmedPush === true) {
+      this.#scheduleFollowUpRead(deviceId, 0)
+    }
+  }
+
+  /**
+   * Read a contact again after its push event until Alarm.com's API agrees.
+   *
+   * The API lags the event stream, so the read right after an event can still
+   * report the old state. The sensor holds the pushed state against such reads
+   * for a while; these reads are what let it confirm the event, or give up on
+   * it, without waiting for the next poll. A new event for the device starts
+   * the schedule again.
+   */
+  #scheduleFollowUpRead(deviceId: string, attempt: number): void {
+    const existing = this.#followUpTimers.get(deviceId)
+    if (existing) {
+      clearTimeout(existing)
+      this.#followUpTimers.delete(deviceId)
+    }
+    const delayMs = PUSH_FOLLOW_UP_DELAYS_MS[attempt]
+    if (delayMs === undefined || this.#isShuttingDown) {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      this.#followUpTimers.delete(deviceId)
+      if (this.#sensors.get(deviceId)?.hasUnconfirmedPush !== true) {
+        return
+      }
+      this.requestDeviceRefresh(deviceId)
+      this.#scheduleFollowUpRead(deviceId, attempt + 1)
+    }, delayMs)
+    timer.unref?.()
+    this.#followUpTimers.set(deviceId, timer)
   }
 
   /** Record a HomeKit-originated arming command for diagnostics. */
@@ -1460,6 +1498,10 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       this.#refreshTimer = null
     }
     this.#pendingRefreshIds.clear()
+    for (const timer of this.#followUpTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.#followUpTimers.clear()
 
     for (const sensor of this.#sensors.values()) {
       sensor.dispose()

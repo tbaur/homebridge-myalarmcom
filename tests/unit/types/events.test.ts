@@ -90,3 +90,38 @@ describe('reading an immediate state hint from an event', () => {
     },
   )
 })
+
+/**
+ * A push event now stands against disagreeing reads for a while, so a frame
+ * whose own open/closed word contradicts its type is not decoded at all.
+ */
+describe('cross-checking a frame against its own open/closed word', () => {
+  it.each([
+    ['a close', ContactEventType.CLOSED, 'openClosedStatusWord=open'],
+    ['an open', ContactEventType.OPENED, 'openClosedStatusWord=closed'],
+    ['an open-and-close', ContactEventType.OPENED_AND_CLOSED, 'openClosedStatusWord=open'],
+  ])('does not decode %s that says the opposite', (_label, EventType, QstringForExtraData) => {
+    expect(readSensorEventHint(frame({ EventType, QstringForExtraData }), 'contact')).toBeUndefined()
+  })
+
+  it('decodes a close whose word agrees', () => {
+    expect(readSensorEventHint(
+      frame({ EventType: ContactEventType.CLOSED, QstringForExtraData: 'openClosedStatusWord=closed' }),
+      'contact',
+    )).toEqual({ isTriggered: false, isTransient: false })
+  })
+
+  it('decodes an open-and-close whose word says closed, where it settles', () => {
+    expect(readSensorEventHint(
+      frame({ EventType: ContactEventType.OPENED_AND_CLOSED, QstringForExtraData: 'openClosedStatusWord=closed' }),
+      'contact',
+    )).toEqual({ isTriggered: true, isTransient: true })
+  })
+
+  it('ignores a word it does not know', () => {
+    expect(readSensorEventHint(
+      frame({ EventType: ContactEventType.CLOSED, QstringForExtraData: 'openClosedStatusWord=ajar&zone=1' }),
+      'contact',
+    )).toEqual({ isTriggered: false, isTransient: false })
+  })
+})

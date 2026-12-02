@@ -99,7 +99,7 @@
         "title": "Debug logging",
         "type": "boolean",
         "default": false,
-        "description": "Emit verbose diagnostics. Also requires Homebridge Debug Mode (the -D flag, or Settings → Homebridge Debug Mode): Homebridge discards DEBUG lines otherwise, so this option alone produces no extra output. Credentials and cookies are redacted, but device names and Alarm.com identifiers are not, so a debug log describes your home’s layout and activity. Review any log before sharing it."
+        "description": "Emit verbose diagnostics in the normal log, marked [debug]. Homebridge Debug Mode is not needed. Credentials and cookies are redacted, but device names and Alarm.com identifiers are not, so a debug log describes your home’s layout and activity. Review any log before sharing it."
       },
       "diagnosticsInterval": {
         "title": "Diagnostics interval (seconds)",

@@ -32,7 +32,7 @@ The warning and the refusal need an account with exactly one partition, counting
 
 **`diagnosticsInterval`.** `0` is off. Otherwise at least `30`; at 30 seconds that is a lot of log lines, so prefer `300` or more. See [Reading a Health line](#reading-a-health-line).
 
-**`debug`.** Also needs Homebridge Debug Mode (the `-D` flag, or Settings → Homebridge Debug Mode in the UI). Without it Homebridge drops debug lines and this option does nothing. Read [Collecting diagnostics](#collecting-diagnostics) before you share a debug log.
+**`debug`.** Writes the plugin's own debug lines into the normal log, marked `[debug]`, so Homebridge Debug Mode is not needed. Turning it on or off needs a restart, like every setting. Read [Collecting diagnostics](#collecting-diagnostics) before you share a debug log.
 
 **`pagerdutySignals`.** See [PagerDuty](#pagerduty).
 
@@ -43,6 +43,7 @@ The warning and the refusal need an account with exactly one partition, counting
 - After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If startup stops, with `Initial discovery failed and will not be retried` in the log, the tiles stay that way until you fix the problem and restart Homebridge.
 - A device not read for 5 minutes, or for twice the poll interval if that is longer, shows "No Response" and a fault until it is read again. The log says so once.
 - A sensor state the plugin does not recognise falls back to Alarm.com's open/closed reading, and the log says so. If the state and the open/closed reading disagree, the tile shows the tripped one (open, motion or smoke), and the log says so. If the plugin cannot interpret either, or the device changes type, the tile shows "No Response" and a fault.
+- A door or window change pushed by Alarm.com shows at once. Alarm.com's own reading can lag the push by several seconds, so a reading that still shows the old state does not undo the change for up to a minute; the plugin keeps reading until they agree.
 - A panel state the plugin does not recognise shows "No Response" and a fault until Alarm.com reports a state it knows.
 
 **Triggered alarm.** During an alarm Alarm.com keeps reporting the arming mode, plus a separate alarm flag. The plugin shows the alarm.
@@ -127,6 +128,7 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
 - **`which this plugin does not recognise as a matched pair`.** A sensor sent a reading the plugin does not fully understand. The line says which value the tile shows. Please open an issue with the numbers in the line.
 - **`neither of which this plugin recognises`.** The plugin cannot interpret a sensor's reading, so the tile shows "No Response" and a fault until a usable reading arrives. Please open an issue with the numbers in the line.
 - **`is now reporting as a <kind> sensor`.** An Alarm.com device ID changed hardware type. Its tile shows "No Response" until you restart Homebridge, which publishes it again as the new type.
+- **`after its push event said`.** Alarm.com pushed a door or window change, but a minute later its own reading still said the opposite. The tile now shows Alarm.com's reading. If this keeps happening for one sensor, please open an issue.
 
 ## Collecting diagnostics
 

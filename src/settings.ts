@@ -355,6 +355,28 @@ export const REFRESH_DEBOUNCE_MS = 750
 export const TRANSIENT_HINT_RESET_MS = 10 * MS_PER_SECOND
 
 /**
+ * How long a contact state from the event stream stands against reads that
+ * disagree with it.
+ *
+ * Verified live: Alarm.com's API lags its event stream. A contact's close was
+ * pushed at once, but the API still read it as open one second and seven
+ * seconds later, and read it as closed within about a minute. Letting the read
+ * win put the tile back to "open" for that minute. Past this window, a read
+ * that still disagrees wins, with a warning.
+ */
+export const PUSH_CONFIRM_WINDOW_MS = 60 * MS_PER_SECOND
+
+/**
+ * Gaps between the reads that follow a contact's push event, until Alarm.com's
+ * API agrees with it. The reads land about 2, 5, 10, 20, 40 and 60 seconds
+ * after the event, so the last one falls just after
+ * {@link PUSH_CONFIRM_WINDOW_MS} and settles any disagreement.
+ */
+export const PUSH_FOLLOW_UP_DELAYS_MS: readonly number[] = [2, 3, 5, 10, 20, 20].map(
+  (seconds) => seconds * MS_PER_SECOND,
+)
+
+/**
  * How long HomeKit may show a requested arming state before it is abandoned.
  *
  * Past this the request is treated as unconfirmed and the panel's real state is

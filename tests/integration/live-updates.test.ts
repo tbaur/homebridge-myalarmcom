@@ -31,6 +31,24 @@ import systemFixture from '../fixtures/system.json'
 import eventsFixture from '../fixtures/events.json'
 import { fixtureAt } from '../helpers/fixtures'
 
+/** How long a pushed contact state stands against reads, per test. Real by default. */
+let mockPushWindowMs = 60_000
+/** Gaps between follow-up reads, per test. Long by default so other tests see one read. */
+let mockFollowUpDelaysMs: number[] = [60_000]
+
+jest.mock('../../src/settings', () => {
+  const actual = jest.requireActual<typeof import('../../src/settings')>('../../src/settings')
+  return {
+    ...actual,
+    get PUSH_CONFIRM_WINDOW_MS() {
+      return mockPushWindowMs
+    },
+    get PUSH_FOLLOW_UP_DELAYS_MS() {
+      return mockFollowUpDelaysMs
+    },
+  }
+})
+
 jest.mock('../../src/utils/retry', () => {
   const actual = jest.requireActual<typeof import('../../src/utils/retry')>('../../src/utils/retry')
   return { ...actual, sleep: () => Promise.resolve() }
@@ -92,6 +110,13 @@ const DOOR_OPENED: AlarmComEvent = {
   DeviceType: 1,
 }
 
+/** A contact closing, as Alarm.com sends it. */
+const DOOR_CLOSED: AlarmComEvent = {
+  ...DOOR_OPENED,
+  EventType: 0,
+  QstringForExtraData: 'openClosedStatusWord=closed',
+}
+
 const fixtureEvents = eventsFixture.events as AlarmComEvent[]
 const signInEvent = fixtureAt(fixtureEvents, 0, 'events')
 const openAndClosedEvent = fixtureAt(fixtureEvents, 1, 'events')
@@ -116,6 +141,8 @@ describe('staying up to date after discovery', () => {
   let api: FakeHomebridgeApi
   let log: RecordingLogging
   let sensorReads: string[][]
+  /** Attributes Alarm.com's API reports instead of the fixture's, by sensor id. */
+  let sensorOverrides: Record<string, Record<string, unknown>>
 
   function requestedIds(request: Request): string[] {
     return new URL(request.url).searchParams.getAll('ids[]')
@@ -148,7 +175,11 @@ describe('staying up to date after discovery', () => {
       .reply(200, (request: Request) => {
         const ids = requestedIds(request)
         sensorReads.push(ids)
-        return { data: sensorsFixture.data.filter((sensor) => ids.includes(sensor.id)) }
+        return {
+          data: sensorsFixture.data
+            .filter((sensor) => ids.includes(sensor.id))
+            .map((sensor) => ({ ...sensor, attributes: { ...sensor.attributes, ...sensorOverrides[sensor.id] } })),
+        }
       })
   }
 
@@ -197,6 +228,9 @@ describe('staying up to date after discovery', () => {
     api = new FakeHomebridgeApi()
     log = createHomebridgeLogging()
     sensorReads = []
+    sensorOverrides = {}
+    mockPushWindowMs = 60_000
+    mockFollowUpDelaysMs = [60_000]
     MockWebSocket.instances.length = 0
     interceptEverything()
   })
@@ -217,20 +251,53 @@ describe('staying up to date after discovery', () => {
   })
 
   /**
-   * The immediate value is a guess and the read that follows is the truth. The
-   * account still reports the door closed, so the guess must not survive.
+   * Alarm.com's API lags its event stream. Measured live, a close was pushed at
+   * once while the API still read the contact as open seconds later, and the
+   * re-read put the tile back to open until the next poll, a minute on.
    */
-  it('lets the confirming re-read overrule the state it guessed', async () => {
+  it('keeps a pushed close through stale reads until Alarm.com catches up', async () => {
+    mockFollowUpDelaysMs = Array.from({ length: 20 }, () => 400)
+    sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+    await launch()
+    await waitForSocket()
+    const { CONTACT_DETECTED } = api.hap.Characteristic.ContactSensorState
+
+    pushEvent(DOOR_CLOSED)
+    expect(contactStateOf('Front Door')).toBe(CONTACT_DETECTED)
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length >= 2, { description: 'two stale reads', timeoutMs: 5_000 })
+    expect(contactStateOf('Front Door')).toBe(CONTACT_DETECTED)
+
+    delete sensorOverrides[FRONT_DOOR]
+    const readsBefore = targetedReadsOf(FRONT_DOOR).length
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length > readsBefore, { description: 'a read that agrees', timeoutMs: 5_000 })
+    await settle()
+
+    expect(contactStateOf('Front Door')).toBe(CONTACT_DETECTED)
+    expect(log.infoMessages.filter((message) => message.startsWith('Front Door:'))).toEqual(['Front Door: Closed'])
+    // Confirmed, so the follow-up reads stop.
+    const readsAfter = targetedReadsOf(FRONT_DOOR).length
+    await settle()
+    expect(targetedReadsOf(FRONT_DOOR)).toHaveLength(readsAfter)
+  })
+
+  /**
+   * The pushed state is held only for a while. If Alarm.com still disagrees
+   * after that, its own reading wins, so a wrong push cannot stand for good.
+   */
+  it('lets Alarm.com\'s reading win once the wait runs out, and warns', async () => {
+    mockPushWindowMs = 1_500
+    mockFollowUpDelaysMs = Array.from({ length: 20 }, () => 400)
     await launch()
     await waitForSocket()
 
     pushEvent(DOOR_OPENED)
+    expect(contactStateOf('Front Door')).toBe(api.hap.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
 
     await waitFor(
       () => contactStateOf('Front Door') === api.hap.Characteristic.ContactSensorState.CONTACT_DETECTED,
-      { description: 'the guessed state to be corrected', timeoutMs: 5_000 },
+      { description: 'Alarm.com\'s reading to win', timeoutMs: 6_000 },
     )
-    expect(targetedReadsOf(FRONT_DOOR)).toHaveLength(1)
+    expect(log.warnings).toContainEqual(expect.stringMatching(/^Front Door: Alarm\.com still reports Closed \d+s after its push event said Open; showing Closed\.$/))
   })
 
   it('collapses a burst of frames for one device into a single re-read', async () => {

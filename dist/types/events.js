@@ -41,8 +41,9 @@ var ContactEventType;
  * HomeKit never sees it open and automations on "door opens" never fire.
  *
  * Decoding these three contact events closes that hole without giving up the
- * safety argument: the re-read still runs and still wins, so a wrong guess here
- * self-corrects within seconds rather than persisting. Anything not listed
+ * safety argument: the re-reads still run, and if Alarm.com still disagrees
+ * after `PUSH_CONFIRM_WINDOW_MS` its reading wins, so a wrong guess
+ * cannot persist. Anything not listed
  * returns `undefined` and takes the re-read-only path unchanged.
  *
  * `kind` is the device's type as established at discovery, deliberately not
@@ -57,7 +58,19 @@ function readSensorEventHint(event, kind) {
     if (kind !== 'contact') {
         return undefined;
     }
-    switch (event.EventType) {
+    const hint = hintForContactEvent(event.EventType);
+    // A frame whose own open/closed word contradicts its type is not decoded.
+    // The type mapping is partly inferred, and a push event now stands against
+    // disagreeing reads for a while, so it must not rest on a contradiction.
+    const settled = hint && (hint.isTransient ? false : hint.isTriggered);
+    const word = readOpenClosedWord(event.QstringForExtraData);
+    if (hint && word !== undefined && word !== settled) {
+        return undefined;
+    }
+    return hint;
+}
+function hintForContactEvent(eventType) {
+    switch (eventType) {
         case ContactEventType.OPENED:
             return { isTriggered: true, isTransient: false };
         case ContactEventType.CLOSED:
@@ -67,5 +80,24 @@ function readSensorEventHint(event, kind) {
         default:
             return undefined;
     }
+}
+/**
+ * The frame's own `openClosedStatusWord`, as tripped (true) or at rest (false).
+ *
+ * Undefined when the frame does not carry one, or carries a word this plugin
+ * does not know. The extras may hold account detail, so only this key is read.
+ */
+function readOpenClosedWord(extras) {
+    if (typeof extras !== 'string') {
+        return undefined;
+    }
+    const word = new URLSearchParams(extras).get('openClosedStatusWord');
+    if (word === 'open') {
+        return true;
+    }
+    if (word === 'closed') {
+        return false;
+    }
+    return undefined;
 }
 //# sourceMappingURL=events.js.map

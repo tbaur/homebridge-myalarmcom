@@ -68,8 +68,9 @@ export interface ImmediateStateHint {
  * HomeKit never sees it open and automations on "door opens" never fire.
  *
  * Decoding these three contact events closes that hole without giving up the
- * safety argument: the re-read still runs and still wins, so a wrong guess here
- * self-corrects within seconds rather than persisting. Anything not listed
+ * safety argument: the re-reads still run, and if Alarm.com still disagrees
+ * after `PUSH_CONFIRM_WINDOW_MS` its reading wins, so a wrong guess
+ * cannot persist. Anything not listed
  * returns `undefined` and takes the re-read-only path unchanged.
  *
  * `kind` is the device's type as established at discovery, deliberately not

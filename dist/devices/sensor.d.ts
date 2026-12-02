@@ -56,6 +56,8 @@ export declare class SensorAccessory {
      * well be shut, and the panel knows.
      */
     get isReadingDisputed(): boolean;
+    /** Whether a push event's state is still waiting for a read that agrees with it. */
+    get hasUnconfirmedPush(): boolean;
     /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.
@@ -81,9 +83,11 @@ export declare class SensorAccessory {
      * Publish a state inferred from a push event, ahead of the confirming read.
      *
      * This exists so a door that is opened and shut within a second or two still
-     * registers in HomeKit. The re-read that follows is authoritative and will
-     * correct this value, so the cost of being wrong here is a brief flicker
-     * rather than a persistently wrong state.
+     * registers in HomeKit. Alarm.com's API lags its event stream, so a read soon
+     * after the event can still report the old state. Such a read does not undo
+     * the event until {@link PUSH_CONFIRM_WINDOW_MS} has passed; the platform
+     * keeps reading until one agrees. Letting the first read win put a door that
+     * had just shut back to "open" until the next poll.
      *
      * Ignored while the reading is stale or cannot be interpreted. HomeKit reads
      * answer "No Response" then, and pushing a value would still reach the Home
