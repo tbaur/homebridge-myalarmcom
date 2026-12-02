@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.3](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.2...v2.2.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* trust push events over stale reads and let debug log on its own ([#148](https://github.com/tbaur/homebridge-myalarmcom/issues/148)) ([4ad0257](https://github.com/tbaur/homebridge-myalarmcom/commit/4ad0257b73d995ffb1a5fffc51038b4166339c9c))
+
 ## [2.2.2](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.1...v2.2.2) (2026-12-02)
 
 
