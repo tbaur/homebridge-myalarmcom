@@ -1,5 +1,37 @@
 # Changelog
 
+## [2.2.2](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.1...v2.2.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* back off failed Alarm.com sign-ins instead of retrying every 3s ([#126](https://github.com/tbaur/homebridge-myalarmcom/issues/126)) ([b894495](https://github.com/tbaur/homebridge-myalarmcom/commit/b894495bd4d708b488fbf9a9068e5161bf558384))
+* back off failed stream refreshes and drop an expired socket ([#146](https://github.com/tbaur/homebridge-myalarmcom/issues/146)) ([3cbc5cc](https://github.com/tbaur/homebridge-myalarmcom/commit/3cbc5ccd8f60a8d71cdab85ed86fab82021bcad8))
+* clear PagerDuty outage pages only after a real Alarm.com read ([#128](https://github.com/tbaur/homebridge-myalarmcom/issues/128)) ([f7dbff7](https://github.com/tbaur/homebridge-myalarmcom/commit/f7dbff7c4163c50bf5d3c9b3fd399baea4f9e27f))
+* keep a new session when an older request reports a 401 ([#127](https://github.com/tbaur/homebridge-myalarmcom/issues/127)) ([3fbdde1](https://github.com/tbaur/homebridge-myalarmcom/commit/3fbdde16d6898f6268f65bd60976448e691f2b32))
+* keep accessories when Alarm.com's device list is partial ([#132](https://github.com/tbaur/homebridge-myalarmcom/issues/132)) ([5ac4f71](https://github.com/tbaur/homebridge-myalarmcom/commit/5ac4f7102f30184b6361a97b284e383f3a27441b))
+* keep arming requests in order and never flash a Stay target ([#141](https://github.com/tbaur/homebridge-myalarmcom/issues/141)) ([584a1b2](https://github.com/tbaur/homebridge-myalarmcom/commit/584a1b2460eadf9b45d2836aeb57ec4de0d70cd2))
+* keep retrying startup when a sign-in failure may be temporary ([#143](https://github.com/tbaur/homebridge-myalarmcom/issues/143)) ([d8e7d79](https://github.com/tbaur/homebridge-myalarmcom/commit/d8e7d7934a6460518760199ef54bd7d4735458fd))
+* keep the session through keep-alive refusals and server errors ([#131](https://github.com/tbaur/homebridge-myalarmcom/issues/131)) ([de377fb](https://github.com/tbaur/homebridge-myalarmcom/commit/de377fbb0d4f77d7bbef44756ba5ca81ed1218a6))
+* report a lasting failure once, not on every poll ([#139](https://github.com/tbaur/homebridge-myalarmcom/issues/139)) ([de6faa6](https://github.com/tbaur/homebridge-myalarmcom/commit/de6faa667d85d2a115bc87838f0a95f4b06afa87))
+* report a lost or unreadable arming reply as unknown ([#133](https://github.com/tbaur/homebridge-myalarmcom/issues/133)) ([9d0c18e](https://github.com/tbaur/homebridge-myalarmcom/commit/9d0c18e9b1d0c41f096a33db8343967c5323de91))
+* retry an Alarm.com answer that cannot be read instead of stopping ([#142](https://github.com/tbaur/homebridge-myalarmcom/issues/142)) ([176a6ca](https://github.com/tbaur/homebridge-myalarmcom/commit/176a6cafed2b7a6cc3916879705fff77b3bd8901))
+* show a sensor as tripped when its two readings disagree ([#140](https://github.com/tbaur/homebridge-myalarmcom/issues/140)) ([b550f89](https://github.com/tbaur/homebridge-myalarmcom/commit/b550f8995dee30ec55b5269bc5033c456cd7d953))
+* show No Response and warn once when Alarm.com goes unread ([#129](https://github.com/tbaur/homebridge-myalarmcom/issues/129)) ([ad92a61](https://github.com/tbaur/homebridge-myalarmcom/commit/ad92a614a98329dcba2ce766ea86510bd461f134))
+* show No Response for a sensor reading the plugin cannot interpret ([#135](https://github.com/tbaur/homebridge-myalarmcom/issues/135)) ([5396165](https://github.com/tbaur/homebridge-myalarmcom/commit/53961652ee69924d91061f1f6ba13f62e3ac3a67))
+* show No Response for cached tiles until Alarm.com is read ([#122](https://github.com/tbaur/homebridge-myalarmcom/issues/122)) ([af7f802](https://github.com/tbaur/homebridge-myalarmcom/commit/af7f802bf8499170b27a1315eb9090482a14db77))
+* sign in again within 10 minutes after Alarm.com drops a session ([#130](https://github.com/tbaur/homebridge-myalarmcom/issues/130)) ([97fe53b](https://github.com/tbaur/homebridge-myalarmcom/commit/97fe53ba6dac4953a4c6cbd5a361045499e937a1))
+* stop refusing arms over hidden partitions or bypassed zones ([#138](https://github.com/tbaur/homebridge-myalarmcom/issues/138)) ([6978f14](https://github.com/tbaur/homebridge-myalarmcom/commit/6978f148e92c314aba719a69c12d5530d3bafe6f))
+* stop signing in after Alarm.com rejects the password or cookie ([#125](https://github.com/tbaur/homebridge-myalarmcom/issues/125)) ([3301a05](https://github.com/tbaur/homebridge-myalarmcom/commit/3301a050f79b49a32a95f171a300cda3140adba6))
+* treat a malformed allowHomeKitArming as off, and warn ([#134](https://github.com/tbaur/homebridge-myalarmcom/issues/134)) ([b595b09](https://github.com/tbaur/homebridge-myalarmcom/commit/b595b09ca7095d057487deeb78f9aa159b582238))
+* warn when the password starts or ends with a space ([#144](https://github.com/tbaur/homebridge-myalarmcom/issues/144)) ([9f2455f](https://github.com/tbaur/homebridge-myalarmcom/commit/9f2455ff9332e7103d84e43b304ba041042e1313))
+* warn which open contacts an arm asks the panel to bypass ([#137](https://github.com/tbaur/homebridge-myalarmcom/issues/137)) ([3a9581e](https://github.com/tbaur/homebridge-myalarmcom/commit/3a9581ec27adaaa30a686616e5f568d2cbb18f37))
+
+
+### Performance Improvements
+
+* write the accessory cache once per discovery ([#145](https://github.com/tbaur/homebridge-myalarmcom/issues/145)) ([bbfe1ad](https://github.com/tbaur/homebridge-myalarmcom/commit/bbfe1ad6a83de291295b8b5260b20bbe3e85e864))
+
 ## [2.2.1](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.0...v2.2.1) (2026-10-25)
 
 
