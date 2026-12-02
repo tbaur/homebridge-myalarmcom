@@ -20,6 +20,7 @@ export interface SensorAccessoryContext {
     kind: SensorServiceKind;
     displayName: string;
 }
+/** A HomeKit accessory backed by one Alarm.com sensor. */
 export declare class SensorAccessory {
     #private;
     constructor(platform: MyAlarmComPlatform, accessory: PlatformAccessory, kind: SensorServiceKind, log: Logger);

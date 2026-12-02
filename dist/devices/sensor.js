@@ -17,6 +17,7 @@ const settings_1 = require("../settings");
 const mappers_1 = require("../utils/mappers");
 const change_log_1 = require("./change-log");
 const status_fault_1 = require("./status-fault");
+/** A HomeKit accessory backed by one Alarm.com sensor. */
 class SensorAccessory {
     #platform;
     #accessory;
@@ -252,6 +253,9 @@ class SensorAccessory {
      *   the next poll — up to a day at the maximum poll interval.
      */
     applyImmediateState(isTriggered, isTransient = false) {
+        // A momentary open-and-close pulse is not the state before this event: the
+        // door it describes had already shut again.
+        const before = this.#transientResetTimer === null ? this.#isTriggered : false;
         this.#clearTransientReset();
         if (this.#isStale || this.#isUnreadable) {
             this.#log.debug(`${this.#name}: not showing a push event while its state cannot be confirmed`);
@@ -259,7 +263,7 @@ class SensorAccessory {
         }
         // An open-and-closed event shows "open" briefly but settles closed, so that
         // is the state a read has to agree with.
-        this.#startPush(isTransient ? false : isTriggered, this.#isTriggered);
+        this.#startPush(isTransient ? false : isTriggered, before);
         this.#publish(isTriggered);
         if (isTransient && isTriggered) {
             this.#transientResetTimer = setTimeout(() => {
@@ -287,13 +291,13 @@ class SensorAccessory {
             this.#pushWindowTimer = null;
             const held = this.#heldRead;
             this.#endPush();
-            // The reads kept disagreeing and none arrived after the wait: show the
+            // The reads kept disagreeing and the last one never arrived: show the
             // latest of them rather than keep a push nothing has confirmed.
             if (held !== null && held.isTriggered !== pushed.isTriggered) {
                 this.#warnPushOverruled(held.isTriggered, pushed);
                 this.#showReading(held);
             }
-        }, settings_1.PUSH_CONFIRM_WINDOW_MS);
+        }, settings_1.PUSH_CONFIRM_WINDOW_MS + settings_1.PUSH_SETTLE_GRACE_MS);
         this.#pushWindowTimer.unref?.();
     }
     #endPush() {
@@ -453,8 +457,10 @@ class SensorAccessory {
             return;
         }
         this.#isStale = isStale;
-        // A push from before the outage says nothing about the state after it.
+        // A push from before the outage says nothing about the state after it, and
+        // a pulse must not end by publishing "closed" while reads answer No Response.
         if (isStale) {
+            this.#clearTransientReset();
             this.#endPush();
         }
         this.#applyFault();

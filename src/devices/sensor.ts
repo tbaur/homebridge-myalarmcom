@@ -12,7 +12,12 @@
  */
 
 import type { Characteristic, PlatformAccessory, Service, WithUUID } from 'homebridge'
-import { MS_PER_SECOND, PUSH_CONFIRM_WINDOW_MS, TRANSIENT_HINT_RESET_MS } from '../settings'
+import {
+  MS_PER_SECOND,
+  PUSH_CONFIRM_WINDOW_MS,
+  PUSH_SETTLE_GRACE_MS,
+  TRANSIENT_HINT_RESET_MS,
+} from '../settings'
 import type { Resource, SensorAttributes, SensorServiceKind } from '../types/alarm'
 import type { Logger } from '../utils/logger'
 import {
@@ -34,7 +39,6 @@ export interface SensorAccessoryContext {
   displayName: string
 }
 
-/** A HomeKit accessory backed by one Alarm.com sensor. */
 /** A push event's state, waiting for a read that agrees with it. */
 interface PushedState {
   /** The state a read has to agree with. */
@@ -45,6 +49,7 @@ interface PushedState {
   at: number
 }
 
+/** A HomeKit accessory backed by one Alarm.com sensor. */
 export class SensorAccessory {
   readonly #platform: MyAlarmComPlatform
   readonly #accessory: PlatformAccessory
@@ -308,6 +313,9 @@ export class SensorAccessory {
    *   the next poll — up to a day at the maximum poll interval.
    */
   applyImmediateState(isTriggered: boolean, isTransient = false): void {
+    // A momentary open-and-close pulse is not the state before this event: the
+    // door it describes had already shut again.
+    const before = this.#transientResetTimer === null ? this.#isTriggered : false
     this.#clearTransientReset()
     if (this.#isStale || this.#isUnreadable) {
       this.#log.debug(`${this.#name}: not showing a push event while its state cannot be confirmed`)
@@ -315,7 +323,7 @@ export class SensorAccessory {
     }
     // An open-and-closed event shows "open" briefly but settles closed, so that
     // is the state a read has to agree with.
-    this.#startPush(isTransient ? false : isTriggered, this.#isTriggered)
+    this.#startPush(isTransient ? false : isTriggered, before)
     this.#publish(isTriggered)
 
     if (isTransient && isTriggered) {
@@ -351,13 +359,13 @@ export class SensorAccessory {
       this.#pushWindowTimer = null
       const held = this.#heldRead
       this.#endPush()
-      // The reads kept disagreeing and none arrived after the wait: show the
+      // The reads kept disagreeing and the last one never arrived: show the
       // latest of them rather than keep a push nothing has confirmed.
       if (held !== null && held.isTriggered !== pushed.isTriggered) {
         this.#warnPushOverruled(held.isTriggered, pushed)
         this.#showReading(held)
       }
-    }, PUSH_CONFIRM_WINDOW_MS)
+    }, PUSH_CONFIRM_WINDOW_MS + PUSH_SETTLE_GRACE_MS)
     this.#pushWindowTimer.unref?.()
   }
 
@@ -552,8 +560,10 @@ export class SensorAccessory {
       return
     }
     this.#isStale = isStale
-    // A push from before the outage says nothing about the state after it.
+    // A push from before the outage says nothing about the state after it, and
+    // a pulse must not end by publishing "closed" while reads answer No Response.
     if (isStale) {
+      this.#clearTransientReset()
       this.#endPush()
     }
     this.#applyFault()

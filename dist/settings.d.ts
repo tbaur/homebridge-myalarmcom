@@ -293,6 +293,15 @@ export declare const TRANSIENT_HINT_RESET_MS: number;
  */
 export declare const PUSH_CONFIRM_WINDOW_MS: number;
 /**
+ * How long after {@link PUSH_CONFIRM_WINDOW_MS} a held read is shown anyway.
+ *
+ * The last follow-up read is sent as the window ends and decides. Only if that
+ * read never arrives, because Alarm.com cannot be reached, is the latest read
+ * held during the window shown instead. Ending the wait at the window itself
+ * raced that last read and skipped it.
+ */
+export declare const PUSH_SETTLE_GRACE_MS: number;
+/**
  * Gaps between the reads that follow a contact's push event, until Alarm.com's
  * API agrees with it. The reads land about 2, 5, 10, 20, 40 and 60 seconds
  * after the event, so the last one falls just after

@@ -35,6 +35,8 @@ import { fixtureAt } from '../helpers/fixtures'
 let mockPushWindowMs = 60_000
 /** Gaps between follow-up reads, per test. Long by default so other tests see one read. */
 let mockFollowUpDelaysMs: number[] = [60_000]
+/** How long past the window a held read waits for the last follow-up read, per test. */
+let mockSettleGraceMs = 15_000
 
 jest.mock('../../src/settings', () => {
   const actual = jest.requireActual<typeof import('../../src/settings')>('../../src/settings')
@@ -45,6 +47,9 @@ jest.mock('../../src/settings', () => {
     },
     get PUSH_FOLLOW_UP_DELAYS_MS() {
       return mockFollowUpDelaysMs
+    },
+    get PUSH_SETTLE_GRACE_MS() {
+      return mockSettleGraceMs
     },
   }
 })
@@ -231,6 +236,7 @@ describe('staying up to date after discovery', () => {
     sensorOverrides = {}
     mockPushWindowMs = 60_000
     mockFollowUpDelaysMs = [60_000]
+    mockSettleGraceMs = 15_000
     MockWebSocket.instances.length = 0
     interceptEverything()
   })
@@ -278,6 +284,36 @@ describe('staying up to date after discovery', () => {
     const readsAfter = targetedReadsOf(FRONT_DOOR).length
     await settle()
     expect(targetedReadsOf(FRONT_DOOR)).toHaveLength(readsAfter)
+  })
+
+  /**
+   * The last follow-up read is sent as the window ends and must decide. Ending
+   * the wait at the window itself raced that read and skipped it, so the
+   * decision fell to an older read that had not caught up.
+   */
+  it('lets the read sent at the end of the window decide', async () => {
+    mockPushWindowMs = 3_000
+    mockSettleGraceMs = 2_000
+    mockFollowUpDelaysMs = [1_000, 1_000, 1_000]
+    await launch()
+    await waitForSocket()
+    const { CONTACT_NOT_DETECTED } = api.hap.Characteristic.ContactSensorState
+
+    pushEvent(DOOR_OPENED)
+    // Alarm.com catches up just before the last follow-up read.
+    let readsWhenCaughtUp: number | null = null
+    setTimeout(() => {
+      sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+      readsWhenCaughtUp = targetedReadsOf(FRONT_DOOR).length
+    }, 3_200)
+    // Skipping that last read was the bug, so the test waits for it.
+    await waitFor(
+      () => readsWhenCaughtUp !== null && targetedReadsOf(FRONT_DOOR).length > readsWhenCaughtUp,
+      { description: 'the read sent at the end of the window', timeoutMs: 6_000 },
+    )
+
+    expect(contactStateOf('Front Door')).toBe(CONTACT_NOT_DETECTED)
+    expect(log.warnings.filter((message) => message.includes('still reports'))).toEqual([])
   })
 
   // A frame the plugin cannot decode may mean the door moved again, so the read decides.

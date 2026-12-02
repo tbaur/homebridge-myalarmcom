@@ -11,7 +11,7 @@
 
 import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { SensorAccessory, type SensorAccessoryContext } from '../../../src/devices/sensor'
-import { PUSH_CONFIRM_WINDOW_MS, TRANSIENT_HINT_RESET_MS } from '../../../src/settings'
+import { PUSH_CONFIRM_WINDOW_MS, PUSH_SETTLE_GRACE_MS, TRANSIENT_HINT_RESET_MS } from '../../../src/settings'
 import type { Resource, SensorAttributes } from '../../../src/types/alarm'
 import type { SensorServiceKind } from '../../../src/utils/mappers'
 import {
@@ -625,18 +625,21 @@ describe('SensorAccessory', () => {
       })
 
       // The last follow-up read can fail; the latest held read must still win.
-      it('shows the latest held read when the wait ends, even with no read after it', () => {
+      // The read sent at the end of the window can fail; the latest held read must still win.
+      it('shows the latest held read when no read arrives after the window', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
         jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS)
+        expect(accessory.hasUnconfirmedPush).toBe(true)
+        jest.advanceTimersByTime(PUSH_SETTLE_GRACE_MS)
 
         expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
         expect(accessory.hasUnconfirmedPush).toBe(false)
         expect(messagesAt(log, 'warn')).toEqual([
-          `Front Door: Alarm.com still reports Open ${PUSH_CONFIRM_WINDOW_MS / 1_000}s after its push event said Closed; showing Open.`,
+          `Front Door: Alarm.com still reports Open ${(PUSH_CONFIRM_WINDOW_MS + PUSH_SETTLE_GRACE_MS) / 1_000}s after its push event said Closed; showing Open.`,
         ])
       })
 
@@ -663,6 +666,42 @@ describe('SensorAccessory', () => {
         expect(messagesAt(log, 'warn')).toEqual([])
       })
 
+      // An open-and-close pulse is not the state before the next event.
+      it('treats a door as shut before an open that follows an open-and-close pulse', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.applyImmediateState(true, true)
+
+        accessory.applyImmediateState(true)
+        accessory.update(door)
+
+        expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+        expect(accessory.hasUnconfirmedPush).toBe(true)
+      })
+
+      it('forgets a push and its pulse once the reading cannot be interpreted', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.applyImmediateState(true, true)
+
+        accessory.update(withAttributes(door, { state: 42, openClosedStatus: 0 }))
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+
+        expect(accessory.hasUnconfirmedPush).toBe(false)
+        expect(messagesAt(log, 'info')).not.toContain('Front Door: Closed')
+      })
+
+      it('does not end a pulse by publishing while the reading is stale', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.applyImmediateState(true, true)
+
+        accessory.setStale(true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+
+        expect(messagesAt(log, 'info')).not.toContain('Front Door: Closed')
+      })
+
       // A push from before an outage says nothing about the state after it.
       it('forgets a push once the reading goes stale', () => {
         const accessory = mount(door, 'contact')
@@ -683,7 +722,7 @@ describe('SensorAccessory', () => {
         jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
         expect(accessory.hasUnconfirmedPush).toBe(true)
 
-        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - TRANSIENT_HINT_RESET_MS)
+        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS + PUSH_SETTLE_GRACE_MS - TRANSIENT_HINT_RESET_MS)
         expect(accessory.hasUnconfirmedPush).toBe(false)
       })
 
@@ -704,9 +743,8 @@ describe('SensorAccessory', () => {
         accessory.update(open)
         accessory.applyImmediateState(false)
 
-        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - 1)
+        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS)
         accessory.update(open)
-        jest.advanceTimersByTime(1)
 
         expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
         expect(accessory.hasUnconfirmedPush).toBe(false)
