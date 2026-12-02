@@ -48,7 +48,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 
 **Reading**
 
-- The event stream is the main source; polling is the safety net. The stream is refreshed before its token expires, reconnects with backoff, and is retried on a long interval if it keeps failing.
+- The event stream is the main source; polling is the safety net. The stream is refreshed before its token expires. A failed refresh is retried with backoff, and a socket that outlives its token is treated as dropped. A dropped stream reconnects with backoff, and is retried on a long interval if it keeps failing.
 - Every request has a deadline that covers the body as well as the headers, and a poll cycle has its own deadline that cancels its work. A hung read once stopped polling for good.
 - Each device's last read time decides whether HomeKit may show its value. The check is per device and keyed on time, so it covers failures the breaker never sees.
 - A lapsed session (a 401, or an HTML page where JSON was expected) gets one recovery, not the retry loop.

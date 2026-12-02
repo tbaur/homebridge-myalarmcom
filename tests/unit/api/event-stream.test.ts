@@ -19,6 +19,7 @@ import {
   WEBSOCKET_RECONNECT_BASE_MS,
   WEBSOCKET_RECONNECT_MAX_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
+  WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../../../src/settings'
 import { createRecordingLogger, messagesAt, type RecordingLogger } from '../../helpers/logger'
 import eventsFixture from '../../fixtures/events.json'
@@ -47,13 +48,18 @@ jest.mock('ws', () => {
       // 'WebSocket was closed before the connection was established'.
       // Real ws does this on nextTick; emit here synchronously so tests catch
       // a missing error sink without flushing the event loop.
-      if (this.readyState === MockWebSocket.CONNECTING) {
+      const wasConnecting = this.readyState === MockWebSocket.CONNECTING
+      if (wasConnecting) {
         this.emit(
           'error',
           new Error('WebSocket was closed before the connection was established'),
         )
       }
       this.readyState = MockWebSocket.CLOSED
+      // ws follows the aborted handshake's error with a close.
+      if (wasConnecting) {
+        this.emit('close', 1006)
+      }
     }
   }
 
@@ -425,7 +431,6 @@ describe('EventStream', () => {
       const { pending, socket } = await startPending()
 
       socket.emit('unexpected-response', {}, { statusCode: 401 })
-      socket.emit('close', 1006)
       await pending
 
       expect(messagesAt(log, 'debug').join('\n')).toMatch(/refused the connection upgrade with HTTP 401/)
@@ -490,6 +495,106 @@ describe('EventStream', () => {
       expect(firstSocket.closeCount).toBe(1)
       expect(MockWebSocket.instances).toHaveLength(2)
       expect(messagesAt(log, 'debug')).toContain('Alarm.com event stream refreshed')
+    })
+
+    /**
+     * A failing refresh used to retry every five seconds forever, while a
+     * socket Alarm.com had stopped sending on read as connected.
+     */
+    it('backs off failed refreshes, then treats the expired live socket as dropped', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockRejectedValue(new Error('token endpoint down'))
+
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS + WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+
+      const delays = messagesAt(log, 'debug')
+        .map((message) => /retrying event stream refresh in (\d+)s/.exec(message)?.[1])
+        .filter((value): value is string => value !== undefined)
+        .map(Number)
+      expect(delays.slice(0, 3)).toEqual([5, 10, 20])
+      expect(live.closeCount).toBe(1)
+      expect(stream.isConnected).toBe(false)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/outlived its token; treating it as dropped/)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
+    })
+
+    // A refresh still waiting on its token must not keep a quiet socket reading as connected.
+    it('drops the live socket when its token runs out, even while a refresh is pending', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockReturnValue(new Promise(() => undefined))
+
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS)
+
+      expect(live.closeCount).toBe(1)
+      expect(stream.isConnected).toBe(false)
+      expect(stream.getStatus().isConnected).toBe(false)
+    })
+
+    // The old socket's expiry must not cut short the reconnect that replaced it.
+    it('leaves a reconnect alone when the dropped socket would have expired', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockReturnValue(new Promise(() => undefined))
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS - 10_000)
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+      requestToken.mockResolvedValue({ token: 'next-token' })
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+      const reconnecting = currentSocket()
+
+      // Past the old socket's expiry, with the reconnect still in its handshake.
+      await jest.advanceTimersByTimeAsync(6_000)
+
+      expect(reconnecting).not.toBe(live)
+      expect(reconnecting.closeCount).toBe(0)
+      expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
+    })
+
+    // Alarm.com may close it first; that close belongs to the drop path alone.
+    it('leaves a socket that closed just before its expiry to the drop path', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const live = await startOpen()
+      requestToken.mockReturnValue(new Promise(() => undefined))
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS - 2_000)
+
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(3_000)
+
+      const debug = messagesAt(log, 'debug').join('\n')
+      expect(debug).not.toMatch(/outlived its token/)
+      expect(debug.match(/reconnecting to the event stream in/g)).toHaveLength(1)
+    })
+
+    it('keeps a socket that a refresh replaced in time', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const replacement = currentSocket()
+      replacement.readyState = MockWebSocket.OPEN
+      replacement.emit('open')
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS - WEBSOCKET_REFRESH_INTERVAL_MS + 1_000)
+
+      expect(replacement.closeCount).toBe(0)
+      expect(stream.isConnected).toBe(true)
+      expect(messagesAt(log, 'debug').join('\n')).not.toMatch(/outlived its token/)
+    })
+
+    // With a listener on it, ws left a refused upgrade open until the handshake timeout.
+    it('gives up on a refused upgrade at once', async () => {
+      const { pending, socket } = await startPending()
+
+      socket.emit('unexpected-response', {}, { statusCode: 401 })
+      await pending
+
+      expect(socket.closeCount).toBe(1)
+      expect(messagesAt(log, 'debug').join('\n')).toMatch(/reconnecting to the event stream in/)
     })
 
     it('keeps the live socket when a refresh token fetch fails', async () => {

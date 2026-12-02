@@ -28,6 +28,7 @@ import {
   WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
   WEBSOCKET_REFRESH_JITTER_MS,
+  WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../settings'
 import type { EventStreamToken } from '../types/alarm'
 import { EVENT_TYPE_USER_LOGGED_IN, type AlarmComEvent } from '../types/events'
@@ -111,6 +112,8 @@ export class EventStream {
   #reconnectTimer: NodeJS.Timeout | null = null
   #refreshTimer: NodeJS.Timeout | null = null
   #recoveryTimer: NodeJS.Timeout | null = null
+  /** Fires when the live socket's token runs out, unless a refresh replaced it first. */
+  #expiryTimer: NodeJS.Timeout | null = null
   #consecutiveFailures = 0
   #isStopped = false
   #isConnecting = false
@@ -126,6 +129,10 @@ export class EventStream {
    */
   #giveUpCount = 0
   #lastEventAt: number | null = null
+  /** When the live socket opened, which is about when its token was issued. */
+  #liveSince: number | null = null
+  /** Failed refreshes since the live socket opened, for backing off. */
+  #refreshFailures = 0
   /** When the live socket was lost; cleared on the next successful open. */
   #disconnectedAt: number | null = null
   /** Completes a pending {@link #connect} handshake wait when stop interrupts it. */
@@ -217,6 +224,58 @@ export class EventStream {
       clearTimeout(this.#recoveryTimer)
       this.#recoveryTimer = null
     }
+    this.#clearExpiryTimer()
+  }
+
+  #clearExpiryTimer(): void {
+    if (this.#expiryTimer) {
+      clearTimeout(this.#expiryTimer)
+      this.#expiryTimer = null
+    }
+  }
+
+  /**
+   * Treat the live socket as dropped once its token has run out.
+   *
+   * Alarm.com stops sending on it then and does not always close it. Waiting
+   * for a failed refresh to notice left Health saying "connected" for up to
+   * a minute and a half after the stream had gone quiet.
+   */
+  #armExpiryTimer(): void {
+    this.#clearExpiryTimer()
+    const socket = this.#socket
+    this.#expiryTimer = setTimeout(() => {
+      this.#expiryTimer = null
+      // Only the socket it was armed for, and only while it is open. A socket
+      // that already closed is the drop path's, and a reconnect is not expired.
+      if (this.#socket === socket && socket?.readyState === WebSocket.OPEN) {
+        this.#dropExpiredSocket()
+      }
+    }, WEBSOCKET_TOKEN_LIFETIME_MS)
+    this.#expiryTimer.unref?.()
+  }
+
+  /** Hand a socket past its token to the drop path, which backs off and gives up to polling. */
+  #dropExpiredSocket(): void {
+    if (this.#isStopped || !this.#socket) {
+      return
+    }
+    this.#log.debug('the live event stream socket has outlived its token; treating it as dropped')
+    // Supersedes a refresh still fetching its token or opening its candidate.
+    this.#connectGeneration++
+    this.#isConnecting = false
+    this.#disposeCandidate()
+    this.#disposeSocket()
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer)
+      this.#reconnectTimer = null
+    }
+    if (this.#refreshTimer) {
+      clearTimeout(this.#refreshTimer)
+      this.#refreshTimer = null
+    }
+    this.#connectReason = 'drop'
+    this.#scheduleReconnect()
   }
 
   /**
@@ -432,6 +491,10 @@ export class EventStream {
           ctx,
           `the server refused the connection upgrade with HTTP ${response.statusCode}`,
         )
+        // With a listener here, ws leaves the refused request open, so the
+        // refusal waited out the handshake timeout. Closing aborts it now, and
+        // the close that follows takes the usual path.
+        socket.close()
       })
     })
   }
@@ -602,6 +665,8 @@ export class EventStream {
     const wasOpen = this.#socket.readyState === WebSocket.OPEN
     const socket = this.#socket
     this.#socket = null
+    this.#liveSince = null
+    this.#clearExpiryTimer()
     if (wasOpen || this.#hadConnected) {
       this.#noteDisconnect()
     }
@@ -654,6 +719,9 @@ export class EventStream {
 
   #handleOpen(): void {
     this.#isConnecting = false
+    this.#liveSince = Date.now()
+    this.#refreshFailures = 0
+    this.#armExpiryTimer()
     this.#consecutiveFailures = 0
     this.#giveUpCount = 0
     this.#disconnectedAt = null
@@ -717,20 +785,39 @@ export class EventStream {
     this.#refreshTimer.unref?.()
   }
 
-  /** Retry a failed refresh cutover without disposing the live socket. */
+  /**
+   * Retry a failed refresh cutover without disposing the live socket, until
+   * that socket's token has run out.
+   *
+   * This used to retry every five seconds for as long as refreshes failed,
+   * with no backoff and no give-up, while a socket Alarm.com had stopped
+   * sending on still read as connected. Retries now back off, and are not
+   * scheduled past the token's expiry by more than the shortest wait. At expiry
+   * {@link #dropExpiredSocket} hands the socket to the drop path, which backs
+   * off and gives up to polling.
+   */
   #scheduleRefreshRetry(): void {
     if (this.#isStopped || this.#reconnectTimer) {
       return
     }
 
+    const expiresAt = (this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
+    if (Date.now() >= expiresAt) {
+      this.#dropExpiredSocket()
+      return
+    }
+
+    this.#refreshFailures++
+    const backoffMs = computeBackoffMs(this.#refreshFailures, WEBSOCKET_RECONNECT_BASE_MS, WEBSOCKET_RECONNECT_MAX_MS)
+    const delayMs = Math.max(WEBSOCKET_RECONNECT_BASE_MS, Math.min(backoffMs, expiresAt - Date.now()))
     this.#log.debug(
-      `retrying event stream refresh in ${Math.round(WEBSOCKET_RECONNECT_BASE_MS / MS_PER_SECOND)}s; keeping the live socket`,
+      `retrying event stream refresh in ${Math.round(delayMs / MS_PER_SECOND)}s; keeping the live socket`,
     )
     this.#connectReason = 'refresh'
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = null
       this.#reconnect('refresh')
-    }, WEBSOCKET_RECONNECT_BASE_MS)
+    }, delayMs)
     this.#reconnectTimer.unref?.()
   }
 
@@ -740,6 +827,7 @@ export class EventStream {
     }
     this.#isConnecting = false
     this.#noteDisconnect()
+    this.#clearExpiryTimer()
     this.#log.debug(`event stream closed with code ${code}`)
     // Drop path owns the next connect. Cancel a pending proactive refresh or
     // refresh-retry so neither can race the backoff into a second socket.
