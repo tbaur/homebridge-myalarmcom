@@ -49,6 +49,7 @@ interface CapturedStreamOptions {
 }
 
 let capturedStreamOptions: CapturedStreamOptions | null = null
+const retryAfterApiRecovery = jest.fn()
 
 jest.mock('../../src/api/event-stream', () => ({
   EventStream: class {
@@ -66,6 +67,10 @@ jest.mock('../../src/api/event-stream', () => ({
 
     getStatus(): null {
       return null
+    }
+
+    retryAfterApiRecovery(): void {
+      retryAfterApiRecovery()
     }
   },
 }))
@@ -137,6 +142,7 @@ describe('platform collaborator callbacks', () => {
     api = new FakeHomebridgeApi()
     log = createHomebridgeLogging()
     capturedStreamOptions = null
+    retryAfterApiRecovery.mockClear()
     keepAliveTick = null
     interceptSignIn()
     interceptDiscovery()
@@ -316,6 +322,56 @@ describe('platform collaborator callbacks', () => {
       expect(log.debugMessages.join('\n')).toMatch(/Continuing with polling only/)
       expect(log.debugMessages.join('\n')).toMatch(/slower/)
       expect(log.warnings.join('\n')).not.toMatch(/Continuing with polling only/)
+    })
+
+    /**
+     * The stream's token comes from the API the plugin reads. A read that
+     * works lets a stream that gave up for want of a token try again now,
+     * instead of 15 minutes later.
+     */
+    it('tells the stream when a read works', async () => {
+      await launch()
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, replyWithRequested(sensorsFixture.data))
+      retryAfterApiRecovery.mockClear()
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: 999,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+
+      await waitFor(() => retryAfterApiRecovery.mock.calls.length > 0, { description: 'the stream to be told' })
+    })
+
+    it('names Alarm.com as the source of a panel change a push led to', async () => {
+      await launch()
+      const partition = fixtureAt(partitionsFixture.data, 0, 'partitions')
+      nock(BASE_URL).persist().get('/web/api/devices/partitions').query(true)
+        .reply(200, { data: [{ ...partition, attributes: { ...partition.attributes, state: 3 } }] })
+
+      capturedStreamOptions!.onDeviceEvent!(partition.id, {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 127,
+        EventType: 999,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 0,
+      })
+
+      // The event's timestamp is long past, so no delivery time is shown.
+      await waitFor(
+        () => log.infoMessages.some((message) => message.endsWith('(Alarm.com)')),
+        { description: 'the panel change line' },
+      )
+      expect(log.infoMessages).toContainEqual(expect.stringMatching(/^\S.*: Armed Away \(Alarm\.com\)$/))
     })
 
     it('does not add a second recovery line, which the stream already reports', async () => {

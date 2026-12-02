@@ -199,6 +199,16 @@ export class SensorAccessory {
   }
 
   /**
+   * Note that Alarm.com pushed an event for this sensor, so the change line
+   * that follows names it as the source.
+   *
+   * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+   */
+  notePush(deliveryMs: number | null): void {
+    this.#logChange.notePush(deliveryMs)
+  }
+
+  /**
    * Latest reading, or null before the first one and while the latest reading
    * cannot be interpreted.
    *

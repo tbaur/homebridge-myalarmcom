@@ -145,7 +145,7 @@ describe('state that has gone unread too long', () => {
     panel().getCharacteristic(Characteristic.SecuritySystemCurrentState).handleGetRequest()
 
   const staleWarnings = (): string[] => log.warnings.filter((message) => (
-    message.includes('has not been read for') || message.includes('has not returned')
+    message === 'Alarm.com cloud connectivity lost' || message.includes('has not returned')
   ))
   const failedPolls = (): number => log.debugMessages.filter((message) => message.includes('Poll failed')).length
 
@@ -214,8 +214,9 @@ describe('state that has gone unread too long', () => {
 
     await pollUntil(() => staleWarnings().length > 0, 'the stale warning')
 
-    expect(staleWarnings()).toHaveLength(1)
-    expect(staleWarnings()[0]).toMatch(/has not been read for 6 minutes \(last error: .*403/)
+    // No cause on the line itself; the 403 is on the debug line.
+    expect(staleWarnings()).toEqual(['Alarm.com cloud connectivity lost'])
+    expect(log.debugMessages).toContainEqual(expect.stringMatching(/^Poll failed: Alarm\.com returned 403 /))
     await expect(readPanel()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     await expect(readFrontDoor()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     expect(panel().getCharacteristic(Characteristic.StatusFault).value)
@@ -228,7 +229,7 @@ describe('state that has gone unread too long', () => {
     expect(staleWarnings()).toHaveLength(1)
 
     isFailing = false
-    await pollUntil(() => log.infoMessages.some((message) => message.includes('being read again')), 'recovery')
+    await pollUntil(() => log.infoMessages.includes('Alarm.com cloud connectivity restored'), 'recovery')
 
     await expect(panel().getCharacteristic(Characteristic.SecuritySystemCurrentState).handleGetRequest())
       .resolves.toBeDefined()
@@ -261,7 +262,7 @@ describe('state that has gone unread too long', () => {
 
     await pollUntil(() => staleWarnings().length > 0, 'the stale warning')
 
-    expect(staleWarnings()[0]).toMatch(/has not returned "Front Door" for 6 minutes/)
+    expect(staleWarnings()).toEqual(['Alarm.com has not returned "Front Door" for 6 minutes'])
     await expect(readFrontDoor()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     await expect(readPanel()).resolves.toBeDefined()
 
@@ -269,10 +270,56 @@ describe('state that has gone unread too long', () => {
     omittedSensorIds = []
     platform.requestDeviceRefresh('1234567-1')
     await waitFor(
-      () => log.infoMessages.some((message) => message.includes('being read again')),
+      () => log.infoMessages.includes('Alarm.com returns every device again'),
       { description: 'recovery from the targeted read' },
     )
     await expect(readFrontDoor()).resolves.toBeDefined()
+    expect(log.infoMessages).not.toContain('Alarm.com cloud connectivity restored')
+  })
+
+  // Otherwise the log's last word stays "lost" while polling works again.
+  it('says connectivity is restored, and names a device still left out', async () => {
+    await launch()
+    isFailing = true
+    clockOffsetMs = 6 * MINUTE_MS
+    await pollUntil(() => staleWarnings().length > 0, 'the connectivity warning')
+
+    isFailing = false
+    omittedSensorIds = ['1234567-1']
+    clockOffsetMs = 8 * MINUTE_MS
+    await pollUntil(() => log.infoMessages.includes('Alarm.com cloud connectivity restored'), 'recovery')
+
+    expect(staleWarnings()).toEqual([
+      'Alarm.com cloud connectivity lost',
+      'Alarm.com has not returned "Front Door" for 8 minutes',
+    ])
+    await expect(readPanel()).resolves.toBeDefined()
+
+    omittedSensorIds = []
+    await pollUntil(() => log.infoMessages.includes('Alarm.com returns every device again'), 'the last device')
+  })
+
+  // Losing the rest of the devices is the outage itself, even after one went missing first.
+  it('says connectivity was lost when the rest go stale after one device did', async () => {
+    await launch()
+    omittedSensorIds = ['1234567-1']
+    clockOffsetMs = 6 * MINUTE_MS
+    await pollUntil(() => staleWarnings().length > 0, 'the first stale warning')
+
+    isFailing = true
+    clockOffsetMs = 12 * MINUTE_MS
+    await pollUntil(() => staleWarnings().length > 1, 'the connectivity warning')
+
+    expect(staleWarnings()).toEqual([
+      'Alarm.com has not returned "Front Door" for 6 minutes',
+      'Alarm.com cloud connectivity lost',
+    ])
+
+    isFailing = false
+    omittedSensorIds = []
+    // The clock jump outlives the session, so recovery signs in again first.
+    interceptSignInAgain()
+    await pollUntil(() => log.infoMessages.includes('Alarm.com cloud connectivity restored'), 'recovery')
   })
 
   /**

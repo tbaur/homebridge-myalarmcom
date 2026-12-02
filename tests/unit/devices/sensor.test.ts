@@ -381,10 +381,10 @@ describe('SensorAccessory', () => {
 
       accessory.update(withAttributes(smoke, { state: 4, openClosedStatus: 3 }))
       accessory.update(withAttributes(smoke, { state: 1, openClosedStatus: 3 }))
-      expect(messagesAt(log, 'info')).not.toContain('Upstairs Smoke: Not Reset')
+      expect(messagesAt(log, 'info')).not.toContain('Upstairs Smoke: Not Reset (Plugin poll)')
 
       accessory.update(withAttributes(smoke, { state: 1, openClosedStatus: 2 }))
-      expect(messagesAt(log, 'info')).toContain('Upstairs Smoke: Not Reset')
+      expect(messagesAt(log, 'info')).toContain('Upstairs Smoke: Not Reset (Plugin poll)')
     })
 
     it('says a contact is open when only its open/closed reading says so', () => {
@@ -394,7 +394,7 @@ describe('SensorAccessory', () => {
 
       accessory.update(withAttributes(door, { state: 1, openClosedStatus: 3 }))
 
-      expect(messagesAt(log, 'info')).toEqual(['Front Door: Open'])
+      expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Plugin poll)'])
       expect(accessory.isOpenContact).toBe(true)
       expect(accessory.isReadingDisputed).toBe(true)
     })
@@ -405,36 +405,47 @@ describe('SensorAccessory', () => {
       const accessory = mount(closed, 'contact')
 
       accessory.update(closed)
-      expect(messagesAt(log, 'debug')).toContain('Front Door: Closed')
-      expect(messagesAt(log, 'info')).not.toContain('Front Door: Closed')
+      expect(messagesAt(log, 'debug')).toContain('Front Door: Closed (Plugin poll)')
+      expect(messagesAt(log, 'info')).toEqual([])
 
       accessory.update(open)
-      expect(messagesAt(log, 'info')).toContain('Front Door: Open')
+      expect(messagesAt(log, 'info')).toContain('Front Door: Open (Plugin poll)')
 
       accessory.update(open)
-      expect(messagesAt(log, 'info').filter((message) => message === 'Front Door: Open')).toHaveLength(1)
+      expect(messagesAt(log, 'info').filter((message) => message === 'Front Door: Open (Plugin poll)')).toHaveLength(1)
     })
 
     it('logs motion Activated/Idle and smoke Activated/Not Reset on change', () => {
       const motion = mount(sensorNamed('Basement Motion'), 'motion')
       motion.update(sensorNamed('Basement Motion'))
       motion.update(withAttributes(sensorNamed('Basement Motion'), { state: 4, openClosedStatus: 3 }))
-      expect(messagesAt(log, 'info')).toContain('Basement Motion: Activated')
+      expect(messagesAt(log, 'info')).toContain('Basement Motion: Activated (Plugin poll)')
 
       log.info.mockClear()
       const smoke = mount(sensorNamed('Upstairs Smoke'), 'smoke')
       smoke.update(sensorNamed('Upstairs Smoke'))
       smoke.update(withAttributes(sensorNamed('Upstairs Smoke'), { state: 4, openClosedStatus: 3 }))
-      expect(messagesAt(log, 'info')).toContain('Upstairs Smoke: Activated')
+      expect(messagesAt(log, 'info')).toContain('Upstairs Smoke: Activated (Plugin poll)')
     })
 
     it('logs event-hinted contact changes at info after the first reading', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.update(withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 }))
 
+      accessory.notePush(820)
       accessory.applyImmediateState(true)
 
-      expect(messagesAt(log, 'info')).toContain('Front Door: Open')
+      expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com | Delivery: 820ms)'])
+    })
+
+    it('names Alarm.com without a delivery time when the event had none to trust', () => {
+      const accessory = mount(sensorNamed('Front Door'), 'contact')
+      accessory.update(withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 }))
+
+      accessory.notePush(null)
+      accessory.applyImmediateState(true)
+
+      expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com)'])
     })
   })
 
@@ -603,24 +614,26 @@ describe('SensorAccessory', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
 
+        accessory.notePush(null)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
         expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_DETECTED)
         expect(accessory.hasUnconfirmedPush).toBe(true)
-        expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed'])
+        expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed (Alarm.com)'])
       })
 
       it('confirms the pushed state once a read agrees', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
+        accessory.notePush(null)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
         accessory.update(door)
 
         expect(accessory.hasUnconfirmedPush).toBe(false)
-        expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed'])
+        expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed (Alarm.com)'])
         expect(messagesAt(log, 'warn')).toEqual([])
       })
 
@@ -687,7 +700,7 @@ describe('SensorAccessory', () => {
         jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
 
         expect(accessory.hasUnconfirmedPush).toBe(false)
-        expect(messagesAt(log, 'info')).not.toContain('Front Door: Closed')
+        expect(messagesAt(log, 'info')).not.toContainEqual(expect.stringMatching(/^Front Door: Closed /))
       })
 
       it('does not end a pulse by publishing while the reading is stale', () => {
@@ -698,7 +711,7 @@ describe('SensorAccessory', () => {
         accessory.setStale(true)
         jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
 
-        expect(messagesAt(log, 'info')).not.toContain('Front Door: Closed')
+        expect(messagesAt(log, 'info')).not.toContainEqual(expect.stringMatching(/^Front Door: Closed /))
       })
 
       // A push from before an outage says nothing about the state after it.

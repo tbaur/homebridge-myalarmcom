@@ -32,6 +32,7 @@ import {
 } from './diagnostics/collector'
 import { DiagnosticsReporter } from './diagnostics/reporter'
 import { refuseUntilFirstRead } from './devices/awaiting-read'
+import { measureDelivery } from './devices/change-log'
 import { PartitionAccessory, type PartitionAccessoryContext } from './devices/partition'
 import { SensorAccessory, type SensorAccessoryContext } from './devices/sensor'
 import { ConfigurationError } from './errors'
@@ -214,8 +215,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   readonly #readAt = new Map<string, number>()
   /** Whether any published device is being shown to HomeKit as stale. */
   #isStateStale = false
-  /** The most recent failure, so the stale warning can say what is wrong. */
-  #lastFailureDetail: string | null = null
+  /** Whether every published device went stale, so the log said connectivity was lost. */
+  #isConnectivityLost = false
   /** The PagerDuty startup line is once per process, including discovery retries. */
   #hasLoggedPagerDutySupport = false
 
@@ -460,6 +461,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
           // the failure would otherwise show that one reading, with no fault,
           // for as long as Homebridge runs.
           this.#isStateStale = true
+          this.#isConnectivityLost = true
           this.#setAccessoriesStale()
           return false
         }
@@ -983,6 +985,11 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const sensor = this.#sensors.get(deviceId)
     const hint = readSensorEventHint(event, sensor?.kind)
 
+    // Before the state is applied, so the change line it logs names the push.
+    const deliveryMs = measureDelivery(event.EventDateUtc, Date.now())
+    sensor?.notePush(deliveryMs)
+    this.#partitions.get(deviceId)?.notePush(deliveryMs)
+
     if (hint && sensor) {
       sensor.applyImmediateState(hint.isTriggered, hint.isTransient)
     } else if (sensor?.hasUnconfirmedPush === true) {
@@ -1226,7 +1233,6 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   #reportFailure(context: string, error: unknown): void {
     this.#noteSignalFailure(error)
     const detail = sanitizeError(error)
-    this.#lastFailureDetail = detail
 
     // User-actionable problems are rare and never self-heal, so they are loud —
     // but only once per distinct problem. A rejected password re-raises on every
@@ -1274,6 +1280,9 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     this.#consecutiveFailures = 0
     this.#hasWarnedAboutOutage = false
     this.#lastReportedError = null
+    // A read that works means a stream token can be had again, so a stream
+    // that gave up for want of one need not wait out its recovery interval.
+    this.#eventStream?.retryAfterApiRecovery()
   }
 
   /**
@@ -1288,7 +1297,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
 
   /**
    * Mark each device stale or current by the age of its last read, and say so
-   * once on the way in and once on the way out.
+   * on the way in and once on the way out.
    *
    * Without this an outage left every tile showing its last value with no
    * fault, indefinitely: "disarmed" or "no smoke" from hours ago looked exactly
@@ -1330,26 +1339,44 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       visit(deviceId, sensor)
     }
 
-    const wasStale = this.#isStateStale
-    this.#isStateStale = stale.length > 0
+    this.#announceStaleness(stale, total)
+  }
 
-    if (!wasStale && this.#isStateStale) {
+  /**
+   * Say when Alarm.com stops or starts being read, and which devices it leaves out.
+   *
+   * No cause here: when requests fail, the circuit breaker's line says so,
+   * and every failure's full error is on a debug line.
+   */
+  #announceStaleness(stale: ReadonlyArray<{ name: string, ageMs: number }>, total: number): void {
+    const wasStale = this.#isStateStale
+    const wasConnectivityLost = this.#isConnectivityLost
+    this.#isStateStale = stale.length > 0
+    const isEveryDeviceStale = this.#isStateStale && stale.length === total
+
+    const warnOfMissing = (): void => {
       const minutes = Math.round(Math.max(...stale.map((entry) => entry.ageMs)) / MS_PER_MINUTE)
-      if (stale.length === total) {
-        const cause = this.#lastFailureDetail === null ? '' : ` (last error: ${this.#lastFailureDetail})`
-        this.#log.warn(
-          `Alarm.com has not been read for ${minutes} minutes${cause}. `
-          + 'HomeKit shows the panel and sensors as not responding until it is read again.',
-        )
-      } else {
-        const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ')
-        this.#log.warn(
-          `Alarm.com has not returned ${names} for ${minutes} minutes. `
-          + 'HomeKit shows them as not responding until it does.',
-        )
+      const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ')
+      this.#log.warn(`Alarm.com has not returned ${names} for ${minutes} minutes`)
+    }
+
+    if (isEveryDeviceStale && !wasConnectivityLost) {
+      // Also when only some devices had gone stale before: losing the rest is
+      // the outage itself, and deserves its own line.
+      this.#isConnectivityLost = true
+      this.#log.warn('Alarm.com cloud connectivity lost')
+    } else if (wasConnectivityLost && !isEveryDeviceStale) {
+      // Reads work again. Any device still left out gets its own line, or the
+      // log's last word would stay "lost" while polling works.
+      this.#isConnectivityLost = false
+      this.#log.info('Alarm.com cloud connectivity restored')
+      if (this.#isStateStale) {
+        warnOfMissing()
       }
+    } else if (!wasStale && this.#isStateStale && !isEveryDeviceStale) {
+      warnOfMissing()
     } else if (wasStale && !this.#isStateStale) {
-      this.#log.info('Alarm.com is being read again; HomeKit shows the current state.')
+      this.#log.info('Alarm.com returns every device again')
     }
   }
 

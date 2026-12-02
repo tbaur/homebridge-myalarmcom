@@ -16,6 +16,7 @@ const session_manager_1 = require("./api/session-manager");
 const collector_1 = require("./diagnostics/collector");
 const reporter_1 = require("./diagnostics/reporter");
 const awaiting_read_1 = require("./devices/awaiting-read");
+const change_log_1 = require("./devices/change-log");
 const partition_1 = require("./devices/partition");
 const sensor_1 = require("./devices/sensor");
 const errors_1 = require("./errors");
@@ -158,8 +159,8 @@ class MyAlarmComPlatform {
     #readAt = new Map();
     /** Whether any published device is being shown to HomeKit as stale. */
     #isStateStale = false;
-    /** The most recent failure, so the stale warning can say what is wrong. */
-    #lastFailureDetail = null;
+    /** Whether every published device went stale, so the log said connectivity was lost. */
+    #isConnectivityLost = false;
     /** The PagerDuty startup line is once per process, including discovery retries. */
     #hasLoggedPagerDutySupport = false;
     constructor(log, config, api) {
@@ -371,6 +372,7 @@ class MyAlarmComPlatform {
                     // the failure would otherwise show that one reading, with no fault,
                     // for as long as Homebridge runs.
                     this.#isStateStale = true;
+                    this.#isConnectivityLost = true;
                     this.#setAccessoriesStale();
                     return false;
                 }
@@ -803,6 +805,10 @@ class MyAlarmComPlatform {
     #handleDeviceEvent(deviceId, event) {
         const sensor = this.#sensors.get(deviceId);
         const hint = (0, events_1.readSensorEventHint)(event, sensor?.kind);
+        // Before the state is applied, so the change line it logs names the push.
+        const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
+        sensor?.notePush(deliveryMs);
+        this.#partitions.get(deviceId)?.notePush(deliveryMs);
         if (hint && sensor) {
             sensor.applyImmediateState(hint.isTriggered, hint.isTransient);
         }
@@ -1028,7 +1034,6 @@ class MyAlarmComPlatform {
     #reportFailure(context, error) {
         this.#noteSignalFailure(error);
         const detail = (0, sanitizers_1.sanitizeError)(error);
-        this.#lastFailureDetail = detail;
         // User-actionable problems are rare and never self-heal, so they are loud —
         // but only once per distinct problem. A rejected password re-raises on every
         // poll cycle without touching the network, which at the default interval was
@@ -1071,6 +1076,9 @@ class MyAlarmComPlatform {
         this.#consecutiveFailures = 0;
         this.#hasWarnedAboutOutage = false;
         this.#lastReportedError = null;
+        // A read that works means a stream token can be had again, so a stream
+        // that gave up for want of one need not wait out its recovery interval.
+        this.#eventStream?.retryAfterApiRecovery();
     }
     /**
      * How long a device may go unread before HomeKit is told its state is stale.
@@ -1083,7 +1091,7 @@ class MyAlarmComPlatform {
     }
     /**
      * Mark each device stale or current by the age of its last read, and say so
-     * once on the way in and once on the way out.
+     * on the way in and once on the way out.
      *
      * Without this an outage left every tile showing its last value with no
      * fault, indefinitely: "disarmed" or "no smoke" from hours ago looked exactly
@@ -1123,23 +1131,44 @@ class MyAlarmComPlatform {
         for (const [deviceId, sensor] of this.#sensors) {
             visit(deviceId, sensor);
         }
+        this.#announceStaleness(stale, total);
+    }
+    /**
+     * Say when Alarm.com stops or starts being read, and which devices it leaves out.
+     *
+     * No cause here: when requests fail, the circuit breaker's line says so,
+     * and every failure's full error is on a debug line.
+     */
+    #announceStaleness(stale, total) {
         const wasStale = this.#isStateStale;
+        const wasConnectivityLost = this.#isConnectivityLost;
         this.#isStateStale = stale.length > 0;
-        if (!wasStale && this.#isStateStale) {
+        const isEveryDeviceStale = this.#isStateStale && stale.length === total;
+        const warnOfMissing = () => {
             const minutes = Math.round(Math.max(...stale.map((entry) => entry.ageMs)) / settings_1.MS_PER_MINUTE);
-            if (stale.length === total) {
-                const cause = this.#lastFailureDetail === null ? '' : ` (last error: ${this.#lastFailureDetail})`;
-                this.#log.warn(`Alarm.com has not been read for ${minutes} minutes${cause}. `
-                    + 'HomeKit shows the panel and sensors as not responding until it is read again.');
-            }
-            else {
-                const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ');
-                this.#log.warn(`Alarm.com has not returned ${names} for ${minutes} minutes. `
-                    + 'HomeKit shows them as not responding until it does.');
+            const names = stale.map((entry) => `"${entry.name}"`).sort().join(', ');
+            this.#log.warn(`Alarm.com has not returned ${names} for ${minutes} minutes`);
+        };
+        if (isEveryDeviceStale && !wasConnectivityLost) {
+            // Also when only some devices had gone stale before: losing the rest is
+            // the outage itself, and deserves its own line.
+            this.#isConnectivityLost = true;
+            this.#log.warn('Alarm.com cloud connectivity lost');
+        }
+        else if (wasConnectivityLost && !isEveryDeviceStale) {
+            // Reads work again. Any device still left out gets its own line, or the
+            // log's last word would stay "lost" while polling works.
+            this.#isConnectivityLost = false;
+            this.#log.info('Alarm.com cloud connectivity restored');
+            if (this.#isStateStale) {
+                warnOfMissing();
             }
         }
+        else if (!wasStale && this.#isStateStale && !isEveryDeviceStale) {
+            warnOfMissing();
+        }
         else if (wasStale && !this.#isStateStale) {
-            this.#log.info('Alarm.com is being read again; HomeKit shows the current state.');
+            this.#log.info('Alarm.com returns every device again');
         }
     }
     /** Mark every published device stale, when no further read will come. */

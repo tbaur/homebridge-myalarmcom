@@ -17,6 +17,8 @@ import type { EventStreamToken } from '../types/alarm';
 import { type AlarmComEvent } from '../types/events';
 import type { Logger } from '../utils/logger';
 export type { AlarmComEvent };
+/** Formats a duration as "45s", "12m 5s" or "3h 12m". */
+export declare function formatDuration(ms: number): string;
 export interface EventStreamOptions {
     log: Logger;
     /** Fetches a fresh token and endpoint. Called on every (re)connect. */
@@ -55,6 +57,19 @@ export declare class EventStream {
     getStatus(): EventStreamStatus;
     /** Open the stream and keep it open until {@link stop} is called. */
     start(): Promise<void>;
+    /**
+     * Try again now if the stream gave up because Alarm.com would not issue a
+     * token, instead of waiting out the recovery interval.
+     *
+     * The token comes from the same API the plugin polls. During an API outage
+     * every attempt fails within seconds and the stream gives up. Waiting out the
+     * recovery interval after the API comes back would leave push updates off for
+     * up to 15 minutes while reads already work. The platform calls this
+     * after every successful read, so it does nothing unless the stream is
+     * waiting on exactly that. At most once per outage, so a token request that
+     * keeps failing while reads work does not start new attempts on every poll.
+     */
+    retryAfterApiRecovery(): void;
     /** Close the stream and cancel all timers. */
     stop(): void;
 }

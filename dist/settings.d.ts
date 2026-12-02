@@ -398,6 +398,14 @@ export declare const WEBSOCKET_MAX_FAILURES = 5;
  */
 export declare const WEBSOCKET_RECOVERY_INTERVAL_MS: number;
 /**
+ * How long a WebSocket connection must last before earlier failures are forgotten.
+ *
+ * Not at open: Alarm.com can accept the upgrade and close the socket at once.
+ * Forgetting failures there would hold that loop at its first reconnect, so
+ * it would never give up.
+ */
+export declare const WEBSOCKET_STABLE_AFTER_MS: number;
+/**
  * Proactively re-establish the event stream on this interval (3.5 minutes).
  *
  * Alarm.com's stream token dies around five minutes; refreshing at five minutes

@@ -52,13 +52,25 @@ The warning and the refusal need an account with exactly one partition, counting
 
 **Arming takes a while.** Alarm.com holds an arming request open until the panel acknowledges, which takes about 20 seconds. HomeKit gives up waiting after 10, so the plugin answers HomeKit at 9 seconds, keeps the tile on the requested state, and logs the real outcome when it arrives. If the panel never reaches the requested state, the tile falls back to the panel's real state at the first read after about a minute and a half. A request made while another is still running waits for it, and only the latest one is sent, counting its minute and a half from then. Asking again for the state already being requested sends nothing new.
 
+**Change lines.** Each change to a tile is logged once, with where it came from:
+
+```text
+Zone One: Open (Alarm.com | Delivery: 820ms)
+Zone One: Closed (Plugin poll)
+Alarm Panel: Armed Stay (HomeKit | 18.4s, accepted)
+```
+
+- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or it is the first change a read found within a minute of a push. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival. It is left out when that time is missing, negative or over a minute.
+- `Plugin poll`: a regular read found the change, with no push before it.
+- `HomeKit`: an arm or disarm sent from HomeKit. The time runs from sending the request to Alarm.com accepting it. Accepted is not confirmed: the reads that follow show what the panel did.
+
 **Devices added or removed at the panel** are picked up by an hourly check, with no restart needed. One device that disappears is removed at once. If several disappear at once, the plugin keeps their tiles until a later check, normally the next hourly one, agrees. That is more often an incomplete reply from Alarm.com than a real removal. Meanwhile they show "No Response" once their last reading is too old.
 
 ## How the plugin talks to Alarm.com
 
 Alarm.com locks accounts that sign in or poll too often, and a locked account also loses the Alarm.com app. Everything here follows from that.
 
-- **Push first, polling behind it.** Alarm.com's event stream says which device changed, and the plugin then reads that device. Every device is also read on the poll interval. If the stream fails repeatedly, the plugin relies on polling and tries the stream again every 15 minutes.
+- **Push first, polling behind it.** Alarm.com's event stream says which device changed, and the plugin then reads that device. Every device is also read on the poll interval. If the stream fails repeatedly, the plugin relies on polling and tries the stream again every 15 minutes. If it failed because Alarm.com would not issue a stream token, it tries again as soon as a read works.
 - **One session, kept alive.** The plugin signs in once and keeps the session alive. It signs in again when Alarm.com drops the session or it goes unconfirmed for `authIntervalMinutes`, and never sooner than 10 minutes after the last successful sign-in. A failed sign-in is retried after a wait that doubles each time, from 3 seconds up to 10 minutes. If Alarm.com rejects the password or the two-factor cookie, the plugin stops signing in until Homebridge restarts.
 - **Paced requests.** At most one request a second and 60 a minute.
 - **Circuit breaker.** After 5 failures within 5 minutes, requests are refused locally for 30 seconds at a time until Alarm.com answers again.
@@ -113,13 +125,16 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
 
 - **`so the panel is asked to bypass`.** An arm was requested with contacts open, and `allowSensorBypass` is on, so the panel is asked to bypass them. The line names each one.
 
-- **`requesting <state>`, then `<state>, accepted in Ns`.** Normal. See "Arming takes a while" under [How the tiles behave](#how-the-tiles-behave).
+- **`requesting <state>`, then `<state> (HomeKit | Ns, accepted)`.** Normal. See "Arming takes a while" under [How the tiles behave](#how-the-tiles-behave).
 - **`holding <state> until the command already running finishes`** or **`is already being requested`.** You asked for a state while a request was still running. Only your latest request is sent, after the running one finishes. A request for the state that is already being sent is not sent twice.
 - **`did not reach <state>`.** The panel ended up somewhere other than the requested state, usually because of an open zone or a keypad abort. The tile shows the panel's real state.
 - **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again.
 - **`could not reach <state>`.** The request was refused, or never sent. The line says which.
-- **`Alarm.com has not been read for N minutes`** or **`Alarm.com has not returned <names> for N minutes`.** HomeKit shows those devices as not responding, because their last values are too old to trust. The first form names the last error. `being read again` follows when they recover.
-- **`Circuit breaker CLOSED -> OPEN`.** Requests failed repeatedly, so the plugin has stopped sending them for now. A `-> CLOSED` line follows when Alarm.com answers again.
+- **`Alarm.com cloud connectivity lost`.** No device has been read for long enough to trust, so HomeKit shows the panel and sensors as not responding. The lines before it usually say why. With `debug` on, each failed read's full error is on a `Poll failed` line. `Alarm.com cloud connectivity restored` follows when a read works again, with a line naming any device Alarm.com still leaves out.
+- **`Alarm.com has not returned <names> for N minutes`.** Alarm.com answered but left those devices out, so HomeKit shows them as not responding. `Alarm.com returns every device again` follows when it includes them.
+- **`Alarm.com requests failing (Circuit Breaker CLOSED -> OPEN)`.** Requests failed repeatedly, so the plugin refuses them locally for 30 seconds at a time until Alarm.com answers again. `Alarm.com requests successful (Circuit Breaker HALF_OPEN -> CLOSED)` follows when it does.
+- **`WebSocket closed`**, **`WebSocket error`**, **`WebSocket connection timeout`**, **`WebSocket token expired`** or **`Failed to create WebSocket`.** Push updates stopped. The plugin reconnects on its own (`WebSocket reconnecting in Ns`) and logs `WebSocket authenticated and ready` when they work again. Polling keeps HomeKit current in the meantime. An occasional drop is normal.
+- **`WebSocket unavailable after N attempts`.** The WebSocket kept failing, usually during an Alarm.com outage. The plugin relies on polling and tries again every 15 minutes, or as soon as a read works if Alarm.com was refusing requests. Later attempts in the same outage are logged only with `debug` on, until `WebSocket authenticated and ready`.
 - **`keep-alive failed repeatedly`.** The session was dropped after repeated failed keep-alives, and the next request signs in again. Usually a network blip.
 - **`no longer lists N devices that are in HomeKit`.** Several devices disappeared from Alarm.com's list at once. They are kept until a later check agrees. If you removed them at the panel, they go away on their own.
 - **`returned no detail for N device(s)`.** Alarm.com listed devices but did not describe them. Their tiles are kept, and show "No Response" if Alarm.com keeps leaving them out.
@@ -146,7 +161,7 @@ Health: healthy | devices 1p/19s | ws connected | api p50 120ms p95 410ms (req 4
 | --- | --- |
 | `healthy` / `degraded` | Overall state. A degraded line lists its reasons in brackets. |
 | `devices 1p/19s` | Partitions and sensors shown in HomeKit. |
-| `ws` | Event stream: `connected`, `connecting`, `disconnected`, `closed`, or `disabled` when `useEventStream` is off. |
+| `ws` | WebSocket: `connected`, `connecting`, `disconnected`, `closed`, or `disabled` when `useEventStream` is off. |
 | `api p50 / p95` | Typical and slow request times over recent requests. |
 | `req` / `err` | Requests and errors since the previous `Health:` line, or since startup on `Diagnostics start` and `Diagnostics stop`. |
 
@@ -157,7 +172,7 @@ Reasons for `degraded`:
 | `stateStale` | Some devices have not been read for long enough that HomeKit shows them as not responding. |
 | `sensorUnreadable` | A sensor sent a reading the plugin cannot interpret, so HomeKit shows it as not responding. |
 | `circuitBreakerOpen` | Requests are being refused locally after repeated failures. |
-| `webSocketDown` | The event stream is expected but has been down for over a minute. |
+| `webSocketDown` | The WebSocket is expected but has been down for over a minute. |
 | `apiErrorRateHigh` | More than half of recent requests failed. |
 
 When health changes between two lines, a `Health degraded:` warning or a `Health recovered:` line follows the regular one.

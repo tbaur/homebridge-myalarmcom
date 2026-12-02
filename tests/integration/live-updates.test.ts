@@ -279,7 +279,8 @@ describe('staying up to date after discovery', () => {
     await settle()
 
     expect(contactStateOf('Front Door')).toBe(CONTACT_DETECTED)
-    expect(log.infoMessages.filter((message) => message.startsWith('Front Door:'))).toEqual(['Front Door: Closed'])
+    // The event's timestamp is long past, so no delivery time is shown.
+    expect(log.infoMessages.filter((message) => message.startsWith('Front Door:'))).toEqual(['Front Door: Closed (Alarm.com)'])
     // Confirmed, so the follow-up reads stop.
     const readsAfter = targetedReadsOf(FRONT_DOOR).length
     await settle()

@@ -882,7 +882,7 @@ describe('AlarmComClient', () => {
 
       await expect(client.getSystemId()).rejects.toThrow()
 
-      expect(messagesAt(log, 'warn')).toContain('Circuit breaker CLOSED -> OPEN')
+      expect(messagesAt(log, 'warn')).toContain('Alarm.com requests failing (Circuit Breaker CLOSED -> OPEN)')
     })
 
     /**
@@ -920,7 +920,7 @@ describe('AlarmComClient', () => {
       breaker.recordFailure()
       breaker.recordFailure()
       expect(messagesAt(log, 'warn')).toEqual([
-        'Circuit breaker CLOSED -> OPEN',
+        'Alarm.com requests failing (Circuit Breaker CLOSED -> OPEN)',
       ])
 
       // Two failed probe cycles: each moves OPEN -> HALF_OPEN -> OPEN, and neither
@@ -934,14 +934,14 @@ describe('AlarmComClient', () => {
 
       expect(messagesAt(log, 'warn')).toHaveLength(1)
       expect(messagesAt(log, 'info')).toEqual([])
-      expect(messagesAt(log, 'debug').join('\n')).toContain('Circuit breaker OPEN -> HALF_OPEN')
+      expect(messagesAt(log, 'debug').join('\n')).toContain('Circuit Breaker OPEN -> HALF_OPEN')
 
       jest.advanceTimersByTime(1_000)
       expect(breaker.canRequest()).toBe(true)
       await expect(breaker.execute(() => Promise.resolve('ok'))).resolves.toBe('ok')
 
       expect(messagesAt(log, 'info')).toEqual([
-        'Circuit breaker HALF_OPEN -> CLOSED',
+        'Alarm.com requests successful (Circuit Breaker HALF_OPEN -> CLOSED)',
       ])
 
       jest.useRealTimers()

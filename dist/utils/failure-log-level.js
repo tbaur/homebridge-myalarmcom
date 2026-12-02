@@ -11,7 +11,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.failureLogLevel = failureLogLevel;
 exports.failureSignature = failureSignature;
+exports.shortFailureReason = shortFailureReason;
 const errors_1 = require("../errors");
+const sanitizers_1 = require("./sanitizers");
 /**
  * Log level for a failure the user may or may not be able to act on.
  *
@@ -66,5 +68,40 @@ function failureSignature(error) {
         return `${error.name}:${error.message}`;
     }
     return String(error);
+}
+/**
+ * A failure as a few words for a line people read at default log levels.
+ *
+ * The full message names the URL, a request tag and the duration. That detail
+ * belongs on the debug line next to it, not in a line meant to be scanned. An
+ * open circuit breaker is described by what it means: its own message names a
+ * UTC reset time, which reads as a wrong clock in a log written in local time.
+ */
+function shortFailureReason(error) {
+    if (error instanceof errors_1.CircuitBreakerError) {
+        return 'Alarm.com requests failing';
+    }
+    if (error instanceof errors_1.ApiResponseError) {
+        return `Alarm.com returned ${error.status}`;
+    }
+    if (error instanceof errors_1.SessionExpiredError) {
+        return 'Alarm.com returned 401';
+    }
+    if (error instanceof errors_1.ForbiddenError) {
+        return 'Alarm.com returned 403';
+    }
+    if (error instanceof errors_1.RateLimitError) {
+        return 'Alarm.com returned 429';
+    }
+    if (error instanceof errors_1.TimeoutError) {
+        return 'request timed out';
+    }
+    if (error instanceof errors_1.NetworkError) {
+        return 'network error';
+    }
+    if (error instanceof errors_1.ApiParseError) {
+        return 'Alarm.com sent an answer this plugin cannot read';
+    }
+    return (0, sanitizers_1.sanitizeError)(error);
 }
 //# sourceMappingURL=failure-log-level.js.map
