@@ -207,6 +207,16 @@ export class PartitionAccessory {
   }
 
   /**
+   * Note that Alarm.com pushed an event for this partition, so the change line
+   * that the read after it produces names it as the source.
+   *
+   * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+   */
+  notePush(deliveryMs: number | null): void {
+    this.#logChange.notePush(deliveryMs)
+  }
+
+  /**
    * Republish the name when Alarm.com reports a different one.
    *
    * The constructor sets it once, and the constructor does not re-run for an
@@ -948,7 +958,7 @@ export class PartitionAccessory {
     // took the request, and measured live it says that in 1.1s for a disarm
     // the panel never carried out. The poll is what confirms; if the panel
     // ends somewhere else, the change logger reports that state instead.
-    this.#log.info(`${this.#name}: ${label}, accepted in ${toSeconds(elapsedMs)}`)
+    this.#log.info(`${this.#name}: ${label} (HomeKit | ${toSeconds(elapsedMs)}, accepted)`)
     // Marked without logging so the confirming poll, which reports this same
     // state, does not repeat it. Priming by reporting emitted a second, nearly
     // identical line immediately after this one.

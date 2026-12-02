@@ -240,10 +240,10 @@ describe('PartitionAccessory', () => {
 
     it('logs arming changes at info after the first reading', () => {
       accessory.update(withAttributes({ state: 1 }))
-      expect(messagesAt(log, 'debug')).toContain('Home: Disarmed')
+      expect(messagesAt(log, 'debug')).toContain('Home: Disarmed (Plugin poll)')
 
       accessory.update(withAttributes({ state: 3 }))
-      expect(messagesAt(log, 'info')).toContain('Home: Armed Away')
+      expect(messagesAt(log, 'info')).toContain('Home: Armed Away (Plugin poll)')
     })
 
     /**
@@ -541,7 +541,7 @@ describe('PartitionAccessory', () => {
       // log three lines, two of them near-duplicates, past a green suite.
       expect(messagesAt(log, 'info')).toEqual([
         'Home: requesting Armed Away',
-        expect.stringMatching(/^Home: Armed Away, accepted in [\d.]+s$/),
+        expect.stringMatching(/^Home: Armed Away \(HomeKit \| [\d.]+s, accepted\)$/),
       ])
     })
 
@@ -559,7 +559,7 @@ describe('PartitionAccessory', () => {
       const armedLines = messagesAt(log, 'info').filter((message) => message.includes('Armed Away'))
 
       expect(armedLines).toEqual(['Home: requesting Armed Away', expect.stringContaining(
-        'Home: Armed Away, accepted in',
+        'Home: Armed Away (HomeKit | ',
       )])
     })
 
@@ -793,7 +793,7 @@ describe('PartitionAccessory', () => {
       expect(bed.commandPartition).toHaveBeenCalledWith('1234567-127', 'disarm', expect.any(Object))
       expect(messagesAt(log, 'info')).toEqual([
         'Home: requesting Disarmed',
-        expect.stringMatching(/^Home: Disarmed, accepted in [\d.]+s$/),
+        expect.stringMatching(/^Home: Disarmed \(HomeKit \| [\d.]+s, accepted\)$/),
       ])
     })
 
@@ -1022,7 +1022,7 @@ describe('PartitionAccessory', () => {
 
       expect(messagesAt(log, 'info')).toEqual([
         'Home: requesting Armed Away',
-        expect.stringMatching(/^Home: Armed Away, accepted in [\d.]+s$/),
+        expect.stringMatching(/^Home: Armed Away \(HomeKit \| [\d.]+s, accepted\)$/),
       ])
       expect(bed.recordCommand).toHaveBeenCalledTimes(1)
       expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
@@ -1296,7 +1296,7 @@ describe('PartitionAccessory', () => {
       expect(bed.commandPartition).toHaveBeenCalledTimes(1)
       expect(messagesAt(log, 'info')).toContain('Home: Armed Away is already being requested')
       // The running command owns the tile again, so its result is reported and read back.
-      expect(messagesAt(log, 'info')).toContainEqual(expect.stringMatching(/^Home: Armed Away, accepted in /))
+      expect(messagesAt(log, 'info')).toContainEqual(expect.stringMatching(/^Home: Armed Away \(HomeKit \| /))
       expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
     })
 

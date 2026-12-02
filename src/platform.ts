@@ -32,6 +32,7 @@ import {
 } from './diagnostics/collector'
 import { DiagnosticsReporter } from './diagnostics/reporter'
 import { refuseUntilFirstRead } from './devices/awaiting-read'
+import { measureDelivery } from './devices/change-log'
 import { PartitionAccessory, type PartitionAccessoryContext } from './devices/partition'
 import { SensorAccessory, type SensorAccessoryContext } from './devices/sensor'
 import { ConfigurationError } from './errors'
@@ -983,6 +984,11 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   #handleDeviceEvent(deviceId: string, event: AlarmComEvent): void {
     const sensor = this.#sensors.get(deviceId)
     const hint = readSensorEventHint(event, sensor?.kind)
+
+    // Before the state is applied, so the change line it logs names the push.
+    const deliveryMs = measureDelivery(event.EventDateUtc, Date.now())
+    sensor?.notePush(deliveryMs)
+    this.#partitions.get(deviceId)?.notePush(deliveryMs)
 
     if (hint && sensor) {
       sensor.applyImmediateState(hint.isTriggered, hint.isTransient)

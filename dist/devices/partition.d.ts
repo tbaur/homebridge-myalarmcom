@@ -29,6 +29,13 @@ export declare class PartitionAccessory {
      */
     get hasActiveAlarm(): boolean;
     /**
+     * Note that Alarm.com pushed an event for this partition, so the change line
+     * that the read after it produces names it as the source.
+     *
+     * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+     */
+    notePush(deliveryMs: number | null): void;
+    /**
      * Republish the name when Alarm.com reports a different one.
      *
      * The constructor sets it once, and the constructor does not re-run for an

@@ -52,6 +52,18 @@ The warning and the refusal need an account with exactly one partition, counting
 
 **Arming takes a while.** Alarm.com holds an arming request open until the panel acknowledges, which takes about 20 seconds. HomeKit gives up waiting after 10, so the plugin answers HomeKit at 9 seconds, keeps the tile on the requested state, and logs the real outcome when it arrives. If the panel never reaches the requested state, the tile falls back to the panel's real state at the first read after about a minute and a half. A request made while another is still running waits for it, and only the latest one is sent, counting its minute and a half from then. Asking again for the state already being requested sends nothing new.
 
+**Change lines.** Each change to a tile is logged once, with where it came from:
+
+```text
+Zone One: Open (Alarm.com | Delivery: 820ms)
+Zone One: Closed (Plugin poll)
+Alarm Panel: Armed Stay (HomeKit | 18.4s, accepted)
+```
+
+- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or a read within a minute of a push found it. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival. It is left out when that time is missing, negative or over a minute.
+- `Plugin poll`: a regular read found the change, with no push before it.
+- `HomeKit`: an arm or disarm sent from HomeKit. The time runs from sending the request to Alarm.com accepting it. Accepted is not confirmed: the reads that follow show what the panel did.
+
 **Devices added or removed at the panel** are picked up by an hourly check, with no restart needed. One device that disappears is removed at once. If several disappear at once, the plugin keeps their tiles until a later check, normally the next hourly one, agrees. That is more often an incomplete reply from Alarm.com than a real removal. Meanwhile they show "No Response" once their last reading is too old.
 
 ## How the plugin talks to Alarm.com
@@ -113,7 +125,7 @@ Search the log for the quoted text. `N`, `…` and words in angle brackets stand
 
 - **`so the panel is asked to bypass`.** An arm was requested with contacts open, and `allowSensorBypass` is on, so the panel is asked to bypass them. The line names each one.
 
-- **`requesting <state>`, then `<state>, accepted in Ns`.** Normal. See "Arming takes a while" under [How the tiles behave](#how-the-tiles-behave).
+- **`requesting <state>`, then `<state> (HomeKit | Ns, accepted)`.** Normal. See "Arming takes a while" under [How the tiles behave](#how-the-tiles-behave).
 - **`holding <state> until the command already running finishes`** or **`is already being requested`.** You asked for a state while a request was still running. Only your latest request is sent, after the running one finishes. A request for the state that is already being sent is not sent twice.
 - **`did not reach <state>`.** The panel ended up somewhere other than the requested state, usually because of an open zone or a keypad abort. The tile shows the panel's real state.
 - **`no confirmation for <state>`.** The plugin cannot tell whether the panel acted: the reply was lost or unreadable, a gateway gave up, or Homebridge stopped mid-request. Check the Alarm.com app before trying again.

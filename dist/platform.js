@@ -16,6 +16,7 @@ const session_manager_1 = require("./api/session-manager");
 const collector_1 = require("./diagnostics/collector");
 const reporter_1 = require("./diagnostics/reporter");
 const awaiting_read_1 = require("./devices/awaiting-read");
+const change_log_1 = require("./devices/change-log");
 const partition_1 = require("./devices/partition");
 const sensor_1 = require("./devices/sensor");
 const errors_1 = require("./errors");
@@ -804,6 +805,10 @@ class MyAlarmComPlatform {
     #handleDeviceEvent(deviceId, event) {
         const sensor = this.#sensors.get(deviceId);
         const hint = (0, events_1.readSensorEventHint)(event, sensor?.kind);
+        // Before the state is applied, so the change line it logs names the push.
+        const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
+        sensor?.notePush(deliveryMs);
+        this.#partitions.get(deviceId)?.notePush(deliveryMs);
         if (hint && sensor) {
             sensor.applyImmediateState(hint.isTriggered, hint.isTransient);
         }
