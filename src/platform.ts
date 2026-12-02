@@ -355,9 +355,15 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       return []
     }
 
+    // A contact showing a pushed close while Alarm.com still reads it open is
+    // listed as disputed: not refused over, but named if an arm bypasses it.
     return [...this.#sensors.values()]
-      .filter((sensor) => sensor.isOpenContact)
-      .map((sensor) => ({ name: sensor.name, isBypassed: sensor.isBypassed, isDisputed: sensor.isReadingDisputed }))
+      .filter((sensor) => sensor.isOpenContact || sensor.isHeldOpen)
+      .map((sensor) => ({
+        name: sensor.name,
+        isBypassed: sensor.isBypassed,
+        isDisputed: sensor.isReadingDisputed || !sensor.isOpenContact,
+      }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }
 
@@ -979,6 +985,10 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
 
     if (hint && sensor) {
       sensor.applyImmediateState(hint.isTriggered, hint.isTransient)
+    } else if (sensor?.hasUnconfirmedPush === true) {
+      // A frame that cannot be decoded may mean the state changed again, so
+      // the read that follows decides instead of the earlier push.
+      sensor.dropPushedState()
     }
 
     this.#diagnostics.externalChange()

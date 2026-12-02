@@ -43,7 +43,7 @@ The warning and the refusal need an account with exactly one partition, counting
 - After a restart, every tile shows "No Response" and a fault until Alarm.com has been read, and the panel refuses arm and disarm until then. If startup stops, with `Initial discovery failed and will not be retried` in the log, the tiles stay that way until you fix the problem and restart Homebridge.
 - A device not read for 5 minutes, or for twice the poll interval if that is longer, shows "No Response" and a fault until it is read again. The log says so once.
 - A sensor state the plugin does not recognise falls back to Alarm.com's open/closed reading, and the log says so. If the state and the open/closed reading disagree, the tile shows the tripped one (open, motion or smoke), and the log says so. If the plugin cannot interpret either, or the device changes type, the tile shows "No Response" and a fault.
-- A door or window change pushed by Alarm.com shows at once. Alarm.com's own reading can lag the push by several seconds, so a reading that still shows the old state does not undo the change for up to a minute; the plugin keeps reading until they agree.
+- A door or window change pushed by Alarm.com shows at once. Alarm.com's own reading can lag the push by up to about a minute, so a reading that still shows the old state does not undo the change for that minute; the plugin keeps reading until they agree, and after the minute Alarm.com's reading wins.
 - A panel state the plugin does not recognise shows "No Response" and a fault until Alarm.com reports a state it knows.
 
 **Triggered alarm.** During an alarm Alarm.com keeps reporting the arming mode, plus a separate alarm flag. The plugin shows the alarm.

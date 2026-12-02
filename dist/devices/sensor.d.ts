@@ -20,7 +20,6 @@ export interface SensorAccessoryContext {
     kind: SensorServiceKind;
     displayName: string;
 }
-/** A HomeKit accessory backed by one Alarm.com sensor. */
 export declare class SensorAccessory {
     #private;
     constructor(platform: MyAlarmComPlatform, accessory: PlatformAccessory, kind: SensorServiceKind, log: Logger);
@@ -58,6 +57,19 @@ export declare class SensorAccessory {
     get isReadingDisputed(): boolean;
     /** Whether a push event's state is still waiting for a read that agrees with it. */
     get hasUnconfirmedPush(): boolean;
+    /**
+     * Whether this contact shows a pushed close while Alarm.com's latest read says
+     * it is open. The arming check treats it as open but disputed, so an arm is
+     * warned about rather than bypassing a door nobody has confirmed shut.
+     */
+    get isHeldOpen(): boolean;
+    /**
+     * Stop waiting for a read that agrees with the last push event, so the next
+     * read decides. Called when a later frame for this sensor could not be
+     * decoded: the state may have changed again, and holding the old event would
+     * hide it.
+     */
+    dropPushedState(): void;
     /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.

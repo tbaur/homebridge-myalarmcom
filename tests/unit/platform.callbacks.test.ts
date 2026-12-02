@@ -21,6 +21,7 @@
 import nock from 'nock'
 import { SessionManager } from '../../src/api/session-manager'
 import { MyAlarmComPlatform } from '../../src/platform'
+import type { AlarmComEvent } from '../../src/types/events'
 import { BASE_URL, KEEPALIVE_INTERVAL_MS } from '../../src/settings'
 import type { MyAlarmComPlatformConfig } from '../../src/types/config'
 import {
@@ -44,6 +45,7 @@ jest.mock('../../src/utils/retry', () => {
 interface CapturedStreamOptions {
   onUnavailable?: () => void
   onRecovered?: () => void
+  onDeviceEvent?: (deviceId: string, event: AlarmComEvent) => void
 }
 
 let capturedStreamOptions: CapturedStreamOptions | null = null
@@ -251,6 +253,36 @@ describe('platform collaborator callbacks', () => {
 
       // Kitchen Window is still open; it is simply no longer attributable.
       expect(platform.listOpenContacts()).toEqual([])
+    })
+
+    /**
+     * A pushed close is held while Alarm.com still reads the contact open. The
+     * door may in fact be open, so the arming check must still see it, as
+     * disputed: named if an arm bypasses it, not silently left out.
+     */
+    it('lists a contact still read open behind a pushed close, as disputed', async () => {
+      const platform = await launch()
+      expect(capturedStreamOptions?.onDeviceEvent).toBeDefined()
+      // Alarm.com's API has not caught up: it still reads the window open.
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, replyWithRequested(sensorsFixture.data))
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-2', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 2,
+        EventType: 0,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: 'openClosedStatusWord=closed',
+        DeviceType: 1,
+      })
+      await waitFor(
+        () => platform.listOpenContacts().some((contact) => contact.name === 'Kitchen Window'),
+        { description: 'the held read to come back open' },
+      )
+
+      expect(platform.listOpenContacts()).toEqual([{ name: 'Kitchen Window', isBypassed: false, isDisputed: true }])
     })
 
     // Hiding a partition from HomeKit does not move its sensors off the system.

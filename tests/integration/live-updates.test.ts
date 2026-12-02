@@ -280,6 +280,26 @@ describe('staying up to date after discovery', () => {
     expect(targetedReadsOf(FRONT_DOOR)).toHaveLength(readsAfter)
   })
 
+  // A frame the plugin cannot decode may mean the door moved again, so the read decides.
+  it('lets the next read decide after a frame it cannot decode', async () => {
+    mockFollowUpDelaysMs = Array.from({ length: 20 }, () => 400)
+    sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+    await launch()
+    await waitForSocket()
+
+    pushEvent(DOOR_CLOSED)
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length >= 1, { description: 'a stale read', timeoutMs: 5_000 })
+    expect(contactStateOf('Front Door')).toBe(api.hap.Characteristic.ContactSensorState.CONTACT_DETECTED)
+
+    pushEvent({ ...DOOR_OPENED, EventType: 999 })
+
+    await waitFor(
+      () => contactStateOf('Front Door') === api.hap.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED,
+      { description: 'the read to decide', timeoutMs: 5_000 },
+    )
+    expect(log.warnings.filter((message) => message.includes('still reports'))).toEqual([])
+  })
+
   /**
    * The pushed state is held only for a while. If Alarm.com still disagrees
    * after that, its own reading wins, so a wrong push cannot stand for good.

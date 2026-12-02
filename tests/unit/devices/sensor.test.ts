@@ -624,13 +624,89 @@ describe('SensorAccessory', () => {
         expect(messagesAt(log, 'warn')).toEqual([])
       })
 
+      // The last follow-up read can fail; the latest held read must still win.
+      it('shows the latest held read when the wait ends, even with no read after it', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(open)
+        accessory.applyImmediateState(false)
+        accessory.update(open)
+
+        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS)
+
+        expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+        expect(accessory.hasUnconfirmedPush).toBe(false)
+        expect(messagesAt(log, 'warn')).toEqual([
+          `Front Door: Alarm.com still reports Open ${PUSH_CONFIRM_WINDOW_MS / 1_000}s after its push event said Closed; showing Open.`,
+        ])
+      })
+
+      // A door that reopened is open, whatever the held push says, so the arming check must see it.
+      it('reports a held read that says open', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(open)
+        accessory.applyImmediateState(false)
+        accessory.update(open)
+
+        expect(accessory.isOpenContact).toBe(false)
+        expect(accessory.isHeldOpen).toBe(true)
+      })
+
+      it('lets the next read decide once the push is dropped', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(open)
+        accessory.applyImmediateState(false)
+
+        accessory.dropPushedState()
+        accessory.update(open)
+
+        expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+        expect(messagesAt(log, 'warn')).toEqual([])
+      })
+
+      // A push from before an outage says nothing about the state after it.
+      it('forgets a push once the reading goes stale', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(open)
+        accessory.applyImmediateState(false)
+
+        accessory.setStale(true)
+
+        expect(accessory.hasUnconfirmedPush).toBe(false)
+      })
+
+      // The pulse ending is not a new event, so it must not restart the wait.
+      it('times the wait from an open-and-close event, not from the end of its pulse', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.applyImmediateState(true, true)
+
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+        expect(accessory.hasUnconfirmedPush).toBe(true)
+
+        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - TRANSIENT_HINT_RESET_MS)
+        expect(accessory.hasUnconfirmedPush).toBe(false)
+      })
+
+      // Only the state from before the event can be the API lagging; a door opened again is news.
+      it('shows a read that differs from the state before the event at once', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.applyImmediateState(true, true)
+
+        accessory.update(open)
+
+        expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+        expect(accessory.hasUnconfirmedPush).toBe(false)
+      })
+
       it('lets a read that still disagrees win once the wait runs out, and warns', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
         accessory.applyImmediateState(false)
 
-        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS)
+        jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - 1)
         accessory.update(open)
+        jest.advanceTimersByTime(1)
 
         expect(valueOf(Characteristic.ContactSensorState)).toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
         expect(accessory.hasUnconfirmedPush).toBe(false)
@@ -683,19 +759,21 @@ describe('SensorAccessory', () => {
       it('leaves no timer behind once disposed', () => {
         const accessory = mount(sensorNamed('Front Door'), 'contact')
         accessory.applyImmediateState(true, true)
-        expect(jest.getTimerCount()).toBe(1)
+        expect(jest.getTimerCount()).toBeGreaterThan(0)
 
         accessory.dispose()
 
         expect(jest.getTimerCount()).toBe(0)
       })
 
-      it('does not arm a timer for a sustained open', () => {
+      it('does not reset a sustained open', () => {
         const accessory = mount(sensorNamed('Front Door'), 'contact')
 
         accessory.applyImmediateState(true, false)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
 
-        expect(jest.getTimerCount()).toBe(0)
+        expect(valueOf(Characteristic.ContactSensorState))
+          .toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
       })
     })
 

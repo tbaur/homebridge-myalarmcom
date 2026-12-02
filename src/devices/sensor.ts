@@ -35,6 +35,16 @@ export interface SensorAccessoryContext {
 }
 
 /** A HomeKit accessory backed by one Alarm.com sensor. */
+/** A push event's state, waiting for a read that agrees with it. */
+interface PushedState {
+  /** The state a read has to agree with. */
+  isTriggered: boolean
+  /** The state shown before the event, which is what a lagging read repeats. */
+  before: boolean | null
+  /** When the event arrived. */
+  at: number
+}
+
 export class SensorAccessory {
   readonly #platform: MyAlarmComPlatform
   readonly #accessory: PlatformAccessory
@@ -78,7 +88,11 @@ export class SensorAccessory {
    * {@link PUSH_CONFIRM_WINDOW_MS} has passed. Alarm.com's API lags its event
    * stream, so a read soon after an event can still report the old state.
    */
-  #pushed: { isTriggered: boolean, at: number } | null = null
+  #pushed: PushedState | null = null
+  /** The latest read held back while {@link #pushed} waits, applied when the wait ends. */
+  #heldRead: MappedSensorState | null = null
+  /** Ends the wait for a read that agrees, even if no read arrives after it. */
+  #pushWindowTimer: NodeJS.Timeout | null = null
 
   constructor(
     platform: MyAlarmComPlatform,
@@ -157,6 +171,28 @@ export class SensorAccessory {
   }
 
   /**
+   * Whether this contact shows a pushed close while Alarm.com's latest read says
+   * it is open. The arming check treats it as open but disputed, so an arm is
+   * warned about rather than bypassing a door nobody has confirmed shut.
+   */
+  get isHeldOpen(): boolean {
+    return this.#kind === 'contact'
+      && !this.#isStale
+      && !this.#isUnreadable
+      && this.#heldRead?.isTriggered === true
+  }
+
+  /**
+   * Stop waiting for a read that agrees with the last push event, so the next
+   * read decides. Called when a later frame for this sensor could not be
+   * decoded: the state may have changed again, and holding the old event would
+   * hide it.
+   */
+  dropPushedState(): void {
+    this.#endPush()
+  }
+
+  /**
    * Latest reading, or null before the first one and while the latest reading
    * cannot be interpreted.
    *
@@ -191,6 +227,7 @@ export class SensorAccessory {
   /** Release any timer this accessory owns, so shutdown is clean. */
   dispose(): void {
     this.#clearTransientReset()
+    this.#endPush()
   }
 
   /**
@@ -276,17 +313,10 @@ export class SensorAccessory {
       this.#log.debug(`${this.#name}: not showing a push event while its state cannot be confirmed`)
       return
     }
-    this.#isTriggered = isTriggered
     // An open-and-closed event shows "open" briefly but settles closed, so that
     // is the state a read has to agree with.
-    this.#pushed = { isTriggered: isTransient ? false : isTriggered, at: Date.now() }
-
-    this.#service.updateCharacteristic(
-      this.#primaryCharacteristic(),
-      toCharacteristicValue(this.#kind, isTriggered),
-    )
-
-    this.#logChange.report(this.#name, toImmediateSensorLabel(this.#kind, isTriggered))
+    this.#startPush(isTransient ? false : isTriggered, this.#isTriggered)
+    this.#publish(isTriggered)
 
     if (isTransient && isTriggered) {
       this.#transientResetTimer = setTimeout(() => {
@@ -294,9 +324,49 @@ export class SensorAccessory {
         this.#log.debug(
           `${this.#name}: clearing a momentary event that was never confirmed by a read`,
         )
-        this.applyImmediateState(false)
+        // The pulse ends, but the wait for a read that agrees runs on from the
+        // event, not from here.
+        this.#publish(false)
       }, TRANSIENT_HINT_RESET_MS)
       this.#transientResetTimer.unref?.()
+    }
+  }
+
+  /** Show a state in HomeKit and log the change. */
+  #publish(isTriggered: boolean): void {
+    this.#isTriggered = isTriggered
+    this.#service.updateCharacteristic(
+      this.#primaryCharacteristic(),
+      toCharacteristicValue(this.#kind, isTriggered),
+    )
+    this.#logChange.report(this.#name, toImmediateSensorLabel(this.#kind, isTriggered))
+  }
+
+  /** Wait for a read that agrees with a push event, for at most the window. */
+  #startPush(isTriggered: boolean, before: boolean | null): void {
+    this.#endPush()
+    const pushed: PushedState = { isTriggered, before, at: Date.now() }
+    this.#pushed = pushed
+    this.#pushWindowTimer = setTimeout(() => {
+      this.#pushWindowTimer = null
+      const held = this.#heldRead
+      this.#endPush()
+      // The reads kept disagreeing and none arrived after the wait: show the
+      // latest of them rather than keep a push nothing has confirmed.
+      if (held !== null && held.isTriggered !== pushed.isTriggered) {
+        this.#warnPushOverruled(held.isTriggered, pushed)
+        this.#showReading(held)
+      }
+    }, PUSH_CONFIRM_WINDOW_MS)
+    this.#pushWindowTimer.unref?.()
+  }
+
+  #endPush(): void {
+    this.#pushed = null
+    this.#heldRead = null
+    if (this.#pushWindowTimer) {
+      clearTimeout(this.#pushWindowTimer)
+      this.#pushWindowTimer = null
     }
   }
 
@@ -317,9 +387,6 @@ export class SensorAccessory {
    * sensor never quietly reports "all clear".
    */
   update(resource: Resource<SensorAttributes>): void {
-    // An authoritative read supersedes any momentary event pulse.
-    this.#clearTransientReset()
-
     const attributes = resource.attributes
     const name = this.#name
     const mapped = toHomeKitSensorState(attributes)
@@ -370,11 +437,8 @@ export class SensorAccessory {
 
     this.#reportAmbiguity(attributes, mapped)
     this.#noteReadable()
-    const isAccepted = this.#acceptsRead(mapped.isTriggered)
-    if (isAccepted) {
-      this.#service.updateCharacteristic(this.#primaryCharacteristic(), mapped.value)
-      this.#isTriggered = mapped.isTriggered
-      this.#isDisputed = mapped.isDisputed
+    if (this.#acceptsRead(mapped)) {
+      this.#showReading(mapped)
     }
 
     const { Characteristic } = this.#platform
@@ -389,14 +453,21 @@ export class SensorAccessory {
     this.#isMalfunctioning = attributes.isMalfunctioning
     this.#isBypassed = attributes.isBypassed === true
     this.#applyFault()
+  }
 
-    if (!isAccepted) {
-      return
-    }
+  /** Show a read in HomeKit. A read that is shown ends any momentary event pulse. */
+  #showReading(mapped: MappedSensorState): void {
+    this.#clearTransientReset()
+    this.#service.updateCharacteristic(this.#primaryCharacteristic(), mapped.value)
+    this.#isTriggered = mapped.isTriggered
+    this.#isDisputed = mapped.isDisputed
     // A disputed or fallback reading is logged as the value the tile shows.
     // Alarm.com's own text for `state` would contradict the tile, and the
-    // warning above already names both raw values.
-    this.#logChange.report(name, mapped.isAmbiguous ? toImmediateSensorLabel(this.#kind, mapped.isTriggered) : mapped.label)
+    // ambiguity warning already names both raw values.
+    this.#logChange.report(
+      this.#name,
+      mapped.isAmbiguous ? toImmediateSensorLabel(this.#kind, mapped.isTriggered) : mapped.label,
+    )
   }
 
   /** Warn once per run of readings whose two fields do not match. */
@@ -431,29 +502,42 @@ export class SensorAccessory {
    * Once {@link PUSH_CONFIRM_WINDOW_MS} has passed, the read wins and the
    * disagreement is logged.
    */
-  #acceptsRead(isTriggered: boolean): boolean {
+  #acceptsRead(mapped: MappedSensorState): boolean {
     const pushed = this.#pushed
     if (pushed === null) {
       return true
     }
-    if (pushed.isTriggered === isTriggered) {
-      this.#pushed = null
+    if (pushed.isTriggered === mapped.isTriggered) {
+      this.#endPush()
       return true
     }
-
-    const read = toImmediateSensorLabel(this.#kind, isTriggered)
-    const elapsedMs = Date.now() - pushed.at
-    if (elapsedMs < PUSH_CONFIRM_WINDOW_MS) {
-      this.#log.debug(`${this.#name}: Alarm.com still reports ${read}; waiting for it to catch up with the push event`)
+    // Only the state from before the event can be the API lagging behind. Any
+    // other reading is news, such as a door opened again after an open-and-
+    // close event, and is shown at once.
+    if (mapped.isTriggered !== pushed.before) {
+      this.#endPush()
+      return true
+    }
+    if (Date.now() - pushed.at < PUSH_CONFIRM_WINDOW_MS) {
+      this.#heldRead = mapped
+      this.#log.debug(
+        `${this.#name}: Alarm.com still reports ${toImmediateSensorLabel(this.#kind, mapped.isTriggered)}; `
+        + 'waiting for it to catch up with the push event',
+      )
       return false
     }
 
-    this.#pushed = null
-    this.#log.warn(
-      `${this.#name}: Alarm.com still reports ${read} ${Math.round(elapsedMs / MS_PER_SECOND)}s after its push event `
-      + `said ${toImmediateSensorLabel(this.#kind, pushed.isTriggered)}; showing ${read}.`,
-    )
+    this.#endPush()
+    this.#warnPushOverruled(mapped.isTriggered, pushed)
     return true
+  }
+
+  #warnPushOverruled(isTriggered: boolean, pushed: PushedState): void {
+    const read = toImmediateSensorLabel(this.#kind, isTriggered)
+    this.#log.warn(
+      `${this.#name}: Alarm.com still reports ${read} ${Math.round((Date.now() - pushed.at) / MS_PER_SECOND)}s `
+      + `after its push event said ${toImmediateSensorLabel(this.#kind, pushed.isTriggered)}; showing ${read}.`,
+    )
   }
 
   /**
@@ -468,10 +552,16 @@ export class SensorAccessory {
       return
     }
     this.#isStale = isStale
+    // A push from before the outage says nothing about the state after it.
+    if (isStale) {
+      this.#endPush()
+    }
     this.#applyFault()
   }
 
   #markUnreadable(): void {
+    this.#clearTransientReset()
+    this.#endPush()
     this.#isUnreadable = true
     this.#applyFault()
   }
