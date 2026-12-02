@@ -436,6 +436,86 @@ describe('EventStream', () => {
       expect(stream.isConnected).toBe(true)
     })
 
+    /** Fail every connect until the stream gives up, without opening a socket. */
+    async function giveUp(): Promise<void> {
+      const before = onUnavailable.mock.calls.length + messagesAt(log, 'debug').filter((message) => (
+        message.startsWith('WebSocket unavailable after')
+      )).length
+      const givenUp = (): number => onUnavailable.mock.calls.length + messagesAt(log, 'debug').filter((message) => (
+        message.startsWith('WebSocket unavailable after')
+      )).length
+      for (let attempt = 0; attempt < 20 && givenUp() === before; attempt++) {
+        await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_MAX_MS)
+      }
+      expect(givenUp()).toBeGreaterThan(before)
+    }
+
+    /**
+     * The token comes from the API the plugin polls. During an API outage the
+     * stream gives up within seconds, and waiting out its recovery interval
+     * after reads work again would leave push updates off for up to 15 minutes.
+     */
+    it('retries at once when reads work again after giving up for want of a token', async () => {
+      requestToken.mockRejectedValue(new CircuitBreakerError(30_000))
+      await stream.start()
+      await giveUp()
+
+      requestToken.mockResolvedValue({ token: 'stream-token' })
+      const tokenRequests = requestToken.mock.calls.length
+      const sockets = MockWebSocket.instances.length
+      stream.retryAfterApiRecovery()
+      await flushConnect()
+
+      expect(requestToken).toHaveBeenCalledTimes(tokenRequests + 1)
+      expect(MockWebSocket.instances).toHaveLength(sockets + 1)
+      const socket = currentSocket()
+      socket.readyState = MockWebSocket.OPEN
+      socket.emit('open')
+      await flushConnect()
+
+      expect(stream.isConnected).toBe(true)
+      expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket authenticated and ready')
+    })
+
+    // The socket failing says nothing about the API, so a working read is no reason to hurry.
+    it('waits out the recovery interval when the socket itself kept failing', async () => {
+      // Sockets that never open time out their handshake, one after another.
+      const pending = stream.start()
+      await giveUp()
+      await pending
+      expect(messagesAt(log, 'error')).toContain('WebSocket connection timeout')
+
+      const tokenRequests = requestToken.mock.calls.length
+      stream.retryAfterApiRecovery()
+      await flushConnect()
+
+      expect(requestToken).toHaveBeenCalledTimes(tokenRequests)
+    })
+
+    it('retries at once only once per outage', async () => {
+      requestToken.mockRejectedValue(new CircuitBreakerError(30_000))
+      await stream.start()
+      await giveUp()
+
+      stream.retryAfterApiRecovery()
+      await giveUp()
+      const tokenRequests = requestToken.mock.calls.length
+      stream.retryAfterApiRecovery()
+      await flushConnect()
+
+      expect(requestToken).toHaveBeenCalledTimes(tokenRequests)
+    })
+
+    it('does nothing while the stream is connected', async () => {
+      await startOpen()
+
+      stream.retryAfterApiRecovery()
+      await flushConnect()
+
+      expect(requestToken).toHaveBeenCalledTimes(1)
+      expect(MockWebSocket.instances).toHaveLength(1)
+    })
+
     it('reports a socket error, then the close and the reconnect it schedules', async () => {
       const { pending, socket } = await startPending()
 

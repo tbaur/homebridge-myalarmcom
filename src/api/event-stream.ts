@@ -161,6 +161,15 @@ export class EventStream {
    * polling" warning set every recovery interval, forever.
    */
   #giveUpCount = 0
+  /**
+   * What the failure that led to the latest reconnect or give-up was.
+   *
+   * `token` when Alarm.com's API would not issue a stream token. That API is
+   * the one the plugin polls, so it tells the stream when it answers again.
+   */
+  #lastFailure: 'token' | 'socket' | null = null
+  /** Whether {@link retryAfterApiRecovery} has retried since the last connection. */
+  #hasRetriedAfterApiRecovery = false
   #lastEventAt: number | null = null
   /** When the live socket opened, which is about when its token was issued. */
   #liveSince: number | null = null
@@ -219,12 +228,45 @@ export class EventStream {
     // Reset with the rest, or a restart after a give-up would abandon the stream
     // on its first attempt using counters from the previous run.
     this.#consecutiveFailures = 0
+    this.#lastFailure = null
+    this.#hasRetriedAfterApiRecovery = false
     this.#hadConnected = false
     this.#disconnectedAt = null
     this.#connectReason = 'initial'
     // Idempotent: a second start must not leave a prior reconnect/refresh timer armed.
     this.#clearTimers()
     await this.#connect()
+  }
+
+  /**
+   * Try again now if the stream gave up because Alarm.com would not issue a
+   * token, instead of waiting out the recovery interval.
+   *
+   * The token comes from the same API the plugin polls. During an API outage
+   * every attempt fails within seconds and the stream gives up. Waiting out the
+   * recovery interval after the API comes back would leave push updates off for
+   * up to 15 minutes while reads already work. The platform calls this
+   * after every successful read, so it does nothing unless the stream is
+   * waiting on exactly that. At most once per outage, so a token request that
+   * keeps failing while reads work does not start new attempts on every poll.
+   */
+  retryAfterApiRecovery(): void {
+    if (
+      this.#isStopped
+      || this.#recoveryTimer === null
+      || this.#lastFailure !== 'token'
+      || this.#hasRetriedAfterApiRecovery
+    ) {
+      return
+    }
+
+    clearTimeout(this.#recoveryTimer)
+    this.#recoveryTimer = null
+    this.#hasRetriedAfterApiRecovery = true
+    this.#log.debug('WebSocket retrying now that Alarm.com answers again')
+    this.#consecutiveFailures = 0
+    this.#connectReason = 'drop'
+    void this.#connect()
   }
 
   /** Close the stream and cancel all timers. */
@@ -310,7 +352,7 @@ export class EventStream {
       this.#refreshTimer = null
     }
     this.#connectReason = 'drop'
-    this.#scheduleReconnect()
+    this.#scheduleReconnect('socket')
   }
 
   /**
@@ -567,7 +609,7 @@ export class EventStream {
     this.#disposeSocket()
     settle()
     if (!this.#isStopped) {
-      this.#scheduleReconnect()
+      this.#scheduleReconnect('socket')
     }
   }
 
@@ -686,7 +728,7 @@ export class EventStream {
     // client's own debug lines; the line people read gets the short form.
     this.#log.debug(`WebSocket token request failed: ${sanitizeError(error)}`)
     this.#logOutage('error', `Failed to create WebSocket: ${shortFailureReason(error)}`)
-    this.#scheduleReconnect()
+    this.#scheduleReconnect('token')
   }
 
   /**
@@ -781,6 +823,8 @@ export class EventStream {
     this.#armExpiryTimer()
     this.#consecutiveFailures = 0
     this.#giveUpCount = 0
+    this.#lastFailure = null
+    this.#hasRetriedAfterApiRecovery = false
     this.#disconnectedAt = null
 
     const reason = this.#connectReason
@@ -901,7 +945,7 @@ export class EventStream {
       this.#reconnectTimer = null
     }
     this.#connectReason = 'drop'
-    this.#scheduleReconnect()
+    this.#scheduleReconnect('socket')
   }
 
   #reconnect(reason: 'refresh' | 'drop' = 'drop'): void {
@@ -915,11 +959,12 @@ export class EventStream {
     void this.#connect()
   }
 
-  #scheduleReconnect(): void {
+  #scheduleReconnect(failure: 'token' | 'socket'): void {
     if (this.#isStopped || this.#reconnectTimer || this.#recoveryTimer) {
       return
     }
 
+    this.#lastFailure = failure
     this.#consecutiveFailures++
 
     if (this.#consecutiveFailures > WEBSOCKET_MAX_FAILURES) {

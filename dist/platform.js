@@ -1076,6 +1076,9 @@ class MyAlarmComPlatform {
         this.#consecutiveFailures = 0;
         this.#hasWarnedAboutOutage = false;
         this.#lastReportedError = null;
+        // A read that works means a stream token can be had again, so a stream
+        // that gave up for want of one need not wait out its recovery interval.
+        this.#eventStream?.retryAfterApiRecovery();
     }
     /**
      * How long a device may go unread before HomeKit is told its state is stale.
