@@ -199,7 +199,10 @@ class MyAlarmComPlatform {
             },
             authIntervalMinutes: resolved.authIntervalMinutes,
             log: (0, logger_1.createScopedLogger)(log, 'auth', resolved.debug),
-            onSessionEstablished: () => this.#diagnostics.sessionLogin(),
+            onSessionEstablished: () => {
+                this.#diagnostics.sessionLogin();
+                this.#signals?.noteSignedIn();
+            },
             signal: this.#abortController.signal,
         });
         this.#client = new client_1.AlarmComClient({
@@ -1138,7 +1141,7 @@ class MyAlarmComPlatform {
             this.#signals?.noteUnreachable();
             return;
         }
-        this.#signals?.noteSignInStopped(failure);
+        this.#signals?.noteSignInFailed(failure);
     }
     /**
      * Write alarm and smoke from the devices actually read.

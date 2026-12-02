@@ -27,10 +27,15 @@ export declare const CLOUD_OFFLINE_GRACE_MS: number;
 export declare const ALARM_ACTIVE_SUMMARY = "The security system is in alarm.";
 export declare const SMOKE_ACTIVE_SUMMARY = "A smoke detector is active.";
 export declare const AUTH_REJECTED_SUMMARY = "Alarm.com rejected the sign-in. This plugin has stopped until the username, password, or two-factor cookie is corrected in Homebridge.";
-export declare const AUTH_LOGIN_FORM_SUMMARY = "Alarm.com's sign-in page could not be read. This plugin has stopped until it is updated.";
+export declare const AUTH_LOGIN_FORM_SUMMARY = "Alarm.com's sign-in page could not be read. This plugin keeps trying. If this continues, it needs an update.";
+export declare const AUTH_NO_SESSION_SUMMARY = "Alarm.com answered the sign-in without the cookie this plugin needs. This plugin keeps trying.";
 export declare const CLOUD_OFFLINE_SUMMARY = "Homebridge has not reached Alarm.com for 5 minutes. Panel state in HomeKit may be stale.";
-/** Why sign-in stopped. The summary depends on it; the signal name does not. */
-export type SignInFailure = 'rejected' | 'login-form';
+/**
+ * Why sign-in failed. The summary depends on it; the signal name does not.
+ *
+ * Only `rejected` stops sign-in for good. The other two are retried.
+ */
+export type SignInFailure = 'rejected' | 'login-form' | 'no-session';
 /** What a caught error means for the two account signals, if anything. */
 export type SignalFailure = SignInFailure | 'unreachable';
 /** The panel and smoke conditions, taken from devices this plugin is publishing. */
@@ -48,8 +53,9 @@ export interface SignalWriter {
  *
  * `undefined` means the failure says nothing about reaching Alarm.com:
  * shutdown cancelled the work, or Alarm.com answered with an incomplete
- * account. A rejected sign-in and an unreadable login page both stop the
- * plugin. Everything else is one more moment without a device read.
+ * account. A rejected sign-in, an unreadable sign-in page and a sign-in
+ * without a session all raise `auth-failed`. Everything else is one more
+ * moment without a device read.
  */
 export declare function signalFailureFrom(error: unknown): SignalFailure | undefined;
 /**
@@ -84,6 +90,16 @@ export declare class AlarmComSignals {
      */
     noteReached(): void;
     /**
+     * A sign-in succeeded.
+     *
+     * Clears an `auth-failed` that was being retried, so a later outage can
+     * raise `cloud-offline` instead of leaving the page blaming sign-in. A
+     * rejection is left alone: Alarm.com can accept the sign-in and then refuse
+     * the two-factor cookie on every request, and clearing it here would close
+     * and reopen the page on every attempt.
+     */
+    noteSignedIn(): void;
+    /**
      * Alarm.com did not answer, and the failure will be retried.
      *
      * The grace runs from the first report. Later failures do not push it out.
@@ -91,12 +107,16 @@ export declare class AlarmComSignals {
      */
     noteUnreachable(): void;
     /**
-     * Sign-in has stopped and will not be retried.
+     * Sign-in failed in a way that may need a person.
+     *
+     * A refused password or two-factor cookie stops sign-in for good. A sign-in
+     * page without its form, or a sign-in without the API cookie, is retried, and
+     * the first successful read clears the signal (see {@link noteReached}).
      *
      * Alarm.com answered, so `cloud-offline` clears. Alarm and smoke are left
      * untouched: this call does not know whether the panel is in alarm.
      */
-    noteSignInStopped(failure: SignInFailure): void;
+    noteSignInFailed(failure: SignInFailure): void;
     /**
      * Write the panel and smoke signals from a completed device read.
      *

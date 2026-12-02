@@ -15,15 +15,17 @@ const retry_1 = require("./retry");
 /**
  * Whether a startup failure will still be there after any amount of waiting.
  *
- * Only failures that need a human: wrong credentials, an expired two-factor
- * cookie, a login page this plugin can no longer parse, or invalid config.
- * Everything else — including a 403, which Alarm.com hands out transiently —
- * gets retried, because giving up leaves a security integration silently dead
- * with no polling, no push updates, and one line in the log.
+ * Only a refused password, a refused two-factor cookie, or invalid config.
+ * Retrying the first two is what locks an Alarm.com account. Everything else
+ * is retried, because giving up leaves a security integration silently dead
+ * with no polling, no push updates, and one line in the log. That includes a
+ * 403, which Alarm.com hands out transiently, a sign-in page without its form,
+ * which a maintenance page also produces, and a sign-in that comes back without
+ * the API cookie, which the running plugin already retries.
  */
 function isPermanent(error) {
-    return error instanceof errors_1.AuthenticationError
-        || error instanceof errors_1.LoginFormError
+    return error instanceof errors_1.CredentialsRejectedError
+        || error instanceof errors_1.TwoFactorRequiredError
         || error instanceof errors_1.ConfigurationError;
 }
 /**

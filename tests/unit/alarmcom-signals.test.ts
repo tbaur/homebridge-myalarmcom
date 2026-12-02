@@ -11,6 +11,7 @@ import {
   AlarmComSignals,
   ALARM_ACTIVE_SUMMARY,
   AUTH_LOGIN_FORM_SUMMARY,
+  AUTH_NO_SESSION_SUMMARY,
   AUTH_REJECTED_SUMMARY,
   CLOUD_OFFLINE_GRACE_MS,
   CLOUD_OFFLINE_SUMMARY,
@@ -28,6 +29,7 @@ import type { SignalState } from '../../src/pagerduty-signals'
 import {
   AuthenticationError,
   ConfigurationError,
+  CredentialsRejectedError,
   ForbiddenError,
   LoginFormError,
   NetworkError,
@@ -63,8 +65,13 @@ describe('signalFailureFrom', () => {
   })
 
   it('treats a rejected password and a rejected two-factor cookie as one failure', () => {
-    expect(signalFailureFrom(new AuthenticationError())).toBe('rejected')
+    expect(signalFailureFrom(new CredentialsRejectedError('rejected'))).toBe('rejected')
     expect(signalFailureFrom(new TwoFactorRequiredError())).toBe('rejected')
+  })
+
+  // Alarm.com accepted the password, so the page must not tell anyone to change it.
+  it('tells a sign-in without a session apart from a rejected one', () => {
+    expect(signalFailureFrom(new AuthenticationError('no afg cookie'))).toBe('no-session')
   })
 
   it('distinguishes an unreadable sign-in page from a rejected password', () => {
@@ -170,7 +177,7 @@ describe('AlarmComSignals', () => {
 
   describe('auth-failed', () => {
     it('turns on immediately when the password or cookie is rejected', () => {
-      signals.noteSignInStopped('rejected')
+      signals.noteSignInFailed('rejected')
 
       expect(lastState(writer, SIGNAL_AUTH_FAILED)).toEqual({
         active: true,
@@ -179,8 +186,40 @@ describe('AlarmComSignals', () => {
       })
     })
 
-    it('says the plugin needs an update when the sign-in page cannot be read', () => {
-      signals.noteSignInStopped('login-form')
+    it('says the plugin keeps trying when Alarm.com gave no session', () => {
+      signals.noteSignInFailed('no-session')
+
+      expect(lastState(writer, SIGNAL_AUTH_FAILED)).toEqual({
+        active: true,
+        severity: 'error',
+        summary: AUTH_NO_SESSION_SUMMARY,
+      })
+    })
+
+    // Left on, it blamed sign-in for a later outage and kept cloud-offline from paging.
+    it('clears a retried sign-in failure once a sign-in succeeds, so an outage can page', () => {
+      signals.start()
+      signals.noteSignInFailed('no-session')
+
+      signals.noteSignedIn()
+      signals.noteUnreachable()
+      jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
+
+      expect(lastState(writer, SIGNAL_AUTH_FAILED)).toMatchObject({ active: false })
+      expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)).toMatchObject({ active: true })
+    })
+
+    // Alarm.com can accept the sign-in and then refuse the two-factor cookie on every request.
+    it('keeps a rejection on through a later sign-in', () => {
+      signals.noteSignInFailed('rejected')
+
+      signals.noteSignedIn()
+
+      expect(lastState(writer, SIGNAL_AUTH_FAILED)).toMatchObject({ active: true })
+    })
+
+    it('says the plugin may need an update when the sign-in page cannot be read', () => {
+      signals.noteSignInFailed('login-form')
 
       expect(lastState(writer, SIGNAL_AUTH_FAILED)).toEqual({
         active: true,
@@ -191,7 +230,7 @@ describe('AlarmComSignals', () => {
 
     it('keeps cloud-offline off while sign-in is stopped', () => {
       signals.start()
-      signals.noteSignInStopped('rejected')
+      signals.noteSignInFailed('rejected')
       signals.noteUnreachable()
       jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
 
@@ -202,13 +241,13 @@ describe('AlarmComSignals', () => {
     it('clears an open cloud-offline page, because Alarm.com answered', () => {
       signals.start()
       jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
-      signals.noteSignInStopped('rejected')
+      signals.noteSignInFailed('rejected')
 
       expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)).toMatchObject({ active: false })
     })
 
     it('clears after a later successful read', () => {
-      signals.noteSignInStopped('rejected')
+      signals.noteSignInFailed('rejected')
       signals.noteReached()
 
       expect(lastState(writer, SIGNAL_AUTH_FAILED)).toEqual({
@@ -219,7 +258,7 @@ describe('AlarmComSignals', () => {
     })
 
     it('does not write alarm or smoke', () => {
-      signals.noteSignInStopped('rejected')
+      signals.noteSignInFailed('rejected')
 
       expect(lastState(writer, SIGNAL_ALARM_ACTIVE)).toBeUndefined()
       expect(lastState(writer, SIGNAL_SMOKE_ACTIVE)).toBeUndefined()
@@ -260,7 +299,7 @@ describe('AlarmComSignals', () => {
 
   describe('close', () => {
     it('closes the writer, stops the grace timer, and never clears a signal', () => {
-      signals.noteSignInStopped('rejected')
+      signals.noteSignInFailed('rejected')
       signals.start()
       writer.write.mockClear()
 
@@ -269,7 +308,7 @@ describe('AlarmComSignals', () => {
       signals.noteReached()
       signals.noteDevices({ alarmActive: false, smokeActive: false })
       signals.noteUnreachable()
-      signals.noteSignInStopped('login-form')
+      signals.noteSignInFailed('login-form')
       signals.close()
 
       expect(writer.close.mock.calls).toHaveLength(1)

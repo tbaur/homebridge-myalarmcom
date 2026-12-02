@@ -9,11 +9,11 @@
 
 import {
   AlarmComError,
-  AuthenticationError,
   CircuitBreakerError,
   ConfigurationError,
-  LoginFormError,
+  CredentialsRejectedError,
   LoginThrottledError,
+  TwoFactorRequiredError,
 } from '../errors'
 import {
   INITIAL_DISCOVERY_RETRY_BASE_MS,
@@ -24,15 +24,17 @@ import { computeBackoffMs } from './retry'
 /**
  * Whether a startup failure will still be there after any amount of waiting.
  *
- * Only failures that need a human: wrong credentials, an expired two-factor
- * cookie, a login page this plugin can no longer parse, or invalid config.
- * Everything else — including a 403, which Alarm.com hands out transiently —
- * gets retried, because giving up leaves a security integration silently dead
- * with no polling, no push updates, and one line in the log.
+ * Only a refused password, a refused two-factor cookie, or invalid config.
+ * Retrying the first two is what locks an Alarm.com account. Everything else
+ * is retried, because giving up leaves a security integration silently dead
+ * with no polling, no push updates, and one line in the log. That includes a
+ * 403, which Alarm.com hands out transiently, a sign-in page without its form,
+ * which a maintenance page also produces, and a sign-in that comes back without
+ * the API cookie, which the running plugin already retries.
  */
 function isPermanent(error: unknown): boolean {
-  return error instanceof AuthenticationError
-    || error instanceof LoginFormError
+  return error instanceof CredentialsRejectedError
+    || error instanceof TwoFactorRequiredError
     || error instanceof ConfigurationError
 }
 

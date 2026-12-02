@@ -263,7 +263,10 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       },
       authIntervalMinutes: resolved.authIntervalMinutes,
       log: createScopedLogger(log, 'auth', resolved.debug),
-      onSessionEstablished: () => this.#diagnostics.sessionLogin(),
+      onSessionEstablished: () => {
+        this.#diagnostics.sessionLogin()
+        this.#signals?.noteSignedIn()
+      },
       signal: this.#abortController.signal,
     })
 
@@ -1353,7 +1356,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       this.#signals?.noteUnreachable()
       return
     }
-    this.#signals?.noteSignInStopped(failure)
+    this.#signals?.noteSignInFailed(failure)
   }
 
   /**
