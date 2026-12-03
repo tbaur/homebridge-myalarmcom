@@ -185,8 +185,14 @@ export class EventStream {
   /** Whether {@link retryAfterApiRecovery} has retried since the last connection that lasted. */
   #hasRetriedAfterApiRecovery = false
   #lastEventAt: number | null = null
-  /** When the live socket opened, which is about when its token was issued. */
+  /** When the live socket opened, for how long it lasted. */
   #liveSince: number | null = null
+  /**
+   * When the live socket's token arrived. Its refresh and expiry are timed
+   * from this, not from the open: a token reused after a connection nobody
+   * answered is already some seconds old when its socket opens.
+   */
+  #liveTokenAt: number | null = null
   /** Failed refreshes since the live socket opened, for backing off. */
   #refreshFailures = 0
   /** When the live socket was lost; cleared on the next successful open. */
@@ -345,6 +351,7 @@ export class EventStream {
   #armExpiryTimer(): void {
     this.#clearExpiryTimer()
     const socket = this.#socket
+    const delayMs = Math.max(0, this.#tokenExpiresAt() - Date.now())
     this.#expiryTimer = setTimeout(() => {
       this.#expiryTimer = null
       // Only the socket it was armed for, and only while it is open. A socket
@@ -352,8 +359,13 @@ export class EventStream {
       if (this.#socket === socket && socket?.readyState === WebSocket.OPEN) {
         this.#dropExpiredSocket()
       }
-    }, WEBSOCKET_TOKEN_LIFETIME_MS)
+    }, delayMs)
     this.#expiryTimer.unref?.()
+  }
+
+  /** When the live socket's token runs out. */
+  #tokenExpiresAt(): number {
+    return (this.#liveTokenAt ?? this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
   }
 
   /** Hand a socket past its token to the drop path, which backs off and gives up to polling. */
@@ -467,6 +479,12 @@ export class EventStream {
   #beginAttempt(): ConnectAttempt {
     const shouldDeferDispose = this.#connectReason === 'refresh' && this.isConnected
     const generationBeforeFetch = this.#connectGeneration
+
+    // A refresh that finds the live socket gone is a drop now. Its own run of
+    // unanswered connections starts over, so the outage's first line shows.
+    if (this.#connectReason === 'refresh' && !shouldDeferDispose) {
+      this.#noAnswerStreak = 0
+    }
 
     if (!shouldDeferDispose) {
       this.#connectGeneration++
@@ -821,6 +839,7 @@ export class EventStream {
     const socket = this.#socket
     this.#socket = null
     this.#liveSince = null
+    this.#liveTokenAt = null
     this.#clearExpiryTimer()
     if (wasOpen || this.#hadConnected) {
       this.#noteDisconnect()
@@ -898,12 +917,14 @@ export class EventStream {
 
   #handleOpen(): void {
     this.#isConnecting = false
+    const tokenAt = this.#attemptToken?.fetchedAt ?? Date.now()
     this.#noAnswerStreak = 0
     this.#attemptToken = null
     this.#unusedToken = null
     // On a refresh, the socket being replaced is still the live one here.
     this.#forgetFailuresIfLasted()
     this.#liveSince = Date.now()
+    this.#liveTokenAt = tokenAt
     this.#refreshFailures = 0
     this.#armExpiryTimer()
     this.#disconnectedAt = null
@@ -955,9 +976,10 @@ export class EventStream {
     }
 
     const jitter = Math.random() * WEBSOCKET_REFRESH_JITTER_MS
+    const tokenAgeMs = Date.now() - (this.#liveTokenAt ?? Date.now())
     const delayMs = Math.max(
       WEBSOCKET_RECONNECT_BASE_MS,
-      WEBSOCKET_REFRESH_INTERVAL_MS - jitter,
+      WEBSOCKET_REFRESH_INTERVAL_MS - jitter - tokenAgeMs,
     )
     this.#refreshTimer = setTimeout(() => {
       // Cleared like every other timer callback here. Leaving a fired handle in
@@ -986,7 +1008,7 @@ export class EventStream {
     }
     this.#noAnswerStreak = 0
 
-    const expiresAt = (this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
+    const expiresAt = this.#tokenExpiresAt()
     if (Date.now() >= expiresAt) {
       this.#dropExpiredSocket()
       return
@@ -1071,8 +1093,7 @@ export class EventStream {
     const delaySec = Math.round(WEBSOCKET_NO_ANSWER_RETRY_MS / MS_PER_SECOND)
 
     if (isRefresh) {
-      const expiresAt = (this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
-      if (Date.now() + WEBSOCKET_NO_ANSWER_RETRY_MS >= expiresAt) {
+      if (Date.now() + WEBSOCKET_NO_ANSWER_RETRY_MS >= this.#tokenExpiresAt()) {
         this.#dropExpiredSocket()
         return
       }

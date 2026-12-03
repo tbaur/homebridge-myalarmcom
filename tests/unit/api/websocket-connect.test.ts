@@ -72,6 +72,26 @@ describe('createTlsConnector', () => {
     expect(destroy).toHaveBeenCalledWith(expect.objectContaining({ message: 'no answer from 192.0.2.10 in 3s' }))
   })
 
+  // A slow resolver is not a server that did not answer; it stays with the handshake timeout.
+  it('does not count time spent waiting for DNS', () => {
+    createTlsConnector(3_000, connect)({ host: 'webskt.example.com', port: 8443 })
+
+    jest.advanceTimersByTime(10_000)
+    expect(destroy).not.toHaveBeenCalled()
+
+    socket.emit('lookup', null, '192.0.2.10', 4, 'webskt.example.com')
+    jest.advanceTimersByTime(3_000)
+    expect(destroy).toHaveBeenCalledWith(expect.objectContaining({ message: 'no answer from 192.0.2.10 in 3s' }))
+  })
+
+  it('starts at once for an address, which needs no lookup', () => {
+    createTlsConnector(3_000, connect)({ host: '192.0.2.10', port: 8443 })
+
+    jest.advanceTimersByTime(3_000)
+
+    expect(destroy).toHaveBeenCalledWith(expect.objectContaining({ message: 'no answer from 192.0.2.10 in 3s' }))
+  })
+
   it('names the address it was trying when the lookup gave several', () => {
     createTlsConnector(3_000, connect)({ host: 'webskt.example.com', port: 8443 })
     socket.emit('lookup', null, '192.0.2.10', 4, 'webskt.example.com')
@@ -84,6 +104,7 @@ describe('createTlsConnector', () => {
 
   it('leaves a connection that was answered alone', () => {
     createTlsConnector(3_000, connect)({ host: 'webskt.example.com', port: 8443 })
+    socket.emit('lookup', null, '192.0.2.10', 4, 'webskt.example.com')
 
     socket.emit('connect')
     jest.advanceTimersByTime(60_000)
@@ -93,6 +114,7 @@ describe('createTlsConnector', () => {
 
   it('stops waiting once the socket has closed for another reason', () => {
     createTlsConnector(3_000, connect)({ host: 'webskt.example.com', port: 8443 })
+    socket.emit('lookup', null, '192.0.2.10', 4, 'webskt.example.com')
 
     socket.emit('close', true)
     jest.advanceTimersByTime(60_000)

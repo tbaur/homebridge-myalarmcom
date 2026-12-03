@@ -468,7 +468,8 @@ export const ALARM_COM_APEX_HOST = 'alarm.com'
 export const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 15 * MS_PER_SECOND
 
 /**
- * How long a WebSocket server gets to answer a new connection.
+ * How long a WebSocket server gets to answer a new connection, counted from
+ * when DNS has given its address.
  *
  * An answered connection takes about one round trip, well under a second.
  * Some of Alarm.com's WebSocket servers intermittently leave a new connection
@@ -498,8 +499,9 @@ export const WEBSOCKET_NO_ANSWER_RETRIES = 5
  * How long a WebSocket token that was never presented is reused for retries.
  *
  * Reusing it keeps quick retries from adding requests to Alarm.com's API, which
- * is answering. Bounded well inside the token's lifetime, because a socket's
- * refresh and expiry are timed from when it opens.
+ * is answering. A socket's refresh and expiry are timed from when its token
+ * arrived, so reuse cannot leave a dead socket looking connected; the bound
+ * keeps a socket from opening late in its token's life.
  */
 export const WEBSOCKET_TOKEN_REUSE_MS = 30 * MS_PER_SECOND
 

@@ -42,24 +42,45 @@ function createTlsConnector(timeoutMs, connect = node_tls_1.default.connect) {
             ? target.servername
             : (node_net_1.default.isIP(host) === 0 ? host : '');
         const socket = connect({ ...target, path: undefined, servername });
-        // The address being tried, for the message. A lookup can return several,
-        // tried in turn; each attempt names the one it is on.
+        // The limit is on the server answering, so it starts once there is an
+        // address to connect to. A slow DNS lookup is left to the handshake
+        // timeout, and a failed one is reported by Node as what it is.
         let address = null;
+        let timer = null;
+        let isDone = false;
+        const start = () => {
+            if (timer !== null || isDone) {
+                return;
+            }
+            timer = setTimeout(() => {
+                socket.destroy(new errors_1.ConnectionNoAnswerError(`no answer from ${address ?? host} in ${Math.round(timeoutMs / settings_1.MS_PER_SECOND)}s`));
+            }, timeoutMs);
+            timer.unref?.();
+        };
+        const stop = () => {
+            isDone = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
+        // A lookup can return several addresses, tried in turn; each attempt names
+        // the one it is on.
         socket.on('lookup', (error, resolved) => {
             if (!error && address === null) {
                 address = resolved;
+                start();
             }
         });
         socket.on('connectionAttempt', (ip) => {
             address = ip;
         });
-        const timer = setTimeout(() => {
-            socket.destroy(new errors_1.ConnectionNoAnswerError(`no answer from ${address ?? host} in ${Math.round(timeoutMs / settings_1.MS_PER_SECOND)}s`));
-        }, timeoutMs);
-        timer.unref?.();
-        const stop = () => clearTimeout(timer);
         socket.once('connect', stop);
         socket.once('close', stop);
+        if (node_net_1.default.isIP(host) !== 0) {
+            // No lookup happens for an address, so it is being connected to now.
+            address = host;
+            start();
+        }
         return socket;
     }
     return connectWithDeadline;
