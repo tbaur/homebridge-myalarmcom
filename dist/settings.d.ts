@@ -51,8 +51,7 @@ export declare const IDENTITIES_URL = "https://www.alarm.com/web/api/identities"
  * Confirmed present and returning 200 on a live account. This matters more than
  * it looks: re-authenticating is the operation Alarm.com polices for abuse, so
  * refreshing an existing session is materially safer than establishing a new
- * one. The community plugin has no equivalent and logs in from scratch every
- * ten minutes.
+ * one.
  */
 export declare const KEEPALIVE_URL = "https://www.alarm.com/web/KeepAlive.aspx";
 /** System overview. Append the system ID; its `relationships` list device IDs. */
@@ -106,9 +105,9 @@ export declare const IS_FROM_NEW_SITE_FIELD = "IsFromNewSite";
 /**
  * The three `__EVENT*` fields are posted as the literal string `"null"`.
  *
- * This is not a typo. It is what the long-running community client sends and
- * what the endpoint accepts today. Against an undocumented black box, matching
- * known-working bytes beats sending what ought to be correct.
+ * This is not a typo. It is what the endpoint accepts today. Against an
+ * undocumented black box, matching known-working bytes beats sending what
+ * ought to be correct.
  */
 export declare const EVENT_FIELD_SENTINEL = "null";
 /**
@@ -174,9 +173,9 @@ export declare const KEEPALIVE_REQUEST_TIMEOUT_MS: number;
 /**
  * Floor on the polling interval, in seconds.
  *
- * The community plugin's own documentation warns that polling faster than this
- * risks Alarm.com disabling the account. A locked panel is a far worse outcome
- * than slightly stale state, so this is enforced rather than merely defaulted.
+ * Alarm.com locks accounts that poll too often. A locked panel is a far worse
+ * outcome than slightly stale state, so this is enforced rather than merely
+ * defaulted.
  */
 export declare const MIN_POLL_INTERVAL_SEC = 60;
 /** Default polling interval when the user does not choose one. */

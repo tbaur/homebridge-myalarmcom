@@ -9,11 +9,9 @@
  * endpoint actually accepts.
  *
  * Authenticated reads succeed while every arm and disarm comes back `500`
- * (issue #65). Everything the plugin sends on a command matches the
- * long-running community client except one header: the plugin labels the
- * request body `application/vnd.api+json`, reusing the value it asks for in
- * `Accept`, while every client known to arm a real panel sends
- * `application/json; charset=UTF-8`. This script sends the same command once
+ * (issue #65). The suspect is one header: the plugin labels the request body
+ * `application/vnd.api+json`, reusing the value it asks for in `Accept`,
+ * while a known-working command sends `application/json; charset=UTF-8`. This script sends the same command once
  * per candidate label and records which ones the server takes.
  *
  * It reimplements the protocol rather than driving `dist/`, for the reason

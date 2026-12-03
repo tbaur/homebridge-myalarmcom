@@ -8,8 +8,8 @@
  * @fileoverview Discovery tool for the undocumented Alarm.com web API.
  *
  * It signs in once, reports what the account exposes, probes for a friendlier
- * authentication path than the browser-cookie dance the existing community
- * plugin requires, and writes scrubbed JSON:API payloads to `probe-output/`
+ * authentication path than copying a two-factor cookie out of a browser, and
+ * writes scrubbed JSON:API payloads to `probe-output/`
  * for use as test fixtures.
  *
  * Safety properties, both deliberate:
@@ -362,9 +362,8 @@ async function listenForEvents(session, seconds) {
  * Decide which cookie set to use for API calls by trying them against a real
  * read, cheapest and most-proven first.
  *
- * The long-running community plugin replays only the cookies the login POST
- * returned, and that implementation demonstrably works against live accounts.
- * Accumulating cookies from the login page and the post-login redirect chain
+ * One strategy replays only the cookies the login POST returned. Accumulating
+ * cookies from the login page and the post-login redirect chain
  * seems more correct, but a later hop can hand back a fresh, untrusted
  * `twoFactorAuthenticationId` that overwrites the good one. Rather than reason
  * about which is right, measure it.
@@ -386,7 +385,7 @@ async function chooseSessionStrategy({ jar, loginJar, ajaxKey }, systemId, conte
   stdout.write(`  probing ${safePath(systemUrl, context)}\n`)
 
   const loginOnly = { jar: loginJar, ajaxKey }
-  if (await attempt('login-response cookies only (community client)', loginOnly)) {
+  if (await attempt('login-response cookies only', loginOnly)) {
     return { session: loginOnly, strategy: 'loginJar', attempts, hops: [] }
   }
 
@@ -443,7 +442,7 @@ async function main() {
     )
   }
 
-  // Read identities with the community client's cookie set, which is the
+  // Read identities with the login-response cookie set, which is the
   // configuration most likely to work, then let the bake-off settle the rest.
   const { status: identityStatus, body: identities } = await authenticatedGet(IDENTITIES_URL, { jar: loginJar, ajaxKey })
   if (identityStatus !== 200) {throw new Error(`identities returned ${identityStatus}; cannot continue.`)}

@@ -61,8 +61,7 @@ exports.IDENTITIES_URL = `${exports.BASE_URL}/web/api/identities`;
  * Confirmed present and returning 200 on a live account. This matters more than
  * it looks: re-authenticating is the operation Alarm.com polices for abuse, so
  * refreshing an existing session is materially safer than establishing a new
- * one. The community plugin has no equivalent and logs in from scratch every
- * ten minutes.
+ * one.
  */
 exports.KEEPALIVE_URL = `${exports.BASE_URL}/web/KeepAlive.aspx`;
 /** System overview. Append the system ID; its `relationships` list device IDs. */
@@ -124,9 +123,9 @@ exports.IS_FROM_NEW_SITE_FIELD = 'IsFromNewSite';
 /**
  * The three `__EVENT*` fields are posted as the literal string `"null"`.
  *
- * This is not a typo. It is what the long-running community client sends and
- * what the endpoint accepts today. Against an undocumented black box, matching
- * known-working bytes beats sending what ought to be correct.
+ * This is not a typo. It is what the endpoint accepts today. Against an
+ * undocumented black box, matching known-working bytes beats sending what
+ * ought to be correct.
  */
 exports.EVENT_FIELD_SENTINEL = 'null';
 /**
@@ -195,9 +194,9 @@ exports.KEEPALIVE_REQUEST_TIMEOUT_MS = 10 * exports.MS_PER_SECOND;
 /**
  * Floor on the polling interval, in seconds.
  *
- * The community plugin's own documentation warns that polling faster than this
- * risks Alarm.com disabling the account. A locked panel is a far worse outcome
- * than slightly stale state, so this is enforced rather than merely defaulted.
+ * Alarm.com locks accounts that poll too often. A locked panel is a far worse
+ * outcome than slightly stale state, so this is enforced rather than merely
+ * defaulted.
  */
 exports.MIN_POLL_INTERVAL_SEC = 60;
 /** Default polling interval when the user does not choose one. */
