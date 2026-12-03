@@ -957,7 +957,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     }
     this.#eventStream = new EventStream({
       log: createScopedLogger(this.#rawLog, 'events', this.#config.debug),
-      requestToken: () => this.client.getEventStreamToken(),
+      requestToken: (request) => this.client.getEventStreamToken(request),
       onDeviceEvent: (deviceId, event) => this.#handleDeviceEvent(deviceId, event),
       onUnavailable: () => {
         this.#log.debug('Continuing with polling only; HomeKit updates will be slower.')

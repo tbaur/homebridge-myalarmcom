@@ -16,11 +16,13 @@ import { RateLimiter } from '../../../src/api/rate-limiter'
 import type { SessionManager } from '../../../src/api/session-manager'
 import {
   ApiParseError,
+  ApiResponseError,
   CommandNotSentError,
   ForbiddenError,
   NetworkError,
   SessionExpiredError,
   SystemUnavailableError,
+  TimeoutError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
 import { BASE_URL, MAX_IDS_PER_REQUEST } from '../../../src/settings'
@@ -667,6 +669,37 @@ describe('AlarmComClient', () => {
     it('omits the endpoint when the metadata carries no endpoint', async () => {
       const { client } = createClient()
       nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token', metaData: {} })
+
+      await expect(client.getEventStreamToken()).resolves.toEqual({ token: 'stream-token' })
+    })
+
+    /**
+     * The stream gives a refresh a single short attempt and retries on its own
+     * schedule, because its token is about to run out.
+     */
+    it('makes only the attempts it is asked for', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/websockets/token').reply(500, 'boom')
+      nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token' })
+
+      await expect(client.getEventStreamToken({ maxAttempts: 1 })).rejects.toThrow(ApiResponseError)
+      await expect(client.getEventStreamToken()).resolves.toEqual({ token: 'stream-token' })
+    })
+
+    it('gives up on an attempt after the timeout it is asked for', async () => {
+      const { client } = createClient()
+      // An empty body, as in the transport's own timeout tests: aborting a delayed
+      // body that is already queued races an assertion inside the interceptor.
+      nock(BASE_URL).get('/web/api/websockets/token').delay(500).reply(200, '')
+
+      await expect(client.getEventStreamToken({ timeoutMs: 20, maxAttempts: 1 })).rejects.toThrow(TimeoutError)
+    })
+
+    it('retries as usual when not told otherwise', async () => {
+      jest.spyOn(retry, 'sleep').mockResolvedValue(undefined)
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/websockets/token').reply(500, 'boom')
+      nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token' })
 
       await expect(client.getEventStreamToken()).resolves.toEqual({ token: 'stream-token' })
     })

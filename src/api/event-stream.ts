@@ -28,10 +28,11 @@ import {
   WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
   WEBSOCKET_REFRESH_JITTER_MS,
+  WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS,
   WEBSOCKET_STABLE_AFTER_MS,
   WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../settings'
-import type { EventStreamToken } from '../types/alarm'
+import type { EventStreamToken, EventStreamTokenRequest } from '../types/alarm'
 import { EVENT_TYPE_USER_LOGGED_IN, type AlarmComEvent } from '../types/events'
 import { shortFailureReason } from '../utils/failure-log-level'
 import type { Logger } from '../utils/logger'
@@ -75,7 +76,7 @@ export function formatDuration(ms: number): string {
 export interface EventStreamOptions {
   log: Logger
   /** Fetches a fresh token and endpoint. Called on every (re)connect. */
-  requestToken: () => Promise<EventStreamToken>
+  requestToken: (request: EventStreamTokenRequest) => Promise<EventStreamToken>
   /** Invoked with the resource ID of the device an event concerns. */
   onDeviceEvent: (deviceResourceId: string, event: AlarmComEvent) => void
   /** Invoked when the stream gives up, so the caller can lean on polling. */
@@ -130,7 +131,7 @@ interface HandshakeContext {
 /** Maintains a live connection to the Alarm.com event stream. */
 export class EventStream {
   readonly #log: Logger
-  readonly #requestToken: () => Promise<EventStreamToken>
+  readonly #requestToken: (request: EventStreamTokenRequest) => Promise<EventStreamToken>
   readonly #onDeviceEvent: (deviceResourceId: string, event: AlarmComEvent) => void
   readonly #onUnavailable: () => void
   readonly #onReconnect: (() => void) | undefined
@@ -400,7 +401,14 @@ export class EventStream {
     const attempt = this.#beginAttempt()
 
     try {
-      const token = await this.#requestToken()
+      // A refresh races the live socket's token, so its request fails fast and
+      // the stream's own refresh retries get the rest of the window. A drop has
+      // no such deadline and keeps the usual timeout and retries.
+      const token = await this.#requestToken(
+        attempt.shouldDeferDispose
+          ? { timeoutMs: WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS, maxAttempts: 1 }
+          : {},
+      )
       if (!this.#stillOwnsConnection(attempt)) {
         return
       }

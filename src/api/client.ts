@@ -43,6 +43,7 @@ import {
 import type {
   CollectionResponse,
   EventStreamToken,
+  EventStreamTokenRequest,
   PartitionAction,
   PartitionAttributes,
   Resource,
@@ -116,12 +117,22 @@ interface RequestOptions {
   /** Correlation tag, so every line about one request can be tied together. */
   tag?: string
   /**
-   * Ceiling for this call, overriding {@link DEFAULT_REQUEST_TIMEOUT_MS}.
+   * Ceiling for each attempt's HTTP exchange, overriding
+   * {@link DEFAULT_REQUEST_TIMEOUT_MS}. A sign-in or pacing wait before the
+   * exchange is not included.
    *
-   * Set by arming commands, which Alarm.com holds open until the panel answers
-   * and which therefore run far longer than any read.
+   * Arming commands set a longer one, because Alarm.com holds them open until
+   * the panel answers. A WebSocket refresh sets a shorter one, because it has
+   * to finish before its token runs out.
    */
   timeoutMs?: number
+  /**
+   * Attempts in all, overriding `MAX_API_RETRY_ATTEMPTS`.
+   *
+   * Set by a caller that retries on its own schedule and has a deadline of
+   * its own, where generic retries would only use up the time it has.
+   */
+  maxAttempts?: number
   /**
    * Cancels this call specifically, in addition to shutdown.
    *
@@ -519,6 +530,7 @@ export class AlarmComClient {
           )
         },
         ...(signal ? { signal } : {}),
+        ...(options.maxAttempts === undefined ? {} : { maxAttempts: options.maxAttempts }),
       },
     )
   }
@@ -717,8 +729,8 @@ export class AlarmComClient {
    * This endpoint answers with a flat object rather than a JSON:API document,
    * unlike every other route on this surface.
    */
-  async getEventStreamToken(): Promise<EventStreamToken> {
-    const response = await this.#request<unknown>(WEBSOCKET_TOKEN_URL)
+  async getEventStreamToken(request: EventStreamTokenRequest = {}): Promise<EventStreamToken> {
+    const response = await this.#request<unknown>(WEBSOCKET_TOKEN_URL, request)
     const token = isRecord(response) ? response.value : undefined
 
     if (typeof token !== 'string' || token === '') {
