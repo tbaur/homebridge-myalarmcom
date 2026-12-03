@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.5](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.4...v2.2.5) (2026-12-03)
+
+
+### Bug Fixes
+
+* refresh the WebSocket in time when Alarm.com answers slowly ([bf20b88](https://github.com/tbaur/homebridge-myalarmcom/commit/bf20b88d34d80a834aaa9e3da390650b4e3ad705))
+
 ## [2.2.4](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.3...v2.2.4) (2026-12-02)
 
 
