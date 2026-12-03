@@ -50,7 +50,7 @@ module.exports = [
   },
   {
     // JavaScript files
-    files: ['**/*.js', '**/*.mjs'],
+    files: ['**/*.js', '**/*.mjs', '**/*.cjs'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'commonjs',
@@ -151,7 +151,7 @@ module.exports = [
     // exist to do — splitting it up would scatter the narration without making
     // anything clearer. Still bounded, just calibrated to that shape, so a
     // genuinely runaway function is still caught.
-    files: ['scripts/**/*.mjs'],
+    files: ['scripts/**/*.mjs', 'scripts/**/*.cjs'],
     rules: {
       'complexity': ['error', 26],
       'max-lines-per-function': ['error', { max: 160, skipComments: true, skipBlankLines: true }],

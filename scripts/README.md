@@ -11,6 +11,8 @@ User-facing options and troubleshooting: [docs/README-DETAILED.md](../docs/READM
 | `rehearse-probe.mjs` | Exercises `probe-accessory.mjs`'s waiting helpers against a fake panel. No account, no hardware, about a minute. **Run it before any live run after changing the probe.** |
 | `watch-arming.mjs` | Streams events while polling partition and sensor state, printing every change with a diff. Built for watching a real arm/disarm driven from the mobile app. |
 | `diagnose-stream.mjs` | Connects to the event stream four ways (two clients × raw and encoded token) and reports which combinations work. Run it when the stream stops connecting. |
+| `probe-stream-refresh.mjs` | Runs the plugin's own event stream for hours and times each step of every connection and refresh: token request, DNS, TCP, TLS, and the answer to the upgrade. When a connection is given up on, it says which step it was waiting for. |
+| `lib/socket-timing.cjs` | The timed `ws` class and summary used by `probe-stream-refresh.mjs`. |
 | `lib/session.mjs` | Minimal Alarm.com web-session client (WebForms login, cookie jar, anti-CSRF header) used by the scripts that reimplement the protocol. |
 | `lib/prompt.mjs` | Credential prompts shared by every script. Secrets are read without echoing. |
 | `lib/scrub.mjs` | Removes account-identifying data from captured payloads. |
@@ -22,6 +24,19 @@ Every script takes `--help`, and `--help` works before the project is built. Eac
 `probe --ws` needs the global `WebSocket`, which arrived in Node 22 — the same floor the package declares. On a build without it, the script says so and skips the event capture rather than failing after the login.
 
 They answer different questions. `probe.mjs` reimplements the protocol in order to *discover* it, and is the right tool when Alarm.com changes something and you need to find out what. `verify.mjs` exercises the code that actually ships, and is the right tool for confirming a change behaves correctly against real hardware. `watch-arming.mjs` observes rather than interprets, which is what you want when the question is "what does Alarm.com actually send when I do this?" `probe-command.mjs` answers a narrower question than any of them: of several request shapes that all look reasonable, which one does the server take? `probe-accessory.mjs` is the only one that runs the accessory itself, and is the right tool when the question is what a HomeKit user would experience.
+
+## Timing WebSocket refreshes
+
+```bash
+npm run probe-stream                                  # build, then record for 4 hours
+node scripts/probe-stream-refresh.mjs --minutes 60    # stop after an hour
+```
+
+Use it when the log shows `WebSocket token expired` or `WebSocket connection timeout` and the reason is not clear. It runs the plugin's own event stream code from `dist/`, so it makes the same connections the plugin makes and no others: one sign-in, one live socket replaced on the plugin's schedule, the plugin's retries and backoff, and the plugin's keep-alive. It does not poll devices and sends no commands. Running it beside the plugin adds one session and one socket for the account.
+
+Run it on the machine that runs Homebridge, because the network path is part of what it measures. Each connection prints one line with the time each step took. A connection that was given up on says which step it was waiting for: the DNS answer, the TCP connection, the TLS handshake, or Alarm.com's answer to the upgrade. Ctrl-C or the end of `--minutes` prints a summary.
+
+The timeline and summary go to `probe-output/`. They hold timings, Alarm.com's server address and the plugin's own log lines, and no tokens, cookies, device names or event contents.
 
 ## Verifying the plugin against real hardware
 
