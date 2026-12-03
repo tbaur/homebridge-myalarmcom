@@ -20,9 +20,12 @@ import {
   DEFAULT_WEBSOCKET_ENDPOINT,
   MS_PER_MINUTE,
   MS_PER_SECOND,
+  WEBSOCKET_CONNECT_TIMEOUT_MS,
   WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
   WEBSOCKET_HOST_SUFFIX,
   WEBSOCKET_MAX_FAILURES,
+  WEBSOCKET_NO_ANSWER_RETRIES,
+  WEBSOCKET_NO_ANSWER_RETRY_MS,
   WEBSOCKET_RECONNECT_BASE_MS,
   WEBSOCKET_RECONNECT_MAX_MS,
   WEBSOCKET_RECOVERY_INTERVAL_MS,
@@ -31,13 +34,16 @@ import {
   WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS,
   WEBSOCKET_STABLE_AFTER_MS,
   WEBSOCKET_TOKEN_LIFETIME_MS,
+  WEBSOCKET_TOKEN_REUSE_MS,
 } from '../settings'
+import { ConnectionNoAnswerError } from '../errors'
 import type { EventStreamToken, EventStreamTokenRequest } from '../types/alarm'
 import { EVENT_TYPE_USER_LOGGED_IN, type AlarmComEvent } from '../types/events'
 import { shortFailureReason } from '../utils/failure-log-level'
 import type { Logger } from '../utils/logger'
 import { computeBackoffMs } from '../utils/retry'
 import { sanitizeError } from '../utils/sanitizers'
+import { createTlsConnector } from './websocket-connect'
 
 export type { AlarmComEvent }
 
@@ -120,6 +126,12 @@ interface ConnectAttempt {
   readonly isSuperseded: () => boolean
 }
 
+/** A stream token and when it arrived. */
+interface TimedToken {
+  readonly value: EventStreamToken
+  readonly fetchedAt: number
+}
+
 /** Predicates shared by the handshake listeners for one open attempt. */
 interface HandshakeContext {
   readonly isRefreshCandidate: boolean
@@ -191,6 +203,14 @@ export class EventStream {
    * Proactive token refresh is routine; unexpected drops are what operators care about.
    */
   #connectReason: 'initial' | 'refresh' | 'drop' = 'initial'
+  /** Gives each socket's server a few seconds to answer the connection. */
+  readonly #createConnection = createTlsConnector(WEBSOCKET_CONNECT_TIMEOUT_MS)
+  /** The token the connection in progress was opened with. */
+  #attemptToken: TimedToken | null = null
+  /** The token of a connection no server answered, so it was never presented. */
+  #unusedToken: TimedToken | null = null
+  /** Connections in a row that no server answered. */
+  #noAnswerStreak = 0
 
   constructor(options: EventStreamOptions) {
     this.#log = options.log
@@ -232,6 +252,9 @@ export class EventStream {
     this.#consecutiveFailures = 0
     this.#lastFailure = null
     this.#hasRetriedAfterApiRecovery = false
+    this.#noAnswerStreak = 0
+    this.#attemptToken = null
+    this.#unusedToken = null
     this.#hadConnected = false
     this.#disconnectedAt = null
     this.#connectReason = 'initial'
@@ -274,6 +297,7 @@ export class EventStream {
   /** Close the stream and cancel all timers. */
   stop(): void {
     this.#isStopped = true
+    this.#unusedToken = null
     this.#connectGeneration++
     this.#isConnecting = false
     this.#clearTimers()
@@ -404,18 +428,32 @@ export class EventStream {
       // A refresh races the live socket's token, so its request fails fast and
       // the stream's own refresh retries get the rest of the window. A drop has
       // no such deadline and keeps the usual timeout and retries.
-      const token = await this.#requestToken(
-        attempt.shouldDeferDispose
-          ? { timeoutMs: WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS, maxAttempts: 1 }
-          : {},
-      )
+      const token = this.#takeUnusedToken() ?? {
+        value: await this.#requestToken(
+          attempt.shouldDeferDispose
+            ? { timeoutMs: WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS, maxAttempts: 1 }
+            : {},
+        ),
+        fetchedAt: Date.now(),
+      }
       if (!this.#stillOwnsConnection(attempt)) {
         return
       }
-      await this.#openSocket(attempt, token)
+      this.#attemptToken = token
+      await this.#openSocket(attempt, token.value)
     } catch (error) {
       this.#handleConnectFailure(attempt, error)
     }
+  }
+
+  /** The token of the last unanswered connection, while it is recent enough to reuse. */
+  #takeUnusedToken(): TimedToken | null {
+    const token = this.#unusedToken
+    this.#unusedToken = null
+    if (token === null || Date.now() - token.fetchedAt > WEBSOCKET_TOKEN_REUSE_MS) {
+      return null
+    }
+    return token
   }
 
   /**
@@ -492,7 +530,7 @@ export class EventStream {
       // frames keep flowing during the handshake.
       this.#connectGeneration++
       this.#disposeCandidate()
-      const candidate = new WebSocket(url)
+      const candidate = new WebSocket(url, { createConnection: this.#createConnection })
       this.#candidate = candidate
       await this.#awaitHandshake(candidate, {
         generation: this.#connectGeneration,
@@ -503,7 +541,7 @@ export class EventStream {
 
     this.#disposeCandidate()
     this.#disposeSocket()
-    const socket = new WebSocket(url)
+    const socket = new WebSocket(url, { createConnection: this.#createConnection })
     this.#socket = socket
     await this.#awaitHandshake(socket, {
       generation: this.#connectGeneration,
@@ -568,15 +606,18 @@ export class EventStream {
       // emit its own "closed before the connection was established" error,
       // which would otherwise be a second error line for the same failure.
       let hasReportedFailure = false
+      // Whether no server answered the connection, which is retried sooner.
+      let isNoAnswer = false
       const reportFailure = (message: string): void => {
-        this.#onHandshakeTransportFailure(ctx, message, hasReportedFailure)
+        this.#onHandshakeTransportFailure(ctx, message, hasReportedFailure, isNoAnswer)
         hasReportedFailure = true
       }
       socket.on('error', (error) => {
+        isNoAnswer ||= error instanceof ConnectionNoAnswerError
         reportFailure(`WebSocket error: ${error.message || 'Unknown error'}`)
       })
       socket.on('close', (code) => {
-        this.#onHandshakeClose(ctx, code, settle)
+        this.#onHandshakeClose(ctx, code, settle, isNoAnswer)
       })
       // Emitted when the HTTP upgrade is rejected. The status code is the one
       // piece of information that distinguishes a bad token from a blocked
@@ -650,15 +691,19 @@ export class EventStream {
     settle()
   }
 
-  #onHandshakeClose(ctx: HandshakeContext, code: number, settle: () => void): void {
+  #onHandshakeClose(ctx: HandshakeContext, code: number, settle: () => void, isNoAnswer: boolean): void {
     if (ctx.isRefreshCandidate && ctx.isCandidateSocket()) {
       this.#candidate = null
       this.#isConnecting = false
       if (this.isConnected && !this.#isStopped) {
-        this.#log.debug(
-          `WebSocket refresh closed with code ${code}; keeping the live socket`,
-        )
-        this.#scheduleRefreshRetry()
+        if (isNoAnswer) {
+          this.#scheduleNoAnswerRetry()
+        } else {
+          this.#log.debug(
+            `WebSocket refresh closed with code ${code}; keeping the live socket`,
+          )
+          this.#scheduleRefreshRetry()
+        }
       } else if (!this.#isStopped && !this.isConnected) {
         // Live died during the cutover — drop path owns recovery.
         this.#handleClose(code)
@@ -671,7 +716,7 @@ export class EventStream {
     if (ctx.isLiveSocket()) {
       this.#disposeCandidate()
       if (!this.#isStopped) {
-        this.#handleClose(code)
+        this.#handleClose(code, isNoAnswer)
       }
     }
     settle()
@@ -682,8 +727,15 @@ export class EventStream {
    * fails while the live socket still carries traffic.
    *
    * @param isFollowUp Another failure on this socket was already reported.
+   * @param isNoAnswer No server answered. Only the first of a run is shown at
+   *   default levels; the quick retries after it are not news.
    */
-  #onHandshakeTransportFailure(ctx: HandshakeContext, message: string, isFollowUp: boolean): void {
+  #onHandshakeTransportFailure(
+    ctx: HandshakeContext,
+    message: string,
+    isFollowUp: boolean,
+    isNoAnswer: boolean,
+  ): void {
     if (!ctx.isCurrentGeneration()) {
       return
     }
@@ -692,7 +744,7 @@ export class EventStream {
       return
     }
     if (ctx.isLiveSocket() || ctx.isCandidateSocket()) {
-      if (isFollowUp) {
+      if (isFollowUp || (isNoAnswer && this.#noAnswerStreak > 0)) {
         this.#log.debug(message)
       } else {
         this.#logOutage('error', message)
@@ -846,6 +898,9 @@ export class EventStream {
 
   #handleOpen(): void {
     this.#isConnecting = false
+    this.#noAnswerStreak = 0
+    this.#attemptToken = null
+    this.#unusedToken = null
     // On a refresh, the socket being replaced is still the live one here.
     this.#forgetFailuresIfLasted()
     this.#liveSince = Date.now()
@@ -929,6 +984,7 @@ export class EventStream {
     if (this.#isStopped || this.#reconnectTimer) {
       return
     }
+    this.#noAnswerStreak = 0
 
     const expiresAt = (this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
     if (Date.now() >= expiresAt) {
@@ -950,7 +1006,11 @@ export class EventStream {
     this.#reconnectTimer.unref?.()
   }
 
-  #handleClose(code: number): void {
+  /**
+   * @param isNoAnswer No server answered the connection, so it never opened
+   *   and its error line already said why.
+   */
+  #handleClose(code: number, isNoAnswer = false): void {
     if (this.#isStopped) {
       return
     }
@@ -958,14 +1018,16 @@ export class EventStream {
     this.#isConnecting = false
     this.#noteDisconnect()
     this.#clearExpiryTimer()
-    // How long the connection lasted, when it opened at all.
-    const after = this.#liveSince === null ? '' : ` after ${formatDuration(Date.now() - this.#liveSince)}`
-    this.#logOutage(
-      'info',
-      code === 1000
-        ? `WebSocket closed normally by remote${after}`
-        : `WebSocket closed: ${code} (${CLOSE_CODES[code] ?? 'unknown'})${after}`,
-    )
+    if (!isNoAnswer) {
+      // How long the connection lasted, when it opened at all.
+      const after = this.#liveSince === null ? '' : ` after ${formatDuration(Date.now() - this.#liveSince)}`
+      this.#logOutage(
+        'info',
+        code === 1000
+          ? `WebSocket closed normally by remote${after}`
+          : `WebSocket closed: ${code} (${CLOSE_CODES[code] ?? 'unknown'})${after}`,
+      )
+    }
     // Drop path owns the next connect. Cancel a pending proactive refresh or
     // refresh-retry so neither can race the backoff into a second socket.
     if (this.#refreshTimer) {
@@ -977,7 +1039,61 @@ export class EventStream {
       this.#reconnectTimer = null
     }
     this.#connectReason = 'drop'
-    this.#scheduleReconnect('socket')
+    if (isNoAnswer) {
+      this.#scheduleNoAnswerRetry()
+    } else {
+      this.#scheduleReconnect('socket')
+    }
+  }
+
+  /**
+   * Try again soon after no server answered the connection.
+   *
+   * Nothing answered, so a quick retry adds no load to a server that is
+   * answering. The token was never presented and is reused for a while, so
+   * Alarm.com's API, which is answering, gets no extra requests. The next
+   * lookup may name another server; if it does not, the same address often
+   * answers the next connection. A failure where a server did answer keeps
+   * the usual backoff.
+   *
+   * A refresh retries this way until the live socket's token runs out. After
+   * a drop, a run of quick retries counts as one step of the usual backoff, so
+   * a long outage still ends in a give-up.
+   */
+  #scheduleNoAnswerRetry(): void {
+    if (this.#isStopped || this.#reconnectTimer || this.#recoveryTimer) {
+      return
+    }
+
+    this.#unusedToken = this.#attemptToken
+    this.#noAnswerStreak++
+    const isRefresh = this.isConnected
+    const delaySec = Math.round(WEBSOCKET_NO_ANSWER_RETRY_MS / MS_PER_SECOND)
+
+    if (isRefresh) {
+      const expiresAt = (this.#liveSince ?? Date.now()) + WEBSOCKET_TOKEN_LIFETIME_MS
+      if (Date.now() + WEBSOCKET_NO_ANSWER_RETRY_MS >= expiresAt) {
+        this.#dropExpiredSocket()
+        return
+      }
+      this.#log.debug(`WebSocket refresh retrying in ${delaySec}s; keeping the live socket`)
+    } else if (this.#noAnswerStreak > WEBSOCKET_NO_ANSWER_RETRIES) {
+      this.#noAnswerStreak = 0
+      this.#scheduleReconnect('socket')
+      return
+    } else if (this.#noAnswerStreak === 1) {
+      this.#logOutage('info', `WebSocket reconnecting in ${delaySec}s`)
+    } else {
+      this.#log.debug(`WebSocket reconnecting in ${delaySec}s`)
+    }
+
+    const reason = isRefresh ? 'refresh' : 'drop'
+    this.#connectReason = reason
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = null
+      this.#reconnect(reason)
+    }, WEBSOCKET_NO_ANSWER_RETRY_MS)
+    this.#reconnectTimer.unref?.()
   }
 
   #reconnect(reason: 'refresh' | 'drop' = 'drop'): void {
@@ -998,6 +1114,7 @@ export class EventStream {
 
     this.#lastFailure = failure
     this.#consecutiveFailures++
+    this.#noAnswerStreak = 0
 
     if (this.#consecutiveFailures > WEBSOCKET_MAX_FAILURES) {
       this.#hasGivenUp = true

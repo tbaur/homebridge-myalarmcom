@@ -9,8 +9,9 @@
  * Wraps the `ws` client class so every socket records when its DNS answer, TCP
  * connection, TLS handshake, the server's answer to the upgrade, and the open
  * happened, and which step it was still waiting for if the caller gave up on
- * it. The connection itself is unchanged: the same options reach the same
- * `net` and `tls` calls that `ws` makes on its own.
+ * it. The connection itself is unchanged: a caller's own `createConnection` is
+ * still used, and without one the same options reach the same `net` and `tls`
+ * calls that `ws` makes on its own.
  *
  * CommonJS, unlike the other script helpers: Jest can load only one ES module
  * through a dynamic import per worker, and the scrubber's tests already do.
@@ -34,25 +35,28 @@ const WAITING_FOR = {
 }
 
 /**
- * The same connection `ws` would make, with listeners for each step.
+ * The connection `ws` makes on its own when no `createConnection` is given.
  *
  * Mirrors `ws`'s own `tlsConnect` and `netConnect`, including the server name
  * it sends for TLS, so the socket is the one `ws` would have opened.
  */
-function connectWithTiming(options, isSecure, mark) {
-  let socket
+function connectAsWs(options, isSecure) {
   if (isSecure) {
     options.path = undefined
     if (!options.servername && options.servername !== '') {
       options.servername = net.isIP(options.host) ? '' : options.host
     }
-    socket = tls.connect(options)
-    socket.once('secureConnect', () => mark('tls'))
-  } else {
-    options.path = options.socketPath
-    socket = net.connect(options)
+    return tls.connect(options)
   }
+  options.path = options.socketPath
+  return net.connect(options)
+}
 
+/** Listen for each step on a socket, however it was opened. */
+function watchSteps(socket, isSecure, mark) {
+  if (isSecure) {
+    socket.once('secureConnect', () => mark('tls'))
+  }
   socket.once('lookup', (error, address) => {
     if (!error) {
       mark('dns', { remoteAddress: address })
@@ -60,7 +64,6 @@ function connectWithTiming(options, isSecure, mark) {
   })
   // The address actually connected to. A lookup can return several, tried in turn.
   socket.once('connect', () => mark('tcp', { remoteAddress: socket.remoteAddress ?? null }))
-  return socket
 }
 
 /**
@@ -151,9 +154,18 @@ function createTimedWebSocket(WebSocketClass, hooks) {
         Object.assign(record, extra)
       }
 
+      // The caller's own connector is kept, so the timing covers the connection
+      // the caller would make, deadlines and all; it is only watched.
+      const callerConnect = socketOptions?.createConnection
       super(address, protocolList, {
         ...socketOptions,
-        createConnection: (connectOptions) => connectWithTiming(connectOptions, record.isSecure, mark),
+        createConnection: (connectOptions, ...rest) => {
+          const socket = callerConnect
+            ? callerConnect(connectOptions, ...rest)
+            : connectAsWs(connectOptions, record.isSecure)
+          watchSteps(socket, record.isSecure, mark)
+          return socket
+        },
       })
 
       this.timing = record

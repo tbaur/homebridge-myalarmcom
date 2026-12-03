@@ -8,7 +8,7 @@
  * @fileoverview Structured error hierarchy for predictable error handling.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
+exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.ConnectionNoAnswerError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
 exports.parseRetryAfterMs = parseRetryAfterMs;
 exports.createApiError = createApiError;
 const settings_1 = require("../settings");
@@ -209,6 +209,17 @@ class NetworkError extends AlarmComError {
     isRetryable = true;
 }
 exports.NetworkError = NetworkError;
+/**
+ * A server left a new connection unanswered.
+ *
+ * Nothing reached a server, so nothing sent with the connection was used, and
+ * trying again soon adds no load to a server that is answering.
+ */
+class ConnectionNoAnswerError extends AlarmComError {
+    code = 'CONNECTION_NO_ANSWER';
+    isRetryable = true;
+}
+exports.ConnectionNoAnswerError = ConnectionNoAnswerError;
 /** Request exceeded the configured timeout. Safe to retry. */
 class TimeoutError extends AlarmComError {
     code = 'TIMEOUT_ERROR';
