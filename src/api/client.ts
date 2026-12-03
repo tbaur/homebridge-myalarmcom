@@ -43,6 +43,7 @@ import {
 import type {
   CollectionResponse,
   EventStreamToken,
+  EventStreamTokenRequest,
   PartitionAction,
   PartitionAttributes,
   Resource,
@@ -122,6 +123,13 @@ interface RequestOptions {
    * and which therefore run far longer than any read.
    */
   timeoutMs?: number
+  /**
+   * Attempts in all, overriding `MAX_API_RETRY_ATTEMPTS`.
+   *
+   * Set by a caller that retries on its own schedule and has a deadline of
+   * its own, where generic retries would only use up the time it has.
+   */
+  maxAttempts?: number
   /**
    * Cancels this call specifically, in addition to shutdown.
    *
@@ -519,6 +527,7 @@ export class AlarmComClient {
           )
         },
         ...(signal ? { signal } : {}),
+        ...(options.maxAttempts === undefined ? {} : { maxAttempts: options.maxAttempts }),
       },
     )
   }
@@ -717,8 +726,8 @@ export class AlarmComClient {
    * This endpoint answers with a flat object rather than a JSON:API document,
    * unlike every other route on this surface.
    */
-  async getEventStreamToken(): Promise<EventStreamToken> {
-    const response = await this.#request<unknown>(WEBSOCKET_TOKEN_URL)
+  async getEventStreamToken(request: EventStreamTokenRequest = {}): Promise<EventStreamToken> {
+    const response = await this.#request<unknown>(WEBSOCKET_TOKEN_URL, request)
     const token = isRecord(response) ? response.value : undefined
 
     if (typeof token !== 'string' || token === '') {

@@ -13,7 +13,7 @@
  * and counting a login as request latency made the reported percentiles
  * meaningless.
  */
-import type { EventStreamToken, PartitionAction, PartitionAttributes, Resource, SensorAttributes } from '../types/alarm';
+import type { EventStreamToken, EventStreamTokenRequest, PartitionAction, PartitionAttributes, Resource, SensorAttributes } from '../types/alarm';
 import type { Logger } from '../utils/logger';
 import { CircuitBreaker, CircuitState } from './circuit-breaker';
 import { RateLimiter } from './rate-limiter';
@@ -107,7 +107,7 @@ export declare class AlarmComClient {
      * This endpoint answers with a flat object rather than a JSON:API document,
      * unlike every other route on this surface.
      */
-    getEventStreamToken(): Promise<EventStreamToken>;
+    getEventStreamToken(request?: EventStreamTokenRequest): Promise<EventStreamToken>;
     /** Diagnostics for the resilience layers. */
     getStatus(): ClientStatus;
 }

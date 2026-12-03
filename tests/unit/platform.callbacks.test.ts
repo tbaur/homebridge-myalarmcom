@@ -43,6 +43,7 @@ jest.mock('../../src/utils/retry', () => {
 
 /** Options the platform passed to the stream, captured by the double below. */
 interface CapturedStreamOptions {
+  requestToken?: (request: { timeoutMs?: number, maxAttempts?: number }) => Promise<unknown>
   onUnavailable?: () => void
   onRecovered?: () => void
   onDeviceEvent?: (deviceId: string, event: AlarmComEvent) => void
@@ -329,6 +330,17 @@ describe('platform collaborator callbacks', () => {
      * works lets a stream that gave up for want of a token try again now,
      * instead of 15 minutes later.
      */
+    it('passes the stream\'s limits on its token request to the client', async () => {
+      await launch()
+      // Drop discovery's optional token answer, which would come first.
+      nock.cleanAll()
+      nock(BASE_URL).get('/web/api/websockets/token').reply(500, 'boom')
+      nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token', metaData: {} })
+
+      // One attempt, so the 500 is the answer rather than a reason to retry.
+      await expect(capturedStreamOptions!.requestToken!({ maxAttempts: 1 })).rejects.toThrow(/500/)
+    })
+
     it('tells the stream when a read works', async () => {
       await launch()
       nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)

@@ -43,6 +43,13 @@ export interface EventStreamToken {
     /** Endpoint reported by Alarm.com, when it supplies one. */
     endpoint?: string;
 }
+/** How hard to try for a stream token. Omitted fields take the usual request defaults. */
+export interface EventStreamTokenRequest {
+    /** Ceiling for each attempt. */
+    timeoutMs?: number;
+    /** Attempts in all, including the first. */
+    maxAttempts?: number;
+}
 /**
  * A sensor mapped onto the HomeKit service that should represent it.
  *

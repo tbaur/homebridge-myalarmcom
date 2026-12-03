@@ -13,15 +13,19 @@
 import type { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { EventStream, formatDuration, type AlarmComEvent } from '../../../src/api/event-stream'
-import { CircuitBreakerError, ForbiddenError } from '../../../src/errors'
+import { CircuitBreakerError, ForbiddenError, TimeoutError } from '../../../src/errors'
+import type { EventStreamTokenRequest } from '../../../src/types/alarm'
 import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_WEBSOCKET_ENDPOINT,
+  MAX_API_RETRY_ATTEMPTS,
   WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
   WEBSOCKET_MAX_FAILURES,
   WEBSOCKET_RECONNECT_BASE_MS,
   WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_RECONNECT_MAX_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
+  WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS,
   WEBSOCKET_TOKEN_LIFETIME_MS,
 } from '../../../src/settings'
 import { createRecordingLogger, messagesAt, type RecordingLogger } from '../../helpers/logger'
@@ -633,6 +637,64 @@ describe('EventStream', () => {
       expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
       // A routine refresh every few minutes would bury everything else at info.
       expect(messagesAt(log, 'info')).toEqual(['WebSocket authenticated and ready'])
+    })
+
+    it('asks for a refresh token with a short timeout and a single attempt', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+
+      await openAfterReconnect(WEBSOCKET_REFRESH_INTERVAL_MS)
+
+      expect(requestToken.mock.calls).toEqual([
+        [{}],
+        [{ timeoutMs: WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS, maxAttempts: 1 }],
+      ])
+    })
+
+    // A drop has no token about to run out, so its request keeps the usual retries.
+    it('asks for a token after a drop with the usual timeout and retries', async () => {
+      await startOpen()
+
+      currentSocket().emit('close', 1006)
+      await openAfterReconnect(10_000)
+
+      expect(requestToken.mock.calls).toEqual([[{}], [{}]])
+    })
+
+    /**
+     * A refresh has until the live socket's token runs out. With the usual
+     * request settings, one slow answer from Alarm.com ran to three 30-second
+     * timeouts, used up the whole window, and the token expired.
+     */
+    it('fits several refresh attempts into the window when Alarm.com answers slowly', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+      let slowAnswers = 2
+      requestToken.mockImplementation((request: EventStreamTokenRequest) => {
+        if (slowAnswers === 0) {
+          return Promise.resolve({ token: 'next-token' })
+        }
+        slowAnswers--
+        // What the client does when no answer comes: every attempt runs to its timeout.
+        const ms = (request.maxAttempts ?? MAX_API_RETRY_ATTEMPTS)
+          * (request.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)
+        return new Promise((_resolve, reject) => {
+          setTimeout(() => reject(new TimeoutError('request timed out')), ms)
+        })
+      })
+
+      // Two slow answers and their short waits fit well inside the first 40 seconds.
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS + 40_000)
+      await flushConnect()
+      expect(MockWebSocket.instances).toHaveLength(2)
+      const replacement = currentSocket()
+      replacement.readyState = MockWebSocket.OPEN
+      replacement.emit('open')
+      await flushConnect()
+
+      expect(stream.isConnected).toBe(true)
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+      expect(messagesAt(log, 'warn')).toEqual([])
     })
 
     it('keeps the live socket until a refresh token arrives', async () => {

@@ -13,7 +13,7 @@
  * depending on several hundred undocumented event codes, and being wrong about
  * one of them in a security integration is not an acceptable failure mode.
  */
-import type { EventStreamToken } from '../types/alarm';
+import type { EventStreamToken, EventStreamTokenRequest } from '../types/alarm';
 import { type AlarmComEvent } from '../types/events';
 import type { Logger } from '../utils/logger';
 export type { AlarmComEvent };
@@ -22,7 +22,7 @@ export declare function formatDuration(ms: number): string;
 export interface EventStreamOptions {
     log: Logger;
     /** Fetches a fresh token and endpoint. Called on every (re)connect. */
-    requestToken: () => Promise<EventStreamToken>;
+    requestToken: (request: EventStreamTokenRequest) => Promise<EventStreamToken>;
     /** Invoked with the resource ID of the device an event concerns. */
     onDeviceEvent: (deviceResourceId: string, event: AlarmComEvent) => void;
     /** Invoked when the stream gives up, so the caller can lean on polling. */

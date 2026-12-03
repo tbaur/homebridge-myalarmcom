@@ -16,6 +16,7 @@ import { RateLimiter } from '../../../src/api/rate-limiter'
 import type { SessionManager } from '../../../src/api/session-manager'
 import {
   ApiParseError,
+  ApiResponseError,
   CommandNotSentError,
   ForbiddenError,
   NetworkError,
@@ -667,6 +668,28 @@ describe('AlarmComClient', () => {
     it('omits the endpoint when the metadata carries no endpoint', async () => {
       const { client } = createClient()
       nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token', metaData: {} })
+
+      await expect(client.getEventStreamToken()).resolves.toEqual({ token: 'stream-token' })
+    })
+
+    /**
+     * The stream gives a refresh a single short attempt and retries on its own
+     * schedule, because its token is about to run out.
+     */
+    it('makes only the attempts it is asked for', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/websockets/token').reply(500, 'boom')
+      nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token' })
+
+      await expect(client.getEventStreamToken({ maxAttempts: 1 })).rejects.toThrow(ApiResponseError)
+      await expect(client.getEventStreamToken()).resolves.toEqual({ token: 'stream-token' })
+    })
+
+    it('retries as usual when not told otherwise', async () => {
+      jest.spyOn(retry, 'sleep').mockResolvedValue(undefined)
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/websockets/token').reply(500, 'boom')
+      nock(BASE_URL).get('/web/api/websockets/token').reply(200, { value: 'stream-token' })
 
       await expect(client.getEventStreamToken()).resolves.toEqual({ token: 'stream-token' })
     })

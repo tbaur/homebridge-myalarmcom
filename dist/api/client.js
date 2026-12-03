@@ -354,6 +354,7 @@ class AlarmComClient {
                 this.#log.debug(`retrying ${(0, sanitizers_1.sanitizeUrl)(url)} [${tag}] (attempt ${attemptNumber}) in ${delayMs}ms after ${(0, sanitizers_1.sanitizeError)(error)}`);
             },
             ...(signal ? { signal } : {}),
+            ...(options.maxAttempts === undefined ? {} : { maxAttempts: options.maxAttempts }),
         });
     }
     /**
@@ -508,8 +509,8 @@ class AlarmComClient {
      * This endpoint answers with a flat object rather than a JSON:API document,
      * unlike every other route on this surface.
      */
-    async getEventStreamToken() {
-        const response = await this.#request(settings_1.WEBSOCKET_TOKEN_URL);
+    async getEventStreamToken(request = {}) {
+        const response = await this.#request(settings_1.WEBSOCKET_TOKEN_URL, request);
         const token = isRecord(response) ? response.value : undefined;
         if (typeof token !== 'string' || token === '') {
             throw new errors_1.ApiParseError('Alarm.com did not return an event stream token');

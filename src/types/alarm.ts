@@ -54,6 +54,14 @@ export interface EventStreamToken {
   endpoint?: string
 }
 
+/** How hard to try for a stream token. Omitted fields take the usual request defaults. */
+export interface EventStreamTokenRequest {
+  /** Ceiling for each attempt. */
+  timeoutMs?: number
+  /** Attempts in all, including the first. */
+  maxAttempts?: number
+}
+
 // ---------------------------------------------------------------------------
 // Sensors
 // ---------------------------------------------------------------------------

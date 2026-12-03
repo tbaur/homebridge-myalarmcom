@@ -305,7 +305,12 @@ class EventStream {
         }
         const attempt = this.#beginAttempt();
         try {
-            const token = await this.#requestToken();
+            // A refresh races the live socket's token, so its request fails fast and
+            // the stream's own refresh retries get the rest of the window. A drop has
+            // no such deadline and keeps the usual timeout and retries.
+            const token = await this.#requestToken(attempt.shouldDeferDispose
+                ? { timeoutMs: settings_1.WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS, maxAttempts: 1 }
+                : {});
             if (!this.#stillOwnsConnection(attempt)) {
                 return;
             }

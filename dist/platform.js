@@ -780,7 +780,7 @@ class MyAlarmComPlatform {
         }
         this.#eventStream = new event_stream_1.EventStream({
             log: (0, logger_1.createScopedLogger)(this.#rawLog, 'events', this.#config.debug),
-            requestToken: () => this.client.getEventStreamToken(),
+            requestToken: (request) => this.client.getEventStreamToken(request),
             onDeviceEvent: (deviceId, event) => this.#handleDeviceEvent(deviceId, event),
             onUnavailable: () => {
                 this.#log.debug('Continuing with polling only; HomeKit updates will be slower.');

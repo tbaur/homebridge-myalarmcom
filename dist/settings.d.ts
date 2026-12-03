@@ -431,4 +431,14 @@ export declare const WEBSOCKET_REFRESH_JITTER_MS: number;
  * treated as dropped, even if it still reads as open.
  */
 export declare const WEBSOCKET_TOKEN_LIFETIME_MS: number;
+/**
+ * Timeout for the token request of a proactive refresh, which gets one attempt.
+ *
+ * A refresh must finish before the live socket's token runs out, 1.5 to 2
+ * minutes after it starts. An ordinary request may take three attempts of 30
+ * seconds each, so one slow answer from Alarm.com could use the whole window
+ * and let the token expire. A short single attempt fails fast instead, and
+ * leaves room for the stream's own refresh retries.
+ */
+export declare const WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS: number;
 //# sourceMappingURL=settings.d.ts.map
