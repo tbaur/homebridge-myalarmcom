@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.6](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.5...v2.2.6) (2026-12-03)
+
+
+### Bug Fixes
+
+* retry an unanswered WebSocket connection within seconds ([110b883](https://github.com/tbaur/homebridge-myalarmcom/commit/110b8833c407cefeeccef163c94c2094ff03d79f))
+
 ## [2.2.5](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.4...v2.2.5) (2026-12-03)
 
 
