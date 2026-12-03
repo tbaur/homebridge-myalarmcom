@@ -36,13 +36,19 @@ interface TimedSocket extends WebSocket {
   timing: TimingRecord
 }
 
+interface PendingStepInput {
+  isSecure: boolean
+  needsLookup?: boolean
+  steps: TimingRecord['steps']
+}
+
 interface TimingModule {
   createTimedWebSocket: (
     WebSocketClass: typeof WebSocket,
     hooks: { onHandshake: (record: TimingRecord) => void, onEnd?: (record: TimingRecord) => void },
   ) => new (address: string) => TimedSocket
   summarize: (handshakes: object[], tokenRequests: object[], ends: object[]) => Record<string, unknown>
-  pendingStep: (record: Pick<TimingRecord, 'steps'> & { isSecure: boolean }) => string | null
+  pendingStep: (record: PendingStepInput) => string | null
 }
 
 /**
@@ -109,8 +115,10 @@ describe('timed WebSocket', () => {
     return socket
   }
 
+  // Servers listen on `localhost`, as the clients dial it, so the test does not
+  // depend on which address `localhost` resolves to first.
   async function startWebSocketServer(): Promise<WebSocketServer> {
-    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    const server = new WebSocketServer({ host: 'localhost', port: 0 })
     await once(server, 'listening')
     closers.push(() => new Promise((resolve) => {
       for (const client of server.clients) {
@@ -148,7 +156,7 @@ describe('timed WebSocket', () => {
   it('says it was waiting for the answer to the upgrade when given up on there', async () => {
     const held: Socket[] = []
     const server = createNetServer((socket) => held.push(socket))
-    server.listen(0, '127.0.0.1')
+    server.listen(0, 'localhost')
     await once(server, 'listening')
     closers.push(() => new Promise((resolve) => {
       held.forEach((socket) => socket.destroy())
@@ -166,11 +174,12 @@ describe('timed WebSocket', () => {
     expect(ends).toEqual([])
   })
 
-  it('records the status when the upgrade is refused', async () => {
+  // A refusal is an answer: counting it as a stall would make a bad token look like a hung server.
+  it('records the status when the upgrade is refused, and not as waiting for anything', async () => {
     const server: HttpServer = createHttpServer((_request, response) => {
       response.writeHead(401).end()
     })
-    server.listen(0, '127.0.0.1')
+    server.listen(0, 'localhost')
     await once(server, 'listening')
     closers.push(() => new Promise((resolve) => server.close(() => resolve())))
 
@@ -179,6 +188,7 @@ describe('timed WebSocket', () => {
 
     expect(handshakes[0]?.outcome).toBe('refused')
     expect(handshakes[0]?.status).toBe(401)
+    expect(handshakes[0]?.waitingFor).toBeNull()
   })
 
   it('reports an opened socket that the server closes, with its code', async () => {
@@ -190,6 +200,18 @@ describe('timed WebSocket', () => {
 
     expect(ends[0]?.endedBy).toBe('server')
     expect(ends[0]?.closeCode).toBe(1001)
+  })
+
+  it('reports a socket that ws closes on its own as closed by ws', async () => {
+    const server = await startWebSocketServer()
+    const socket = open(`ws://localhost:${portOf(server)}`)
+    await until(() => handshakes.length === 1, 'the handshake')
+
+    // What ws does on a protocol error: close with a code of its own.
+    socket.close(1002)
+
+    expect(ends[0]?.endedBy).toBe('ws')
+    expect(ends[0]?.closeCode).toBe(1002)
   })
 
   // The plugin removes every listener before it closes a socket it is done with.
@@ -212,6 +234,10 @@ describe('pendingStep', () => {
     expect(timing.pendingStep({ isSecure: false, steps: { tcp: 5 } })).toBe('upgrade')
   })
 
+  it('waits for TCP, not DNS, on an IP address that has not connected', () => {
+    expect(timing.pendingStep({ isSecure: true, needsLookup: false, steps: {} })).toBe('tcp')
+  })
+
   it('waits for TLS on a secure connection that has only connected', () => {
     expect(timing.pendingStep({ isSecure: true, steps: { dns: 1, tcp: 5 } })).toBe('tls')
   })
@@ -232,6 +258,8 @@ describe('summarize', () => {
       opened(false, 300),
       opened(true, 500),
       { isRefresh: true, outcome: 'abandoned', waitingFor: 'answer to the upgrade', steps: { dns: 2, tcp: 40, tls: 130 } },
+      { isRefresh: false, outcome: 'refused', status: 401, waitingFor: null, steps: { dns: 2, tcp: 40, tls: 130 } },
+      { isRefresh: false, outcome: 'error', waitingFor: 'TCP connection', steps: { dns: 2 } },
     ]
     const tokenRequests = [
       { ms: 300, ok: true },
@@ -240,8 +268,10 @@ describe('summarize', () => {
     const ends = [{ endedBy: 'client', closeCode: null, openedAt: 0, endedAt: 200_000 }]
 
     expect(timing.summarize(handshakes, tokenRequests, ends)).toEqual(expect.objectContaining({
-      handshakes: { connect: { open: 1 }, refresh: { open: 1, abandoned: 1 } },
+      handshakes: { connect: { open: 1, refused: 1, error: 1 }, refresh: { open: 1, abandoned: 1 } },
       stalledWaitingFor: { 'answer to the upgrade': 1 },
+      failedWaitingFor: { 'TCP connection': 1 },
+      refusedWithStatus: { 401: 1 },
       tokenFailures: { 'request timed out': 1 },
       socketsEndedBy: { client: 1 },
       openedStepMs: expect.objectContaining({

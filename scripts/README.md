@@ -34,7 +34,7 @@ node scripts/probe-stream-refresh.mjs --minutes 60    # stop after an hour
 
 Use it when the log shows `WebSocket token expired` or `WebSocket connection timeout` and the reason is not clear. It runs the plugin's own event stream code from `dist/`, so it makes the same connections the plugin makes and no others: one sign-in, one live socket replaced on the plugin's schedule, the plugin's retries and backoff, and the plugin's keep-alive. It does not poll devices and sends no commands. Running it beside the plugin adds one session and one socket for the account.
 
-Run it on the machine that runs Homebridge, because the network path is part of what it measures. Each connection prints one line with the time each step took. A connection that was given up on says which step it was waiting for: the DNS answer, the TCP connection, the TLS handshake, or Alarm.com's answer to the upgrade. Ctrl-C or the end of `--minutes` prints a summary.
+Run it on the machine that runs Homebridge, because the network path is part of what it measures. The scripts are not in the npm package, so run it from a clone of this repository after `npm ci`. If you changed the plugin's `authIntervalMinutes`, pass the same value with `--auth-interval`. Each connection prints one line with the time each step took. A connection that was given up on says which step it was waiting for: the DNS answer, the TCP connection, the TLS handshake, or Alarm.com's answer to the upgrade. A refused upgrade is counted separately, by its HTTP status. Ctrl-C or the end of `--minutes` prints a summary.
 
 The timeline and summary go to `probe-output/`. They hold timings, Alarm.com's server address and the plugin's own log lines, and no tokens, cookies, device names or event contents.
 

@@ -58,7 +58,8 @@ function connectWithTiming(options, isSecure, mark) {
       mark('dns', { remoteAddress: address })
     }
   })
-  socket.once('connect', () => mark('tcp'))
+  // The address actually connected to. A lookup can return several, tried in turn.
+  socket.once('connect', () => mark('tcp', { remoteAddress: socket.remoteAddress ?? null }))
   return socket
 }
 
@@ -73,7 +74,8 @@ function pendingStep(record) {
     if (step === 'tls' && !record.isSecure) {
       continue
     }
-    if (step === 'dns' && record.steps.dns === undefined && record.steps.tcp !== undefined) {
+    if (step === 'dns' && (record.needsLookup === false || record.steps.tcp !== undefined)
+      && record.steps.dns === undefined) {
       continue
     }
     if (record.steps[step] === undefined) {
@@ -124,6 +126,7 @@ function createTimedWebSocket(WebSocketClass, hooks) {
         id: nextId++,
         startedAt,
         isSecure: url.protocol === 'wss:',
+        needsLookup: net.isIP(url.hostname.replace(/^\[|\]$/g, '')) === 0,
         // A refresh opens its new socket while the old one is still live.
         isRefresh: live.size > 0,
         steps: {},
@@ -194,7 +197,8 @@ function createTimedWebSocket(WebSocketClass, hooks) {
       const record = this.timing
       record.outcome = outcome
       record.elapsedMs = this.timingHooks.now() - record.startedAt
-      if (outcome !== 'open') {
+      // A refused upgrade was answered, so it was not waiting for anything.
+      if (outcome !== 'open' && outcome !== 'refused') {
         const pending = pendingStep(record)
         record.waitingFor = pending === null ? null : WAITING_FOR[pending]
       }
@@ -219,15 +223,19 @@ function createTimedWebSocket(WebSocketClass, hooks) {
       this.timingHooks.onEnd({ ...record, steps: { ...record.steps } })
     }
 
-    // The caller removes every listener before closing, so `close` and
-    // `terminate` are where a socket it gives up on is noticed.
+    // The caller removes every listener before closing, so `close` is where a
+    // socket it gives up on is noticed. The plugin closes with no arguments.
     //
-    // `ws` also calls `close` itself to answer a close frame from the server,
-    // after setting `_closeFrameReceived` (ws 8). That close is the server's.
+    // `ws` also closes sockets itself (ws 8): it answers a close frame from the
+    // server after setting `_closeFrameReceived`, closes with a code on a
+    // protocol error, and terminates a socket that stops answering pings.
     close(...args) {
       if (this._closeFrameReceived === true) {
         this.timingFinishHandshake('closed')
         this.timingEnd('server', this._closeCode ?? null)
+      } else if (args.length > 0 && args[0] !== undefined) {
+        this.timingFinishHandshake('closed')
+        this.timingEnd('ws', args[0])
       } else {
         this.timingFinishHandshake('abandoned')
         this.timingEnd('client')
@@ -236,8 +244,8 @@ function createTimedWebSocket(WebSocketClass, hooks) {
     }
 
     terminate(...args) {
-      this.timingFinishHandshake('abandoned')
-      this.timingEnd('client')
+      this.timingFinishHandshake('closed')
+      this.timingEnd('ws')
       return super.terminate(...args)
     }
   }
@@ -288,12 +296,19 @@ function stepDurations(record) {
 function summarize(handshakes, tokenRequests, ends) {
   const byOutcome = {}
   const stalls = {}
+  const failures = {}
+  const refusals = {}
   for (const record of handshakes) {
     const kind = record.isRefresh ? 'refresh' : 'connect'
     byOutcome[kind] ??= {}
     byOutcome[kind][record.outcome] = (byOutcome[kind][record.outcome] ?? 0) + 1
-    if (record.outcome !== 'open' && record.waitingFor) {
+    // Given up on while still waiting: the case this probe exists to find.
+    if (record.outcome === 'abandoned' && record.waitingFor) {
       stalls[record.waitingFor] = (stalls[record.waitingFor] ?? 0) + 1
+    } else if ((record.outcome === 'error' || record.outcome === 'closed') && record.waitingFor) {
+      failures[record.waitingFor] = (failures[record.waitingFor] ?? 0) + 1
+    } else if (record.outcome === 'refused') {
+      refusals[record.status] = (refusals[record.status] ?? 0) + 1
     }
   }
 
@@ -310,13 +325,15 @@ function summarize(handshakes, tokenRequests, ends) {
 
   const endedBy = {}
   for (const record of ends) {
-    const key = record.endedBy === 'server' ? `server ${record.closeCode}` : 'client'
+    const key = record.closeCode === null ? record.endedBy : `${record.endedBy} ${record.closeCode}`
     endedBy[key] = (endedBy[key] ?? 0) + 1
   }
 
   return {
     handshakes: byOutcome,
     stalledWaitingFor: stalls,
+    failedWaitingFor: failures,
+    refusedWithStatus: refusals,
     openedStepMs: steps,
     openedTotalMs: spread(opened.map((record) => record.steps.open)),
     tokenRequestMs: spread(tokenRequests.filter((entry) => entry.ok).map((entry) => entry.ms)),

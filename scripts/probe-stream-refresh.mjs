@@ -48,25 +48,32 @@ Measure each step of the plugin's WebSocket refreshes.
 
   node scripts/probe-stream-refresh.mjs [options]
 
-  --minutes <n>  Stop after this many minutes (default 240, at most 1440).
-  --verbose      Also print the event stream's debug lines.
-  -h, --help     Show this message.
+  --minutes <n>        Stop after this many minutes (default 240, at most 1440).
+  --auth-interval <n>  The plugin's authIntervalMinutes, if you changed it
+                       (default 10), so the session is kept the same way.
+  --verbose            Also print the event stream's debug lines. They name
+                       device IDs and are never written to the file.
+  -h, --help           Show this message.
 
 Runs the plugin's own event stream code: one sign-in, one live socket,
 refreshed on the plugin's schedule, with the plugin's keep-alive. It does not
 poll devices and sends no commands. Ctrl-C stops early and still writes the
 summary.
 
-Run it on the machine that runs Homebridge. Output goes to probe-output/ and
-holds timings only: no tokens, cookies, device names or event contents.
+Run it on the machine that runs Homebridge, from a clone of this repository
+with its dev dependencies installed. Output goes to probe-output/: timings,
+Alarm.com's server address and the plugin's own log lines, with no tokens,
+cookies, device names or event contents.
 
 Credentials come from ADC_USERNAME, ADC_PASSWORD, and ADC_MFA_TOKEN, or are
 prompted for when a terminal is attached.
 `)
 
 let minutes
+let authIntervalMinutes
 try {
   minutes = readNumericFlag('--minutes', { fallback: 240, min: 1, max: 1_440 })
+  authIntervalMinutes = readNumericFlag('--auth-interval', { fallback: 10, min: 10, max: 1_440 })
 } catch (error) {
   stdout.write(`${error.message}\n`)
   process.exit(2)
@@ -82,6 +89,7 @@ const require = createRequire(import.meta.url)
 const { createTimedWebSocket, stepDurations, summarize } = socketTiming
 const { sanitizeString } = require(join(DIST_DIR, 'utils/sanitizers.js'))
 const { shortFailureReason } = require(join(DIST_DIR, 'utils/failure-log-level.js'))
+const { CredentialsRejectedError, LoginFormError, TwoFactorRequiredError } = require(join(DIST_DIR, 'errors/index.js'))
 
 /** Text safe to print and write: no token, even inside a `ws` error message. */
 function describeFailure(error) {
@@ -91,6 +99,8 @@ function describeFailure(error) {
 const handshakes = []
 const ends = []
 const tokenRequests = []
+/** Set once the probe is shutting down; the sockets it closes then are not data. */
+let isStopping = false
 const startedAt = Date.now()
 mkdirSync(outputDir, { recursive: true })
 const stamp = new Date(startedAt).toISOString().replace(/[:.]/g, '-')
@@ -128,14 +138,28 @@ const RealWebSocket = require('ws')
 require.cache[wsPath].exports = createTimedWebSocket(RealWebSocket, {
   describeError: describeFailure,
   onHandshake: (entry) => {
+    if (isStopping) {
+      return
+    }
     handshakes.push(entry)
     record({ type: 'handshake', token: lastToken, ...entry })
     stdout.write(`${describeHandshake(entry)}\n`)
     lastToken = null
   },
   onEnd: (entry) => {
+    if (isStopping) {
+      return
+    }
     ends.push(entry)
-    record({ type: 'socket-ended', id: entry.id, lifetimeMs: entry.endedAt - entry.openedAt, frames: entry.frames, endedBy: entry.endedBy, closeCode: entry.closeCode })
+    record({
+      type: 'socket-ended',
+      id: entry.id,
+      lifetimeMs: entry.endedAt - entry.openedAt,
+      frames: entry.frames,
+      lastFrameAgoMs: entry.lastFrameAt === null ? null : entry.endedAt - entry.lastFrameAt,
+      endedBy: entry.endedBy,
+      closeCode: entry.closeCode,
+    })
   },
 })
 
@@ -172,8 +196,10 @@ function printSummary(summary) {
     const parts = Object.entries(outcomes).map(([outcome, count]) => `${count} ${outcome}`)
     stdout.write(`  ${kind.padEnd(18)} ${parts.join(', ')}\n`)
   }
-  const stalls = Object.entries(summary.stalledWaitingFor)
-  stdout.write(`  stalled waiting for ${stalls.length === 0 ? 'nothing' : stalls.map(([step, count]) => `${step} ×${count}`).join(', ')}\n`)
+  const counts = (entries) => (entries.length === 0 ? 'none' : entries.map(([key, count]) => `${key} ×${count}`).join(', '))
+  stdout.write(`  stalled, waiting for ${counts(Object.entries(summary.stalledWaitingFor))}\n`)
+  stdout.write(`  failed, waiting for  ${counts(Object.entries(summary.failedWaitingFor))}\n`)
+  stdout.write(`  refused with HTTP    ${counts(Object.entries(summary.refusedWithStatus))}\n`)
   const line = (label, spread) => stdout.write(
     `  ${label.padEnd(18)} p50 ${ms(spread.p50)}  p95 ${ms(spread.p95)}  max ${ms(spread.max)}  (n=${spread.count})\n`,
   )
@@ -182,6 +208,8 @@ function printSummary(summary) {
     line(`  ${step}`, spread)
   }
   line('open, in all', summary.openedTotalMs)
+  line('socket lifetime', summary.socketLifetimeMs)
+  stdout.write(`  sockets ended by   ${counts(Object.entries(summary.socketsEndedBy))}\n`)
   const failures = Object.entries(summary.tokenFailures)
   if (failures.length > 0) {
     stdout.write(`  token failures     ${failures.map(([reason, count]) => `${reason} ×${count}`).join(', ')}\n`)
@@ -200,7 +228,7 @@ async function main() {
       password: credentials.password,
       twoFactorAuthenticationId: credentials.mfaToken ?? '',
     },
-    authIntervalMinutes: settings.DEFAULT_AUTH_INTERVAL_MIN,
+    authIntervalMinutes,
     log,
   })
   const client = new AlarmComClient({ sessionManager, log })
@@ -220,6 +248,11 @@ async function main() {
       tokenRequests.push(lastToken)
       record({ type: 'token-failed', ...lastToken })
       stdout.write(`${clock(sentAt)}  ${isRefresh ? 'refresh  ' : 'connect  '}token failed after ${ms(lastToken.ms)}: ${lastToken.reason}\n`)
+      // Nothing more to learn while sign-in itself is refused.
+      if (error instanceof CredentialsRejectedError || error instanceof TwoFactorRequiredError || error instanceof LoginFormError) {
+        stdout.write('\nSign-in was refused; check the credentials and try again.\n')
+        setImmediate(() => stop(1))
+      }
       throw error
     }
   }
@@ -237,10 +270,9 @@ async function main() {
     sessionManager.touch().catch((error) => log.warn(`keep-alive failed: ${describeFailure(error)}`))
   }, settings.KEEPALIVE_INTERVAL_MS)
 
-  let isStopping = false
   const stop = (code) => {
     if (isStopping) {
-      process.exit(code)
+      return
     }
     isStopping = true
     clearInterval(keepAlive)
@@ -253,8 +285,11 @@ async function main() {
   }
 
   const deadline = setTimeout(() => stop(0), minutes * 60_000)
-  // 130 is the shell's exit code for SIGINT. A second Ctrl-C exits at once.
+  // The shell's exit codes for each signal. A dropped SSH session sends SIGHUP,
+  // and a long run should still leave its summary.
   process.on('SIGINT', () => stop(130))
+  process.on('SIGTERM', () => stop(143))
+  process.on('SIGHUP', () => stop(129))
 
   await stream.start()
 }
