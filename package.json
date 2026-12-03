@@ -73,6 +73,7 @@
     "prepublishOnly": "npm run clean && npm run build",
     "probe": "node scripts/probe.mjs",
     "probe-command": "node scripts/probe-command.mjs",
+    "probe-stream": "npm run build && node scripts/probe-stream-refresh.mjs",
     "test": "NODE_ENV=test NODE_OPTIONS=\"--experimental-vm-modules --require=./tests/preload-esm.js\" jest --coverage",
     "test:integration": "NODE_ENV=test NODE_OPTIONS=\"--experimental-vm-modules --require=./tests/preload-esm.js\" jest --testPathPatterns=tests/integration --collectCoverage=false",
     "test:unit": "NODE_ENV=test NODE_OPTIONS=\"--experimental-vm-modules --require=./tests/preload-esm.js\" jest --coverage --testPathPatterns=tests/unit",
