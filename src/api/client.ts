@@ -117,10 +117,13 @@ interface RequestOptions {
   /** Correlation tag, so every line about one request can be tied together. */
   tag?: string
   /**
-   * Ceiling for this call, overriding {@link DEFAULT_REQUEST_TIMEOUT_MS}.
+   * Ceiling for each attempt's HTTP exchange, overriding
+   * {@link DEFAULT_REQUEST_TIMEOUT_MS}. A sign-in or pacing wait before the
+   * exchange is not included.
    *
-   * Set by arming commands, which Alarm.com holds open until the panel answers
-   * and which therefore run far longer than any read.
+   * Arming commands set a longer one, because Alarm.com holds them open until
+   * the panel answers. A WebSocket refresh sets a shorter one, because it has
+   * to finish before its token runs out.
    */
   timeoutMs?: number
   /**

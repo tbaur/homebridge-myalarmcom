@@ -461,8 +461,12 @@ exports.WEBSOCKET_TOKEN_LIFETIME_MS = 5 * exports.MS_PER_MINUTE;
  * A refresh must finish before the live socket's token runs out, 1.5 to 2
  * minutes after it starts. An ordinary request may take three attempts of 30
  * seconds each, so one slow answer from Alarm.com could use the whole window
- * and let the token expire. A short single attempt fails fast instead, and
- * leaves room for the stream's own refresh retries.
+ * and let the token expire. With one short attempt, an answer that is not
+ * coming gives up after 10 seconds, which leaves room for the stream's own
+ * refresh retries. Token answers normally take well under a second.
+ *
+ * It bounds the HTTP exchange only. A sign-in or pacing wait that the request
+ * has to go through first is not included.
  */
 exports.WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS = 10 * exports.MS_PER_SECOND;
 //# sourceMappingURL=settings.js.map

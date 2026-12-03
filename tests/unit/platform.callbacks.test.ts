@@ -325,11 +325,6 @@ describe('platform collaborator callbacks', () => {
       expect(log.warnings.join('\n')).not.toMatch(/Continuing with polling only/)
     })
 
-    /**
-     * The stream's token comes from the API the plugin reads. A read that
-     * works lets a stream that gave up for want of a token try again now,
-     * instead of 15 minutes later.
-     */
     it('passes the stream\'s limits on its token request to the client', async () => {
       await launch()
       // Drop discovery's optional token answer, which would come first.
@@ -341,6 +336,11 @@ describe('platform collaborator callbacks', () => {
       await expect(capturedStreamOptions!.requestToken!({ maxAttempts: 1 })).rejects.toThrow(/500/)
     })
 
+    /**
+     * The stream's token comes from the API the plugin reads. A read that
+     * works lets a stream that gave up for want of a token try again now,
+     * instead of 15 minutes later.
+     */
     it('tells the stream when a read works', async () => {
       await launch()
       nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)

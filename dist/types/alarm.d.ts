@@ -45,7 +45,7 @@ export interface EventStreamToken {
 }
 /** How hard to try for a stream token. Omitted fields take the usual request defaults. */
 export interface EventStreamTokenRequest {
-    /** Ceiling for each attempt. */
+    /** Ceiling for each attempt's HTTP exchange, not counting a sign-in or pacing wait before it. */
     timeoutMs?: number;
     /** Attempts in all, including the first. */
     maxAttempts?: number;
