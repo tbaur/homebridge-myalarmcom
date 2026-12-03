@@ -14,7 +14,7 @@
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
-import { createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net'
+import net, { createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import nock from 'nock'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -46,7 +46,7 @@ interface TimingModule {
   createTimedWebSocket: (
     WebSocketClass: typeof WebSocket,
     hooks: { onHandshake: (record: TimingRecord) => void, onEnd?: (record: TimingRecord) => void },
-  ) => new (address: string) => TimedSocket
+  ) => new (address: string, options?: WebSocket.ClientOptions) => TimedSocket
   summarize: (handshakes: object[], tokenRequests: object[], ends: object[]) => Record<string, unknown>
   pendingStep: (record: PendingStepInput) => string | null
 }
@@ -84,7 +84,7 @@ function portOf(server: HttpServer | NetServer | WebSocketServer): number {
 describe('timed WebSocket', () => {
   let handshakes: TimingRecord[]
   let ends: TimingRecord[]
-  let TimedWebSocket: new (address: string) => TimedSocket
+  let TimedWebSocket: new (address: string, options?: WebSocket.ClientOptions) => TimedSocket
   const sockets: TimedSocket[] = []
   const closers: (() => Promise<void>)[] = []
 
@@ -212,6 +212,21 @@ describe('timed WebSocket', () => {
 
     expect(ends[0]?.endedBy).toBe('ws')
     expect(ends[0]?.closeCode).toBe(1002)
+  })
+
+  // The plugin supplies its own connector; the probe must measure that one, not replace it.
+  it('uses the caller\'s own connector and still times it', async () => {
+    const server = await startWebSocketServer()
+    const connector = jest.spyOn(net, 'createConnection')
+
+    const socket = new TimedWebSocket(`ws://localhost:${portOf(server)}`, { createConnection: net.createConnection })
+    socket.on('error', () => undefined)
+    sockets.push(socket)
+    await until(() => handshakes.length === 1, 'the handshake')
+
+    expect(connector).toHaveBeenCalledTimes(1)
+    expect(handshakes[0]?.outcome).toBe('open')
+    expect(Object.keys(handshakes[0]?.steps ?? {})).toEqual(['dns', 'tcp', 'upgrade', 'open'])
   })
 
   // The plugin removes every listener before it closes a socket it is done with.

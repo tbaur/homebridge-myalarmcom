@@ -13,7 +13,7 @@
  * longer exists is a compile error instead of a branch that silently stops
  * matching.
  */
-export type ErrorCode = 'CONFIG_ERROR' | 'AUTH_ERROR' | 'TWO_FACTOR_REQUIRED' | 'LOGIN_FORM_ERROR' | 'LOGIN_THROTTLED' | 'SESSION_EXPIRED' | 'FORBIDDEN_ERROR' | 'READ_ONLY_PARTITION' | 'SYSTEM_UNAVAILABLE' | 'NETWORK_ERROR' | 'TIMEOUT_ERROR' | 'RATE_LIMIT_ERROR' | 'REQUEST_PACING' | 'API_RESPONSE_ERROR' | 'API_PARSE_ERROR' | 'CIRCUIT_OPEN' | 'OPERATION_ABORTED' | 'COMMAND_NOT_SENT';
+export type ErrorCode = 'CONFIG_ERROR' | 'AUTH_ERROR' | 'TWO_FACTOR_REQUIRED' | 'LOGIN_FORM_ERROR' | 'LOGIN_THROTTLED' | 'SESSION_EXPIRED' | 'FORBIDDEN_ERROR' | 'READ_ONLY_PARTITION' | 'SYSTEM_UNAVAILABLE' | 'NETWORK_ERROR' | 'TIMEOUT_ERROR' | 'RATE_LIMIT_ERROR' | 'REQUEST_PACING' | 'API_RESPONSE_ERROR' | 'API_PARSE_ERROR' | 'CIRCUIT_OPEN' | 'OPERATION_ABORTED' | 'COMMAND_NOT_SENT' | 'CONNECTION_NO_ANSWER';
 /**
  * Base class for all plugin errors.
  *
@@ -189,6 +189,16 @@ export declare class SystemUnavailableError extends AlarmComError {
 /** Network-level failure (DNS, connection reset, etc.). Safe to retry. */
 export declare class NetworkError extends AlarmComError {
     readonly code = "NETWORK_ERROR";
+    readonly isRetryable = true;
+}
+/**
+ * A server left a new connection unanswered.
+ *
+ * Nothing reached a server, so nothing sent with the connection was used, and
+ * trying again soon adds no load to a server that is answering.
+ */
+export declare class ConnectionNoAnswerError extends AlarmComError {
+    readonly code = "CONNECTION_NO_ANSWER";
     readonly isRetryable = true;
 }
 /** Request exceeded the configured timeout. Safe to retry. */

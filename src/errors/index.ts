@@ -35,6 +35,7 @@ export type ErrorCode =
   | 'CIRCUIT_OPEN'
   | 'OPERATION_ABORTED'
   | 'COMMAND_NOT_SENT'
+  | 'CONNECTION_NO_ANSWER'
 
 /**
  * Base class for all plugin errors.
@@ -254,6 +255,17 @@ export class SystemUnavailableError extends AlarmComError {
 /** Network-level failure (DNS, connection reset, etc.). Safe to retry. */
 export class NetworkError extends AlarmComError {
   readonly code = 'NETWORK_ERROR'
+  readonly isRetryable = true
+}
+
+/**
+ * A server left a new connection unanswered.
+ *
+ * Nothing reached a server, so nothing sent with the connection was used, and
+ * trying again soon adds no load to a server that is answering.
+ */
+export class ConnectionNoAnswerError extends AlarmComError {
+  readonly code = 'CONNECTION_NO_ANSWER'
   readonly isRetryable = true
 }
 

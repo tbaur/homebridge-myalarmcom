@@ -467,6 +467,44 @@ export const ALARM_COM_APEX_HOST = 'alarm.com'
 /** Upper bound on waiting for the first WebSocket open/close during connect. */
 export const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 15 * MS_PER_SECOND
 
+/**
+ * How long a WebSocket server gets to answer a new connection, counted from
+ * when DNS has given its address.
+ *
+ * An answered connection takes about one round trip, well under a second.
+ * Some of Alarm.com's WebSocket servers intermittently leave a new connection
+ * unanswered, and waiting out {@link WEBSOCKET_HANDSHAKE_TIMEOUT_MS} on one of
+ * them used up most of a refresh's time. Three seconds still allows for a lost
+ * first packet being sent again.
+ */
+export const WEBSOCKET_CONNECT_TIMEOUT_MS = 3 * MS_PER_SECOND
+
+/**
+ * Wait before trying again after a server left the connection unanswered.
+ *
+ * Short, because nothing answered: a quick retry adds no load to a server that
+ * is answering. A failure where a server did answer keeps the usual backoff.
+ */
+export const WEBSOCKET_NO_ANSWER_RETRY_MS = 2 * MS_PER_SECOND
+
+/**
+ * Quick retries in a row after a drop before one step of the usual backoff.
+ *
+ * Keeps a long outage on the backoff and give-up schedule, rather than
+ * retrying every few seconds for as long as it lasts.
+ */
+export const WEBSOCKET_NO_ANSWER_RETRIES = 5
+
+/**
+ * How long a WebSocket token that was never presented is reused for retries.
+ *
+ * Reusing it keeps quick retries from adding requests to Alarm.com's API, which
+ * is answering. A socket's refresh and expiry are timed from when its token
+ * arrived, so reuse cannot leave a dead socket looking connected; the bound
+ * keeps a socket from opening late in its token's life.
+ */
+export const WEBSOCKET_TOKEN_REUSE_MS = 30 * MS_PER_SECOND
+
 /** Delay before the first reconnect attempt after the stream drops. */
 export const WEBSOCKET_RECONNECT_BASE_MS = 5 * MS_PER_SECOND
 

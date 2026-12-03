@@ -13,7 +13,7 @@
 import type { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { EventStream, formatDuration, type AlarmComEvent } from '../../../src/api/event-stream'
-import { CircuitBreakerError, ForbiddenError, TimeoutError } from '../../../src/errors'
+import { CircuitBreakerError, ConnectionNoAnswerError, ForbiddenError, TimeoutError } from '../../../src/errors'
 import type { EventStreamTokenRequest } from '../../../src/types/alarm'
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -21,12 +21,15 @@ import {
   MAX_API_RETRY_ATTEMPTS,
   WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
   WEBSOCKET_MAX_FAILURES,
+  WEBSOCKET_NO_ANSWER_RETRIES,
+  WEBSOCKET_NO_ANSWER_RETRY_MS,
   WEBSOCKET_RECONNECT_BASE_MS,
   WEBSOCKET_RECOVERY_INTERVAL_MS,
   WEBSOCKET_RECONNECT_MAX_MS,
   WEBSOCKET_REFRESH_INTERVAL_MS,
   WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS,
   WEBSOCKET_TOKEN_LIFETIME_MS,
+  WEBSOCKET_TOKEN_REUSE_MS,
 } from '../../../src/settings'
 import { createRecordingLogger, messagesAt, type RecordingLogger } from '../../helpers/logger'
 import eventsFixture from '../../fixtures/events.json'
@@ -44,7 +47,7 @@ jest.mock('ws', () => {
     readyState = MockWebSocket.CONNECTING
     closeCount = 0
 
-    constructor(readonly url: string) {
+    constructor(readonly url: string, readonly options?: { createConnection?: unknown }) {
       super()
       MockWebSocket.instances.push(this)
     }
@@ -77,6 +80,7 @@ interface MockSocket extends EventEmitter {
   url: string
   readyState: number
   closeCount: number
+  options?: { createConnection?: unknown }
 }
 
 const MockWebSocket = WebSocket as unknown as {
@@ -1067,6 +1071,197 @@ describe('EventStream', () => {
       expect(MockWebSocket.instances).toHaveLength(2)
       expect(messagesAt(log, 'info').filter((message) => message === 'WebSocket authenticated and ready')).toHaveLength(2)
       expect(messagesAt(log, 'debug')).not.toContain('WebSocket refreshed')
+    })
+  })
+
+  /**
+   * Some of Alarm.com's WebSocket servers intermittently leave a new connection
+   * unanswered. Nothing reached a server then, so the plugin retries within
+   * seconds and reuses the token it never presented. A server that answered
+   * keeps the usual backoff.
+   */
+  describe('a connection no server answered', () => {
+    /** What ws reports when the connector gives up on an unanswered connection. */
+    function noAnswer(socket: MockSocket): void {
+      socket.emit('error', new ConnectionNoAnswerError('no answer from 192.0.2.10 in 3s'))
+      socket.emit('close', 1006)
+    }
+
+    /** Let the quick-retry timer fire and the next socket be created. */
+    async function nextQuickRetry(): Promise<MockSocket> {
+      const before = MockWebSocket.instances.length
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS)
+      await flushConnect()
+      expect(MockWebSocket.instances.length).toBe(before + 1)
+      return currentSocket()
+    }
+
+    function openSocket(socket: MockSocket): void {
+      socket.readyState = MockWebSocket.OPEN
+      socket.emit('open')
+    }
+
+    it('hands ws its own connector, which limits how long a server has to answer', async () => {
+      await startOpen()
+
+      expect(currentSocket().options?.createConnection).toEqual(expect.any(Function))
+    })
+
+    it('retries a refresh within seconds, with the token it never presented', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      // A different token every time, so a repeated one can only be a reuse.
+      let issued = 0
+      requestToken.mockImplementation(() => Promise.resolve({ token: `stream-token-${++issued}` }))
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const candidate = currentSocket()
+      expect(requestToken).toHaveBeenCalledTimes(2)
+
+      noAnswer(candidate)
+      const retry = await nextQuickRetry()
+      openSocket(retry)
+      await flushConnect()
+
+      expect(requestToken).toHaveBeenCalledTimes(2)
+      expect(retry.url).toBe(candidate.url)
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+      expect(messagesAt(log, 'warn')).toEqual([])
+      expect(messagesAt(log, 'error')).toEqual([])
+    })
+
+    // Four tries used to fit before the token ran out; quick retries fit many.
+    it('keeps a run of unanswered refreshes from letting the token expire', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+
+      noAnswer(currentSocket())
+      for (let attempt = 0; attempt < 10; attempt++) {
+        noAnswer(await nextQuickRetry())
+      }
+      openSocket(await nextQuickRetry())
+      await flushConnect()
+
+      expect(stream.isConnected).toBe(true)
+      expect(messagesAt(log, 'warn')).toEqual([])
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+    })
+
+    // A reused token is already some seconds old; the socket must not outlive it looking connected.
+    it('times expiry from when a reused token arrived, not from the open', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const tokenAt = Date.now()
+
+      noAnswer(currentSocket())
+      for (let attempt = 0; attempt < 9; attempt++) {
+        noAnswer(await nextQuickRetry())
+      }
+      openSocket(await nextQuickRetry())
+      await flushConnect()
+      expect(Date.now() - tokenAt).toBe(10 * WEBSOCKET_NO_ANSWER_RETRY_MS)
+
+      // From here no refresh gets a token, so the socket runs to its token's end.
+      requestToken.mockReturnValue(new Promise(() => undefined))
+      await jest.advanceTimersByTimeAsync(tokenAt + WEBSOCKET_TOKEN_LIFETIME_MS - Date.now() - 1)
+      expect(messagesAt(log, 'warn')).toEqual([])
+      await jest.advanceTimersByTimeAsync(1)
+      expect(messagesAt(log, 'warn')).toEqual(['WebSocket token expired: reconnecting'])
+    })
+
+    // A refresh whose live socket is closing becomes a drop, and the drop's first failure is shown.
+    it('shows the first unanswered connection of a drop that began as a refresh', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      const live = await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      noAnswer(currentSocket())
+
+      live.readyState = 2
+      noAnswer(await nextQuickRetry())
+
+      expect(messagesAt(log, 'error')).toEqual(['WebSocket error: no answer from 192.0.2.10 in 3s'])
+    })
+
+    it('fetches a new token once the unused one is too old to reuse', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+
+      noAnswer(currentSocket())
+      const retriesWithinReuse = Math.floor(WEBSOCKET_TOKEN_REUSE_MS / WEBSOCKET_NO_ANSWER_RETRY_MS)
+      for (let attempt = 0; attempt < retriesWithinReuse; attempt++) {
+        noAnswer(await nextQuickRetry())
+      }
+      expect(requestToken).toHaveBeenCalledTimes(2)
+
+      await nextQuickRetry()
+
+      expect(requestToken).toHaveBeenCalledTimes(3)
+    })
+
+    it('reconnects within seconds after a drop, saying so once', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      currentSocket().emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+
+      noAnswer(currentSocket())
+      noAnswer(await nextQuickRetry())
+      openSocket(await nextQuickRetry())
+      await flushConnect()
+
+      expect(messagesAt(log, 'error')).toEqual(['WebSocket error: no answer from 192.0.2.10 in 3s'])
+      expect(messagesAt(log, 'info')).toEqual([
+        'WebSocket authenticated and ready',
+        'WebSocket closed: 1006 (connection dropped) after 0s',
+        'WebSocket reconnecting in 5s (1/5)',
+        'WebSocket reconnecting in 2s',
+        'WebSocket authenticated and ready',
+      ])
+      // Initial, then one for the reconnect; the quick retries reused it.
+      expect(requestToken).toHaveBeenCalledTimes(2)
+    })
+
+    it('takes a step of the usual backoff after a long run without an answer', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      currentSocket().emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+
+      noAnswer(currentSocket())
+      for (let attempt = 0; attempt < WEBSOCKET_NO_ANSWER_RETRIES; attempt++) {
+        noAnswer(await nextQuickRetry())
+      }
+
+      expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket reconnecting in 10s (2/5)')
+    })
+
+    // A server that answered, even to refuse, is not retried every few seconds.
+    it('keeps the usual backoff, and a new token, when a server answers with a refusal', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      currentSocket().emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+      const tokensBefore = requestToken.mock.calls.length
+
+      currentSocket().emit('unexpected-response', {}, { statusCode: 503 })
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS)
+      await flushConnect()
+
+      expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket reconnecting in 10s (2/5)')
+      expect(requestToken).toHaveBeenCalledTimes(tokensBefore)
+      await jest.advanceTimersByTimeAsync(10_000)
+      await flushConnect()
+      expect(requestToken).toHaveBeenCalledTimes(tokensBefore + 1)
     })
   })
 
