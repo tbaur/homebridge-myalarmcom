@@ -248,9 +248,9 @@ export function scrapeHiddenFields(html) {
  * Build the login postback body.
  *
  * The three `__EVENT*` values are sent as the literal string `"null"`. That is
- * not a bug: it is what the long-running community client sends and what the
- * endpoint demonstrably accepts today. Against an undocumented black box,
- * matching known-working bytes beats sending what "should" be correct.
+ * not a bug: it is what the endpoint demonstrably accepts today. Against an
+ * undocumented black box, matching known-working bytes beats sending what
+ * "should" be correct.
  */
 export function buildLoginBody({ username, password, hiddenFields }) {
   return new URLSearchParams({
@@ -291,8 +291,7 @@ export async function login({ username, password, mfaToken }) {
   const { found: hiddenFields, missing } = scrapeHiddenFields(html)
 
   // Two jars, because which cookies you replay materially changes the outcome.
-  // `loginJar` holds only what the login POST returned, which is exactly what
-  // the long-running community client sends on API calls. `jar` additionally
+  // `loginJar` holds only what the login POST returned. `jar` additionally
   // carries cookies picked up from the login page. Keeping them separate lets
   // callers A/B the two rather than guess.
   const jar = new CookieJar()
@@ -300,8 +299,8 @@ export async function login({ username, password, mfaToken }) {
   jar.absorb(pageResponse)
 
   const headers = { 'Content-Type': 'application/x-www-form-urlencoded' }
-  // Only send the trust cookie when we actually have one. The community client
-  // always sends it, so accounts without MFA transmit the literal "undefined".
+  // Only send the trust cookie when we actually have one. Sending it always
+  // would transmit the literal "undefined" for accounts without MFA.
   if (mfaToken) {headers.Cookie = `twoFactorAuthenticationId=${mfaToken}`}
 
   const loginResponse = await request(LOGIN_POST_URL, {
