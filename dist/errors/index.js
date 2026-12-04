@@ -8,7 +8,7 @@
  * @fileoverview Structured error hierarchy for predictable error handling.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.ConnectionNoAnswerError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
+exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.ConnectionNoAnswerError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionRedirectedError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
 exports.parseRetryAfterMs = parseRetryAfterMs;
 exports.createApiError = createApiError;
 const settings_1 = require("../settings");
@@ -106,6 +106,20 @@ class SessionExpiredError extends AlarmComError {
     isRetryable = true;
 }
 exports.SessionExpiredError = SessionExpiredError;
+/**
+ * An API request was answered with a redirect.
+ *
+ * That is how Alarm.com sends a client whose session has ended to its sign-in
+ * page, and the session keep-alive already reads it that way. A read signs in
+ * again and is repeated, as on a 401. A command is not repeated: where the
+ * redirect pointed is not known, so it is not proof that the command was not
+ * carried out.
+ */
+class SessionRedirectedError extends AlarmComError {
+    code = 'SESSION_REDIRECTED';
+    isRetryable = true;
+}
+exports.SessionRedirectedError = SessionRedirectedError;
 /**
  * A sign-in was needed but the session manager is not allowing one yet.
  *

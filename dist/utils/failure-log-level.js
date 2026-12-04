@@ -87,6 +87,9 @@ function shortFailureReason(error) {
     if (error instanceof errors_1.SessionExpiredError) {
         return 'Alarm.com returned 401';
     }
+    if (error instanceof errors_1.SessionRedirectedError) {
+        return 'Alarm.com redirected the request';
+    }
     if (error instanceof errors_1.ForbiddenError) {
         return 'Alarm.com returned 403';
     }

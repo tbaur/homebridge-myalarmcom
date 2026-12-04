@@ -21,6 +21,7 @@ import {
   ForbiddenError,
   NetworkError,
   SessionExpiredError,
+  SessionRedirectedError,
   SystemUnavailableError,
   TimeoutError,
   TwoFactorRequiredError,
@@ -588,6 +589,21 @@ describe('AlarmComClient', () => {
       await expect(client.commandPartition(partitionId, 'armAway')).rejects.toThrow(ForbiddenError)
     })
 
+    // A redirect is not proof the command was refused before it was acted on.
+    it('does not repeat a command that was redirected', async () => {
+      const { client, sessionManager } = createClient()
+      const interceptor = nock(BASE_URL)
+        .post(`/web/api/devices/partitions/${partitionId}/armAway`)
+        .reply(302, '', { Location: '/login' })
+
+      const error = await captureRejection(client.commandPartition(partitionId, 'armAway'))
+
+      expect(error).toBeInstanceOf(SessionRedirectedError)
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(interceptor.isDone()).toBe(true)
+      expect(nock.pendingMocks()).toEqual([])
+    })
+
     it('re-authenticates once when a command is rejected with a 401', async () => {
       const { client, sessionManager } = createClient()
       nock(BASE_URL)
@@ -761,6 +777,44 @@ describe('AlarmComClient', () => {
       await expect(client.getSystemId()).resolves.toBe('7654321')
       expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
       expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+    })
+
+    /**
+     * A redirect is how Alarm.com sends a client whose session has ended to its
+     * sign-in page; the keep-alive already reads it that way. A read treated it
+     * as a hard failure, so polls failed until the next keep-alive noticed.
+     */
+    it('is re-established once when a read is redirected, and the read repeated', async () => {
+      const { client, sessionManager } = createClient()
+      nock(BASE_URL).get('/web/api/identities').reply(302, '', { Location: '/login?ReturnUrl=%2fweb%2fapi%2fidentities' })
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+
+      await expect(client.getSystemId()).resolves.toBe('7654321')
+      expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+    })
+
+    it('names where the redirect pointed, without its query string', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/identities').times(2)
+        .reply(302, '', { Location: '/login?ReturnUrl=%2fweb%2fapi%2fidentities' })
+
+      const error = await captureRejection(client.getSystemId())
+
+      expect(error).toBeInstanceOf(SessionRedirectedError)
+      expect(error.message).toMatch(/^Alarm\.com redirected https:\/\/www\.alarm\.com\/web\/api\/identities to \/login \[/)
+      expect(error.message).not.toContain('ReturnUrl')
+    })
+
+    it('names the host when a redirect leaves the one the request went to', async () => {
+      const { client } = createClient()
+      nock(BASE_URL).get('/web/api/identities').times(2)
+        .reply(302, '', { Location: 'https://maintenance.example.com/down?from=alarm' })
+
+      const error = await captureRejection(client.getSystemId())
+
+      expect(error.message).toContain('to https://maintenance.example.com/down [')
+      expect(error.message).not.toContain('from=alarm')
     })
 
     it('does not multiply re-logins when the HTML login page persists', async () => {

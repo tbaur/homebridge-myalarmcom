@@ -24,6 +24,7 @@ import {
   parseRetryAfterMs,
   RequestPacingError,
   SessionExpiredError,
+  SessionRedirectedError,
   SystemUnavailableError,
   TwoFactorRequiredError,
 } from '../errors'
@@ -236,16 +237,37 @@ function readCollection<T>(response: unknown, url: string): Resource<T>[] {
   return data.filter((entry): entry is Resource<T> => isResource<T>(entry))
 }
 
-/** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
+/**
+ * Where a redirect pointed, without its query string, which can carry a
+ * return address or other request detail. The host is named only when it is
+ * not the one the request went to.
+ */
+function redirectTarget(location: string | null, requestUrl: string): string {
+  if (location === null || location === '') {
+    return 'nowhere named'
+  }
+  try {
+    const target = new URL(location, requestUrl)
+    const origin = target.origin === new URL(requestUrl).origin ? '' : target.origin
+    return `${origin}${target.pathname}`
+  } catch {
+    return 'an unreadable location'
+  }
+}
+
+/** The ways a lapsed session announces itself. Safe to replay a *read* on. */
 function isLapsedSession(error: unknown): boolean {
-  return error instanceof SessionExpiredError || error instanceof ApiParseError
+  return error instanceof SessionExpiredError
+    || error instanceof SessionRedirectedError
+    || error instanceof ApiParseError
 }
 
 /**
  * The only failure a non-idempotent write may be replayed on.
  *
  * A 401 means the request was rejected outright, so a replay sends the command
- * for the first time. Nothing else qualifies.
+ * for the first time. Nothing else qualifies, a redirect included: it does not
+ * say the command was refused before it was acted on.
  */
 function isRejectedOutright(error: unknown): boolean {
   return error instanceof SessionExpiredError
@@ -379,6 +401,13 @@ export class AlarmComClient {
     const startedAt = Date.now()
     const response = await httpRequest(url, toTransportOptions(headers, options, this.#signal))
     const durationMs = Date.now() - startedAt
+
+    if (response.status >= 300 && response.status < 400) {
+      throw new SessionRedirectedError(
+        `Alarm.com redirected ${sanitizeUrl(url)} to ${redirectTarget(response.headers.get('location'), url)} `
+          + `[${tag}, ${durationMs}ms]`,
+      )
+    }
 
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'))

@@ -16,6 +16,7 @@ import {
   CommandNotSentError,
   NetworkError,
   OperationAbortedError,
+  SessionRedirectedError,
   TimeoutError,
 } from '../../../src/errors'
 import type { PartitionAttributes, Resource } from '../../../src/types/alarm'
@@ -1406,6 +1407,17 @@ describe('PartitionAccessory', () => {
         await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).rejects.toBeDefined()
 
         expect(messagesAt(log, 'error').join('\n')).toMatch(/^Home: no confirmation for Armed Away — Alarm.com's gateway gave up \(HTTP 504\)/)
+      })
+
+      // Not repeated, so not known to have been refused either.
+      it('says the outcome is unknown for a redirected command', async () => {
+        accessory.update(controllable)
+        bed.commandPartition.mockRejectedValue(new SessionRedirectedError('Alarm.com redirected the command'))
+
+        await expect(requestTarget(HomeKitSecurityTarget.AWAY_ARM)).rejects.toBeDefined()
+
+        expect(messagesAt(log, 'error').join('\n'))
+          .toMatch(/^Home: no confirmation for Armed Away — Alarm.com redirected the request, so whether the panel acted is unknown/)
       })
 
       it('says could not reach when the command never left', async () => {

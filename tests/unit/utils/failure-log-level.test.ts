@@ -15,6 +15,7 @@ import {
   createApiError,
   ForbiddenError,
   NetworkError,
+  SessionRedirectedError,
   TimeoutError,
   TwoFactorRequiredError,
 } from '../../../src/errors'
@@ -86,6 +87,7 @@ describe('shortFailureReason', () => {
     ['a 503', new ApiResponseError(503, `Alarm.com returned 503 ${URL_DETAIL}`), 'Alarm.com returned 503'],
     ['a timeout', new TimeoutError('Request to https://www.alarm.com/x timed out after 10000ms'), 'request timed out'],
     ['a network failure', new NetworkError('Request to https://www.alarm.com/x failed: ECONNRESET'), 'network error'],
+    ['a redirect', new SessionRedirectedError('Alarm.com redirected https://www.alarm.com/x to /login [abc123, 50ms]'), 'Alarm.com redirected the request'],
     ['an unreadable answer', new ApiParseError('Alarm.com sent an empty answer for https://www.alarm.com/x'), 'Alarm.com sent an answer this plugin cannot read'],
   ])('names %s without its URL or request tag', (_label, error, expected) => {
     expect(shortFailureReason(error)).toBe(expected)

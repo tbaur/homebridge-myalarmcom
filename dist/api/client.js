@@ -101,15 +101,36 @@ function readCollection(response, url) {
     }
     return data.filter((entry) => isResource(entry));
 }
-/** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
+/**
+ * Where a redirect pointed, without its query string, which can carry a
+ * return address or other request detail. The host is named only when it is
+ * not the one the request went to.
+ */
+function redirectTarget(location, requestUrl) {
+    if (location === null || location === '') {
+        return 'nowhere named';
+    }
+    try {
+        const target = new URL(location, requestUrl);
+        const origin = target.origin === new URL(requestUrl).origin ? '' : target.origin;
+        return `${origin}${target.pathname}`;
+    }
+    catch {
+        return 'an unreadable location';
+    }
+}
+/** The ways a lapsed session announces itself. Safe to replay a *read* on. */
 function isLapsedSession(error) {
-    return error instanceof errors_1.SessionExpiredError || error instanceof errors_1.ApiParseError;
+    return error instanceof errors_1.SessionExpiredError
+        || error instanceof errors_1.SessionRedirectedError
+        || error instanceof errors_1.ApiParseError;
 }
 /**
  * The only failure a non-idempotent write may be replayed on.
  *
  * A 401 means the request was rejected outright, so a replay sends the command
- * for the first time. Nothing else qualifies.
+ * for the first time. Nothing else qualifies, a redirect included: it does not
+ * say the command was refused before it was acted on.
  */
 function isRejectedOutright(error) {
     return error instanceof errors_1.SessionExpiredError;
@@ -232,6 +253,10 @@ class AlarmComClient {
         const startedAt = Date.now();
         const response = await (0, http_1.httpRequest)(url, toTransportOptions(headers, options, this.#signal));
         const durationMs = Date.now() - startedAt;
+        if (response.status >= 300 && response.status < 400) {
+            throw new errors_1.SessionRedirectedError(`Alarm.com redirected ${(0, sanitizers_1.sanitizeUrl)(url)} to ${redirectTarget(response.headers.get('location'), url)} `
+                + `[${tag}, ${durationMs}ms]`);
+        }
         if (!response.ok) {
             const retryAfterMs = (0, errors_1.parseRetryAfterMs)(response.headers.get('retry-after'));
             throw (0, errors_1.createApiError)(response.status, `Alarm.com returned ${response.status} for ${(0, sanitizers_1.sanitizeUrl)(url)} [${tag}, ${durationMs}ms]`, {
