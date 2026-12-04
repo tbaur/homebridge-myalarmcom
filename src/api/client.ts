@@ -481,13 +481,16 @@ export class AlarmComClient {
    * Beyond one recovery it propagates, because repeatedly re-authenticating
    * against a service that keeps rejecting us is how accounts get locked.
    *
-   * A lapsed session announces itself two ways: a 401, and an HTTP 200 carrying
-   * the HTML login page, which fails to parse. Treating only the 401 as expiry
-   * meant the HTML case kept reusing dead cookies until the auth interval
-   * elapsed, turning a one-request recovery into minutes of failing polls.
+   * A lapsed session announces itself three ways: a 401, a redirect, and an
+   * HTTP 200 carrying the HTML login page, which fails to parse. Treating only
+   * the 401 as expiry meant the other two kept reusing dead cookies until the
+   * auth interval elapsed, turning a one-request recovery into minutes of
+   * failing polls. A redirect is checked with the keep-alive first, because
+   * Alarm.com also redirects for reasons that have nothing to do with the
+   * session.
    *
    * @param isReplayable Which failures may be retried. A read may replay on
-   *   either signal. A *write* may only replay on the 401: an `ApiParseError` is
+   *   any of them. A *write* may only replay on the 401: an `ApiParseError` is
    *   thrown after `response.ok`, so it means the panel very likely accepted the
    *   command and Alarm.com answered with an interstitial — replaying it sends a
    *   second arm.
@@ -504,7 +507,12 @@ export class AlarmComClient {
       // here: replaying it meant a second sign-in inside the same request.
       const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error)
       if (isReplayable(error) && !isSignInFailure) {
-        this.#log.debug(`session rejected ${context}: re-authenticating once before giving up`)
+        if (error instanceof SessionRedirectedError && !(await this.#isSessionGoneAfterRedirect())) {
+          throw error
+        }
+        this.#log.debug(
+          `session rejected ${context} (${sanitizeError(error)}): re-authenticating once before giving up`,
+        )
         this.#sessionManager.invalidate(
           typeof error === 'object' && error !== null ? this.#sessionOf.get(error) : undefined,
         )
@@ -540,6 +548,20 @@ export class AlarmComClient {
       return false
     }
     return error instanceof AlarmComError && error.isRetryable
+  }
+
+  /**
+   * Ask the keep-alive whether a redirect meant the session had ended.
+   *
+   * A redirect is how Alarm.com sends a client whose session has ended to its
+   * sign-in page, but a maintenance page or a moved endpoint redirects too.
+   * Signing in is the request Alarm.com polices, and the keep-alive is not, so
+   * the keep-alive decides. Only a session it found gone is replaced; a live or
+   * unconfirmed one is kept, and the read fails as it would have.
+   */
+  async #isSessionGoneAfterRedirect(): Promise<boolean> {
+    const isAlive = await this.#sessionManager.touch()
+    return !isAlive && !this.#sessionManager.hasSession
   }
 
   /** Send a request under pacing, the circuit breaker, and retry. */

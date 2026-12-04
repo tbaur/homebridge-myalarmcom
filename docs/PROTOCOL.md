@@ -58,7 +58,7 @@ The corollary is a genuine security property of this design: the cookie is a dur
 
 **Inferred.** The plugin reads a redirect or a `401` as "the session is gone", and any other non-`200` answer, a `403` included, as saying nothing about the session. Only a `200` has been observed. The body of a `200` is not checked.
 
-**Observed.** An API read has also been answered with a `302`. The plugin reads a redirect on an API request the same way: a read signs in again once and is repeated. A command is not repeated, because a redirect does not show that the command was refused before the panel acted on it. Where the redirect pointed is logged at debug, without its query string.
+**Observed.** An API read has also been answered with a `302`. The plugin reads a redirect on an API request as a possible end of the session, and asks the keep-alive. If the keep-alive finds the session gone, a read signs in again once and is repeated; otherwise the session is kept, because Alarm.com also redirects for reasons that have nothing to do with the session, and signing in is what it polices. A command is not repeated, because a redirect does not show that the command was refused before the panel acted on it. Where the redirect pointed is logged at debug, without its query string.
 
 Prefer this to re-authenticating. Signing in is the operation Alarm.com polices for abuse; touching an existing session is not. No public client appears to use this endpoint, and all of them log in from scratch on a timer instead.
 

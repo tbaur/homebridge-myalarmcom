@@ -52,7 +52,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 - Alarm.com's API lags its event stream. A contact state from a push event stands against reads that disagree for up to `PUSH_CONFIRM_WINDOW_MS`, and the contact is read again until one agrees. After that, the API's reading wins.
 - Every request has a deadline that covers the body as well as the headers, and a poll cycle has its own deadline that cancels its work. A hung read once stopped polling for good.
 - Each device's last read time decides whether HomeKit may show its value. The check is per device and keyed on time, so it covers failures the breaker never sees.
-- A lapsed session (a 401, a redirect, or an HTML page where JSON was expected) gets one recovery, not the retry loop.
+- A lapsed session (a 401, a redirect, or an HTML page where JSON was expected) gets one recovery, not the retry loop. A redirect counts only once the keep-alive confirms the session has ended.
 - Retries use jittered exponential backoff, capped, and only for failures that can clear on their own.
 
 **Changing state**

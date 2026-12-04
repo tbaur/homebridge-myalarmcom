@@ -29,7 +29,7 @@ import {
 import { BASE_URL, MAX_IDS_PER_REQUEST } from '../../../src/settings'
 import * as retry from '../../../src/utils/retry'
 import { captureRejection } from '../../helpers/errors'
-import { createRecordingLogger, messagesAt } from '../../helpers/logger'
+import { createRecordingLogger, messagesAt, type RecordingLogger } from '../../helpers/logger'
 import identitiesFixture from '../../fixtures/identities.json'
 import partitionsFixture from '../../fixtures/partitions.json'
 import sensorsFixture from '../../fixtures/sensors.json'
@@ -46,24 +46,28 @@ interface SessionManagerStub {
   getSession: jest.Mock
   invalidate: jest.Mock
   stopSigningIn: jest.Mock
+  /** The keep-alive. Reports the session alive unless a test says otherwise. */
+  touch: jest.Mock
   hasSession: boolean
 }
 
-function createClient(): { client: AlarmComClient, sessionManager: SessionManagerStub } {
+function createClient(): { client: AlarmComClient, sessionManager: SessionManagerStub, log: RecordingLogger } {
   const sessionManager: SessionManagerStub = {
     getSession: jest.fn().mockResolvedValue(SESSION),
     invalidate: jest.fn(),
     stopSigningIn: jest.fn(),
+    touch: jest.fn().mockResolvedValue(true),
     hasSession: true,
   }
+  const log = createRecordingLogger()
 
   const client = new AlarmComClient({
     sessionManager: sessionManager as unknown as SessionManager,
-    log: createRecordingLogger(),
+    log,
     rateLimiter: new RateLimiter({ minIntervalMs: 0, maxRequests: 10_000, windowMs: 1_000 }),
   })
 
-  return { client, sessionManager }
+  return { client, sessionManager, log }
 }
 
 function idRange(count: number): string[] {
@@ -600,6 +604,7 @@ describe('AlarmComClient', () => {
 
       expect(error).toBeInstanceOf(SessionRedirectedError)
       expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(sessionManager.touch).not.toHaveBeenCalled()
       expect(interceptor.isDone()).toBe(true)
       expect(nock.pendingMocks()).toEqual([])
     })
@@ -779,24 +784,63 @@ describe('AlarmComClient', () => {
       expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
     })
 
+    /** What the keep-alive does when it finds the session gone: drops it, and says so. */
+    function keepAliveFindsSessionGone(sessionManager: SessionManagerStub): void {
+      sessionManager.touch.mockImplementation(() => {
+        sessionManager.hasSession = false
+        return Promise.resolve(false)
+      })
+    }
+
     /**
      * A redirect is how Alarm.com sends a client whose session has ended to its
      * sign-in page; the keep-alive already reads it that way. A read treated it
      * as a hard failure, so polls failed until the next keep-alive noticed.
      */
-    it('is re-established once when a read is redirected, and the read repeated', async () => {
-      const { client, sessionManager } = createClient()
+    it('is re-established once when a read is redirected and the keep-alive finds the session gone', async () => {
+      const { client, sessionManager, log } = createClient()
+      keepAliveFindsSessionGone(sessionManager)
       nock(BASE_URL).get('/web/api/identities').reply(302, '', { Location: '/login?ReturnUrl=%2fweb%2fapi%2fidentities' })
       nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
 
       await expect(client.getSystemId()).resolves.toBe('7654321')
+      expect(sessionManager.touch).toHaveBeenCalledTimes(1)
       expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
       expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+      // Recovery leaves a record of where the redirect pointed, and nothing of its query.
+      const debug = messagesAt(log, 'debug').join('\n')
+      expect(debug).toContain('redirected https://www.alarm.com/web/api/identities to /login')
+      expect(debug).not.toContain('ReturnUrl')
+    })
+
+    /**
+     * Alarm.com also redirects for reasons that have nothing to do with the
+     * session, such as maintenance. Signing in is what it polices, so a session
+     * the keep-alive still vouches for is kept.
+     */
+    it('keeps a session the keep-alive says is alive, and does not sign in', async () => {
+      const { client, sessionManager } = createClient()
+      nock(BASE_URL).get('/web/api/identities').reply(302, '', { Location: '/maintenance' })
+
+      await expect(client.getSystemId()).rejects.toThrow(SessionRedirectedError)
+      expect(sessionManager.touch).toHaveBeenCalledTimes(1)
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the session when the keep-alive cannot tell', async () => {
+      const { client, sessionManager } = createClient()
+      sessionManager.touch.mockResolvedValue(false)
+      nock(BASE_URL).get('/web/api/identities').reply(302, '', { Location: '/login' })
+
+      await expect(client.getSystemId()).rejects.toThrow(SessionRedirectedError)
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
     })
 
     it('names where the redirect pointed, without its query string', async () => {
       const { client } = createClient()
-      nock(BASE_URL).get('/web/api/identities').times(2)
+      nock(BASE_URL).get('/web/api/identities')
         .reply(302, '', { Location: '/login?ReturnUrl=%2fweb%2fapi%2fidentities' })
 
       const error = await captureRejection(client.getSystemId())
@@ -808,7 +852,7 @@ describe('AlarmComClient', () => {
 
     it('names the host when a redirect leaves the one the request went to', async () => {
       const { client } = createClient()
-      nock(BASE_URL).get('/web/api/identities').times(2)
+      nock(BASE_URL).get('/web/api/identities')
         .reply(302, '', { Location: 'https://maintenance.example.com/down?from=alarm' })
 
       const error = await captureRejection(client.getSystemId())
@@ -956,6 +1000,7 @@ describe('AlarmComClient', () => {
         getSession: jest.fn().mockResolvedValue(SESSION),
         invalidate: jest.fn(),
         stopSigningIn: jest.fn(),
+        touch: jest.fn().mockResolvedValue(true),
         hasSession: true,
       }
       const client = new AlarmComClient({
@@ -995,6 +1040,7 @@ describe('AlarmComClient', () => {
         getSession: jest.fn().mockResolvedValue(SESSION),
         invalidate: jest.fn(),
         stopSigningIn: jest.fn(),
+        touch: jest.fn().mockResolvedValue(true),
         hasSession: true,
       }
       new AlarmComClient({
