@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.7](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.6...v2.2.7) (2026-12-04)
+
+
+### Bug Fixes
+
+* count a WebSocket drop from when push came up ([1292ed1](https://github.com/tbaur/homebridge-myalarmcom/commit/1292ed10a23288408cd7a61e466bb928fb2eb85b))
+* sign in again when Alarm.com redirects an API read ([897131d](https://github.com/tbaur/homebridge-myalarmcom/commit/897131d03664ee250b4c6ea0e478ea2d657ca937))
+
 ## [2.2.6](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.5...v2.2.6) (2026-12-03)
 
 
