@@ -188,6 +188,13 @@ export class EventStream {
   /** When the live socket opened, for how long it lasted. */
   #liveSince: number | null = null
   /**
+   * When push updates last came up: the first connection, or the end of a
+   * drop. Routine refreshes replace the socket every few minutes without
+   * interrupting push, so a drop's line counts from here, not from the last
+   * refresh.
+   */
+  #upSince: number | null = null
+  /**
    * When the live socket's token arrived. Its refresh and expiry are timed
    * from this, not from the open: a token reused after a connection nobody
    * answered is already some seconds old when its socket opens.
@@ -261,6 +268,7 @@ export class EventStream {
     this.#noAnswerStreak = 0
     this.#attemptToken = null
     this.#unusedToken = null
+    this.#upSince = null
     this.#hadConnected = false
     this.#disconnectedAt = null
     this.#connectReason = 'initial'
@@ -376,6 +384,7 @@ export class EventStream {
     // Only a refresh that kept failing lets the token run out, so this is the
     // first sign of an outage on the stream.
     this.#log.warn('WebSocket token expired: reconnecting')
+    this.#upSince = null
     this.#forgetFailuresIfLasted()
     // Supersedes a refresh still fetching its token or opening its candidate.
     this.#connectGeneration++
@@ -934,6 +943,10 @@ export class EventStream {
     const wasGivenUp = this.#hasGivenUp
     this.#hasGivenUp = false
 
+    if (!(this.#hadConnected && reason === 'refresh') || this.#upSince === null) {
+      this.#upSince = Date.now()
+    }
+
     if (this.#hadConnected && reason === 'refresh') {
       // Scheduled token refresh — routine, not an outage. It happens every few
       // minutes, so a line at info for each one would bury everything else.
@@ -1041,8 +1054,8 @@ export class EventStream {
     this.#noteDisconnect()
     this.#clearExpiryTimer()
     if (!isNoAnswer) {
-      // How long the connection lasted, when it opened at all.
-      const after = this.#liveSince === null ? '' : ` after ${formatDuration(Date.now() - this.#liveSince)}`
+      // How long push had been up, when it was up at all.
+      const after = this.#upSince === null ? '' : ` after ${formatDuration(Date.now() - this.#upSince)}`
       this.#logOutage(
         'info',
         code === 1000
@@ -1050,6 +1063,8 @@ export class EventStream {
           : `WebSocket closed: ${code} (${CLOSE_CODES[code] ?? 'unknown'})${after}`,
       )
     }
+    // Push is down until a connection opens that is not a routine refresh.
+    this.#upSince = null
     // Drop path owns the next connect. Cancel a pending proactive refresh or
     // refresh-retry so neither can race the backoff into a second socket.
     if (this.#refreshTimer) {

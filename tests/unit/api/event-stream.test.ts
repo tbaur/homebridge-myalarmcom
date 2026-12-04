@@ -319,6 +319,80 @@ describe('EventStream', () => {
       ))).toEqual(['WebSocket reconnecting in 5s (1/5)', 'WebSocket reconnecting in 5s (1/5)'])
     })
 
+    // A refresh replaces the socket every few minutes without interrupting push.
+    it('counts a drop from when push came up, not from the last refresh', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+      await openAfterReconnect(WEBSOCKET_REFRESH_INTERVAL_MS)
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+
+      await jest.advanceTimersByTimeAsync(37_000)
+      currentSocket().emit('close', 1006)
+
+      // Up since the start: the 3.5-minute refresh, then 37 seconds more.
+      expect(messagesAt(log, 'info')).toContain('WebSocket closed: 1006 (connection dropped) after 4m 7s')
+    })
+
+    it('counts the next drop from the reconnect that ended the last one', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(100_000)
+      currentSocket().emit('close', 1006)
+      await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
+
+      await jest.advanceTimersByTimeAsync(50_000)
+      currentSocket().emit('close', 1006)
+
+      expect(messagesAt(log, 'info').filter((message) => message.startsWith('WebSocket closed'))).toEqual([
+        'WebSocket closed: 1006 (connection dropped) after 1m 40s',
+        'WebSocket closed: 1006 (connection dropped) after 50s',
+      ])
+    })
+
+    // Push was not up between the drop and this attempt, so there is nothing to count.
+    it('gives no duration for a reconnect attempt that never opened', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(100_000)
+      currentSocket().emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+
+      currentSocket().emit('unexpected-response', {}, { statusCode: 503 })
+
+      expect(messagesAt(log, 'info').filter((message) => message.startsWith('WebSocket closed'))).toEqual([
+        'WebSocket closed: 1006 (connection dropped) after 1m 40s',
+        'WebSocket closed: 1006 (connection dropped)',
+      ])
+    })
+
+    it('counts from the reconnect after a token ran out', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      await startOpen()
+      requestToken.mockRejectedValue(new Error('token endpoint down'))
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_TOKEN_LIFETIME_MS)
+      expect(messagesAt(log, 'warn')).toContain('WebSocket token expired: reconnecting')
+
+      requestToken.mockResolvedValue({ token: 'stream-token' })
+      await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
+      await jest.advanceTimersByTimeAsync(20_000)
+      currentSocket().emit('close', 1006)
+
+      expect(messagesAt(log, 'info')).toContain('WebSocket closed: 1006 (connection dropped) after 20s')
+    })
+
+    it('counts from a fresh start, not from before a stop', async () => {
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(60_000)
+      stream.stop()
+
+      await startOpen()
+      await jest.advanceTimersByTimeAsync(10_000)
+      currentSocket().emit('close', 1006)
+
+      expect(messagesAt(log, 'info')).toContain('WebSocket closed: 1006 (connection dropped) after 10s')
+    })
+
     it('says when the remote closed the connection normally', async () => {
       await startOpen()
 
