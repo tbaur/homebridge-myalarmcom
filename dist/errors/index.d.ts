@@ -13,7 +13,7 @@
  * longer exists is a compile error instead of a branch that silently stops
  * matching.
  */
-export type ErrorCode = 'CONFIG_ERROR' | 'AUTH_ERROR' | 'TWO_FACTOR_REQUIRED' | 'LOGIN_FORM_ERROR' | 'LOGIN_THROTTLED' | 'SESSION_EXPIRED' | 'FORBIDDEN_ERROR' | 'READ_ONLY_PARTITION' | 'SYSTEM_UNAVAILABLE' | 'NETWORK_ERROR' | 'TIMEOUT_ERROR' | 'RATE_LIMIT_ERROR' | 'REQUEST_PACING' | 'API_RESPONSE_ERROR' | 'API_PARSE_ERROR' | 'CIRCUIT_OPEN' | 'OPERATION_ABORTED' | 'COMMAND_NOT_SENT' | 'CONNECTION_NO_ANSWER';
+export type ErrorCode = 'CONFIG_ERROR' | 'AUTH_ERROR' | 'TWO_FACTOR_REQUIRED' | 'LOGIN_FORM_ERROR' | 'LOGIN_THROTTLED' | 'SESSION_EXPIRED' | 'FORBIDDEN_ERROR' | 'READ_ONLY_PARTITION' | 'SYSTEM_UNAVAILABLE' | 'NETWORK_ERROR' | 'TIMEOUT_ERROR' | 'RATE_LIMIT_ERROR' | 'REQUEST_PACING' | 'API_RESPONSE_ERROR' | 'API_PARSE_ERROR' | 'CIRCUIT_OPEN' | 'OPERATION_ABORTED' | 'COMMAND_NOT_SENT' | 'CONNECTION_NO_ANSWER' | 'SESSION_REDIRECTED';
 /**
  * Base class for all plugin errors.
  *
@@ -97,6 +97,20 @@ export declare class LoginFormError extends AlarmComError {
  */
 export declare class SessionExpiredError extends AlarmComError {
     readonly code = "SESSION_EXPIRED";
+    readonly isRetryable = true;
+}
+/**
+ * An API request was answered with a redirect.
+ *
+ * That is how Alarm.com sends a client whose session has ended to its sign-in
+ * page, and the session keep-alive already reads it that way. On a read, the
+ * keep-alive is asked; if it finds the session gone, the plugin signs in again
+ * and repeats the read, as on a 401. A command is not repeated: where the
+ * redirect pointed is not known, so it is not proof that the command was not
+ * carried out.
+ */
+export declare class SessionRedirectedError extends AlarmComError {
+    readonly code = "SESSION_REDIRECTED";
     readonly isRetryable = true;
 }
 /**

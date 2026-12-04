@@ -19,6 +19,7 @@ import {
   RateLimitError,
   RequestPacingError,
   SessionExpiredError,
+  SessionRedirectedError,
   TimeoutError,
 } from '../errors'
 import { sanitizeError } from './sanitizers'
@@ -102,6 +103,9 @@ export function shortFailureReason(error: unknown): string {
   }
   if (error instanceof SessionExpiredError) {
     return 'Alarm.com returned 401'
+  }
+  if (error instanceof SessionRedirectedError) {
+    return 'Alarm.com redirected the request'
   }
   if (error instanceof ForbiddenError) {
     return 'Alarm.com returned 403'

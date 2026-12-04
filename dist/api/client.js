@@ -101,15 +101,36 @@ function readCollection(response, url) {
     }
     return data.filter((entry) => isResource(entry));
 }
-/** Both ways a lapsed session announces itself. Safe to replay a *read* on. */
+/**
+ * Where a redirect pointed, without its query string, which can carry a
+ * return address or other request detail. The host is named only when it is
+ * not the one the request went to.
+ */
+function redirectTarget(location, requestUrl) {
+    if (location === null || location === '') {
+        return 'nowhere named';
+    }
+    try {
+        const target = new URL(location, requestUrl);
+        const origin = target.origin === new URL(requestUrl).origin ? '' : target.origin;
+        return `${origin}${target.pathname}`;
+    }
+    catch {
+        return 'an unreadable location';
+    }
+}
+/** The ways a lapsed session announces itself. Safe to replay a *read* on. */
 function isLapsedSession(error) {
-    return error instanceof errors_1.SessionExpiredError || error instanceof errors_1.ApiParseError;
+    return error instanceof errors_1.SessionExpiredError
+        || error instanceof errors_1.SessionRedirectedError
+        || error instanceof errors_1.ApiParseError;
 }
 /**
  * The only failure a non-idempotent write may be replayed on.
  *
  * A 401 means the request was rejected outright, so a replay sends the command
- * for the first time. Nothing else qualifies.
+ * for the first time. Nothing else qualifies, a redirect included: it does not
+ * say the command was refused before it was acted on.
  */
 function isRejectedOutright(error) {
     return error instanceof errors_1.SessionExpiredError;
@@ -232,6 +253,10 @@ class AlarmComClient {
         const startedAt = Date.now();
         const response = await (0, http_1.httpRequest)(url, toTransportOptions(headers, options, this.#signal));
         const durationMs = Date.now() - startedAt;
+        if (response.status >= 300 && response.status < 400) {
+            throw new errors_1.SessionRedirectedError(`Alarm.com redirected ${(0, sanitizers_1.sanitizeUrl)(url)} to ${redirectTarget(response.headers.get('location'), url)} `
+                + `[${tag}, ${durationMs}ms]`);
+        }
         if (!response.ok) {
             const retryAfterMs = (0, errors_1.parseRetryAfterMs)(response.headers.get('retry-after'));
             throw (0, errors_1.createApiError)(response.status, `Alarm.com returned ${response.status} for ${(0, sanitizers_1.sanitizeUrl)(url)} [${tag}, ${durationMs}ms]`, {
@@ -290,13 +315,16 @@ class AlarmComClient {
      * Beyond one recovery it propagates, because repeatedly re-authenticating
      * against a service that keeps rejecting us is how accounts get locked.
      *
-     * A lapsed session announces itself two ways: a 401, and an HTTP 200 carrying
-     * the HTML login page, which fails to parse. Treating only the 401 as expiry
-     * meant the HTML case kept reusing dead cookies until the auth interval
-     * elapsed, turning a one-request recovery into minutes of failing polls.
+     * A lapsed session announces itself three ways: a 401, a redirect, and an
+     * HTTP 200 carrying the HTML login page, which fails to parse. Treating only
+     * the 401 as expiry meant the other two kept reusing dead cookies until the
+     * auth interval elapsed, turning a one-request recovery into minutes of
+     * failing polls. A redirect is checked with the keep-alive first, because
+     * Alarm.com also redirects for reasons that have nothing to do with the
+     * session.
      *
      * @param isReplayable Which failures may be retried. A read may replay on
-     *   either signal. A *write* may only replay on the 401: an `ApiParseError` is
+     *   any of them. A *write* may only replay on the 401: an `ApiParseError` is
      *   thrown after `response.ok`, so it means the panel very likely accepted the
      *   command and Alarm.com answered with an interstitial — replaying it sends a
      *   second arm.
@@ -310,7 +338,10 @@ class AlarmComClient {
             // here: replaying it meant a second sign-in inside the same request.
             const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error);
             if (isReplayable(error) && !isSignInFailure) {
-                this.#log.debug(`session rejected ${context}: re-authenticating once before giving up`);
+                if (error instanceof errors_1.SessionRedirectedError && !(await this.#isSessionGoneAfterRedirect())) {
+                    throw error;
+                }
+                this.#log.debug(`session rejected ${context} (${(0, sanitizers_1.sanitizeError)(error)}): re-authenticating once before giving up`);
                 this.#sessionManager.invalidate(typeof error === 'object' && error !== null ? this.#sessionOf.get(error) : undefined);
                 return attempt();
             }
@@ -341,6 +372,19 @@ class AlarmComClient {
             return false;
         }
         return error instanceof errors_1.AlarmComError && error.isRetryable;
+    }
+    /**
+     * Ask the keep-alive whether a redirect meant the session had ended.
+     *
+     * A redirect is how Alarm.com sends a client whose session has ended to its
+     * sign-in page, but a maintenance page or a moved endpoint redirects too.
+     * Signing in is the request Alarm.com polices, and the keep-alive is not, so
+     * the keep-alive decides. Only a session it found gone is replaced; a live or
+     * unconfirmed one is kept, and the read fails as it would have.
+     */
+    async #isSessionGoneAfterRedirect() {
+        const isAlive = await this.#sessionManager.touch();
+        return !isAlive && !this.#sessionManager.hasSession;
     }
     /** Send a request under pacing, the circuit breaker, and retry. */
     async #request(url, options = {}) {

@@ -36,6 +36,7 @@ export type ErrorCode =
   | 'OPERATION_ABORTED'
   | 'COMMAND_NOT_SENT'
   | 'CONNECTION_NO_ANSWER'
+  | 'SESSION_REDIRECTED'
 
 /**
  * Base class for all plugin errors.
@@ -139,6 +140,21 @@ export class LoginFormError extends AlarmComError {
  */
 export class SessionExpiredError extends AlarmComError {
   readonly code = 'SESSION_EXPIRED'
+  readonly isRetryable = true
+}
+
+/**
+ * An API request was answered with a redirect.
+ *
+ * That is how Alarm.com sends a client whose session has ended to its sign-in
+ * page, and the session keep-alive already reads it that way. On a read, the
+ * keep-alive is asked; if it finds the session gone, the plugin signs in again
+ * and repeats the read, as on a 401. A command is not repeated: where the
+ * redirect pointed is not known, so it is not proof that the command was not
+ * carried out.
+ */
+export class SessionRedirectedError extends AlarmComError {
+  readonly code = 'SESSION_REDIRECTED'
   readonly isRetryable = true
 }
 

@@ -14,6 +14,7 @@ import {
   CommandNotSentError,
   NetworkError,
   OperationAbortedError,
+  SessionRedirectedError,
   ReadOnlyPartitionError,
   TimeoutError,
 } from '../errors'
@@ -1025,6 +1026,14 @@ function describeCommandFailure(error: unknown, elapsedMs: number): CommandFailu
     return {
       isOutcomeUnknown: true,
       detail: 'Homebridge stopped while the request was out. The panel may still act on it.',
+    }
+  }
+  // Usually an ended session, but where it pointed is not known, so it is not
+  // proof the panel did nothing. Not repeated for the same reason.
+  if (error instanceof SessionRedirectedError) {
+    return {
+      isOutcomeUnknown: true,
+      detail: `Alarm.com redirected the request, so whether the panel acted is unknown. ${checkTheApp}`,
     }
   }
   // A gateway that gives up can do so while Alarm.com holds the request open
