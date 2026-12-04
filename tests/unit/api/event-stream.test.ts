@@ -319,6 +319,20 @@ describe('EventStream', () => {
       ))).toEqual(['WebSocket reconnecting in 5s (1/5)', 'WebSocket reconnecting in 5s (1/5)'])
     })
 
+    // A refresh replaces the socket every few minutes without interrupting push.
+    it('counts a drop from when push came up, not from the last refresh', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      await startOpen()
+      await openAfterReconnect(WEBSOCKET_REFRESH_INTERVAL_MS)
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+
+      await jest.advanceTimersByTimeAsync(37_000)
+      currentSocket().emit('close', 1006)
+
+      // Up since the start: the 3.5-minute refresh, then 37 seconds more.
+      expect(messagesAt(log, 'info')).toContain('WebSocket closed: 1006 (connection dropped) after 4m 7s')
+    })
+
     it('says when the remote closed the connection normally', async () => {
       await startOpen()
 
