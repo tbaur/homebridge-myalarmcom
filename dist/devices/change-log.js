@@ -59,32 +59,37 @@ function measureDelivery(eventDateUtc, receivedAt) {
 function createChangeLogger(log) {
     let lastLabel = null;
     let lastPush = null;
-    const source = () => {
-        if (lastPush === null || Date.now() - lastPush.at > settings_1.PUSH_CONFIRM_WINDOW_MS) {
+    /** The push that can still account for a change: one inside the window. */
+    const activePush = () => lastPush !== null && Date.now() - lastPush.at <= settings_1.PUSH_CONFIRM_WINDOW_MS ? lastPush : null;
+    const sourceOf = (push) => {
+        if (push === null) {
             return exports.SOURCE_PLUGIN_POLL;
         }
-        return lastPush.deliveryMs === null
+        return push.deliveryMs === null
             ? exports.SOURCE_ALARM_COM
-            : `${exports.SOURCE_ALARM_COM} | Delivery: ${lastPush.deliveryMs}ms`;
+            : `${exports.SOURCE_ALARM_COM} | Delivery: ${push.deliveryMs}ms`;
     };
     return {
         report(name, label) {
             const isChange = lastLabel !== null && lastLabel !== label;
             lastLabel = label;
             if (isChange) {
-                log.info(`${name}: ${label} (${source()})`);
-                // One push accounts for one change.
-                lastPush = null;
+                const push = activePush();
+                log.info(`${name}: ${label} (${sourceOf(push)})`);
+                // A push accounts for as many changes as its event describes.
+                lastPush = push !== null && push.changesLeft > 1
+                    ? { at: push.at, deliveryMs: null, changesLeft: push.changesLeft - 1 }
+                    : null;
             }
             else if (log.isDebugEnabled) {
-                log.debug(`${name}: ${label} (${source()})`);
+                log.debug(`${name}: ${label} (${sourceOf(activePush())})`);
             }
         },
         markReported(label) {
             lastLabel = label;
         },
-        notePush(deliveryMs) {
-            lastPush = { at: Date.now(), deliveryMs };
+        notePush(deliveryMs, changeCount = 1) {
+            lastPush = { at: Date.now(), deliveryMs, changesLeft: changeCount };
         },
     };
 }

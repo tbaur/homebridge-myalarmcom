@@ -816,6 +816,35 @@ describe('SensorAccessory', () => {
         expect(jest.getTimerCount()).toBe(0)
       })
 
+      it('names Alarm.com for the close a read confirms, without repeating the delivery time', () => {
+        const accessory = mount(sensorNamed('Front Door'), 'contact')
+        accessory.update(sensorNamed('Front Door'))
+
+        accessory.notePush(820, 2)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(1_000)
+        accessory.update(sensorNamed('Front Door'))
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Alarm.com)',
+        ])
+      })
+
+      it('names Alarm.com for the close when the pulse ends with no read', () => {
+        const accessory = mount(sensorNamed('Front Door'), 'contact')
+        accessory.update(sensorNamed('Front Door'))
+
+        accessory.notePush(820, 2)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Alarm.com)',
+        ])
+      })
+
       it('does not reset a sustained open', () => {
         const accessory = mount(sensorNamed('Front Door'), 'contact')
 

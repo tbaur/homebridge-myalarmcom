@@ -199,13 +199,15 @@ export class SensorAccessory {
   }
 
   /**
-   * Note that Alarm.com pushed an event for this sensor, so the change line
-   * that follows names it as the source.
+   * Note that Alarm.com pushed an event for this sensor, so the change lines
+   * that follow name it as the source.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+   * @param changeCount How many changes the event describes: two for an
+   *   open-and-closed event, whose close a read confirms after the open.
    */
-  notePush(deliveryMs: number | null): void {
-    this.#logChange.notePush(deliveryMs)
+  notePush(deliveryMs: number | null, changeCount = 1): void {
+    this.#logChange.notePush(deliveryMs, changeCount)
   }
 
   /**

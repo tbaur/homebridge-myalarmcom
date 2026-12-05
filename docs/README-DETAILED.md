@@ -60,7 +60,7 @@ Zone One: Closed (Plugin poll)
 Alarm Panel: Armed Stay (HomeKit | 18.4s, accepted)
 ```
 
-- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or it is the first change a read found within a minute of a push. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival. It is left out when that time is missing, negative or over a minute.
+- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or it is the first change a read found within a minute of a push. A door that opens and shuts again within a second or two sends one event for both, so its close is labelled `Alarm.com` too. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival, shown on the first change only. It is left out when that time is missing, negative or over a minute.
 - `Plugin poll`: a regular read found the change, with no push before it.
 - `HomeKit`: an arm or disarm sent from HomeKit. The time runs from sending the request to Alarm.com accepting it. Accepted is not confirmed: the reads that follow show what the panel did.
 

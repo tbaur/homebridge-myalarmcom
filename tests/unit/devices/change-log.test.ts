@@ -85,6 +85,40 @@ describe('createChangeLogger', () => {
     ])
   })
 
+  // An open-and-closed event says the door shut again; the read that confirms it is not news from a poll.
+  it('credits an event that describes two changes with both, and its delivery time with the first', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820, 2)
+    changes.report('Zone One', 'Open')
+    jest.advanceTimersByTime(1_000)
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Open (Alarm.com | Delivery: 820ms)',
+      'Zone One: Closed (Alarm.com)',
+      'Zone One: Open (Plugin poll)',
+    ])
+  })
+
+  it('counts the window for every change from the event, not from the change before', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820, 2)
+    jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - 1)
+    changes.report('Zone One', 'Open')
+    jest.advanceTimersByTime(2)
+    changes.report('Zone One', 'Closed')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Open (Alarm.com | Delivery: 820ms)',
+      'Zone One: Closed (Plugin poll)',
+    ])
+  })
+
   it('goes back to the poll once the push is older than the window', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Closed')

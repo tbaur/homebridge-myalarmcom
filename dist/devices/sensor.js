@@ -150,13 +150,15 @@ class SensorAccessory {
         this.#endPush();
     }
     /**
-     * Note that Alarm.com pushed an event for this sensor, so the change line
-     * that follows names it as the source.
+     * Note that Alarm.com pushed an event for this sensor, so the change lines
+     * that follow name it as the source.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+     * @param changeCount How many changes the event describes: two for an
+     *   open-and-closed event, whose close a read confirms after the open.
      */
-    notePush(deliveryMs) {
-        this.#logChange.notePush(deliveryMs);
+    notePush(deliveryMs, changeCount = 1) {
+        this.#logChange.notePush(deliveryMs, changeCount);
     }
     /**
      * Latest reading, or null before the first one and while the latest reading

@@ -41,9 +41,15 @@ export interface ChangeLogger {
      * so the first change they find speaks for the event. Later changes were not
      * pushed, and showing the event's delivery time on them would mislead.
      *
+     * An event can describe more than one change: an open-and-closed event says
+     * the door opened and shut again. Each change it describes is labelled as
+     * Alarm.com's, but only the first carries the delivery time. The rest are
+     * shown when a read confirms them, not when the event arrived.
+     *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+     * @param changeCount How many changes the event describes.
      */
-    notePush: (deliveryMs: number | null) => void;
+    notePush: (deliveryMs: number | null, changeCount?: number) => void;
 }
 /**
  * How long a pushed event took to arrive, from Alarm.com's own timestamp.

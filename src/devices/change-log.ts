@@ -46,9 +46,24 @@ export interface ChangeLogger {
    * so the first change they find speaks for the event. Later changes were not
    * pushed, and showing the event's delivery time on them would mislead.
    *
+   * An event can describe more than one change: an open-and-closed event says
+   * the door opened and shut again. Each change it describes is labelled as
+   * Alarm.com's, but only the first carries the delivery time. The rest are
+   * shown when a read confirms them, not when the event arrived.
+   *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+   * @param changeCount How many changes the event describes.
    */
-  notePush: (deliveryMs: number | null) => void
+  notePush: (deliveryMs: number | null, changeCount?: number) => void
+}
+
+/** A push event that can still account for changes. */
+interface PendingPush {
+  at: number
+  /** Shown on the first change only. */
+  deliveryMs: number | null
+  /** How many more changes it accounts for. */
+  changesLeft: number
 }
 
 /**
@@ -86,15 +101,19 @@ export function measureDelivery(eventDateUtc: unknown, receivedAt: number): numb
  */
 export function createChangeLogger(log: Logger): ChangeLogger {
   let lastLabel: string | null = null
-  let lastPush: { at: number, deliveryMs: number | null } | null = null
+  let lastPush: PendingPush | null = null
 
-  const source = (): string => {
-    if (lastPush === null || Date.now() - lastPush.at > PUSH_CONFIRM_WINDOW_MS) {
+  /** The push that can still account for a change: one inside the window. */
+  const activePush = (): PendingPush | null =>
+    lastPush !== null && Date.now() - lastPush.at <= PUSH_CONFIRM_WINDOW_MS ? lastPush : null
+
+  const sourceOf = (push: PendingPush | null): string => {
+    if (push === null) {
       return SOURCE_PLUGIN_POLL
     }
-    return lastPush.deliveryMs === null
+    return push.deliveryMs === null
       ? SOURCE_ALARM_COM
-      : `${SOURCE_ALARM_COM} | Delivery: ${lastPush.deliveryMs}ms`
+      : `${SOURCE_ALARM_COM} | Delivery: ${push.deliveryMs}ms`
   }
 
   return {
@@ -103,11 +122,14 @@ export function createChangeLogger(log: Logger): ChangeLogger {
       lastLabel = label
 
       if (isChange) {
-        log.info(`${name}: ${label} (${source()})`)
-        // One push accounts for one change.
-        lastPush = null
+        const push = activePush()
+        log.info(`${name}: ${label} (${sourceOf(push)})`)
+        // A push accounts for as many changes as its event describes.
+        lastPush = push !== null && push.changesLeft > 1
+          ? { at: push.at, deliveryMs: null, changesLeft: push.changesLeft - 1 }
+          : null
       } else if (log.isDebugEnabled) {
-        log.debug(`${name}: ${label} (${source()})`)
+        log.debug(`${name}: ${label} (${sourceOf(activePush())})`)
       }
     },
 
@@ -115,8 +137,8 @@ export function createChangeLogger(log: Logger): ChangeLogger {
       lastLabel = label
     },
 
-    notePush(deliveryMs) {
-      lastPush = { at: Date.now(), deliveryMs }
+    notePush(deliveryMs, changeCount = 1) {
+      lastPush = { at: Date.now(), deliveryMs, changesLeft: changeCount }
     },
   }
 }

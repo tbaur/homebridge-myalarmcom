@@ -21,7 +21,7 @@
 import nock from 'nock'
 import { SessionManager } from '../../src/api/session-manager'
 import { MyAlarmComPlatform } from '../../src/platform'
-import type { AlarmComEvent } from '../../src/types/events'
+import { ContactEventType, type AlarmComEvent } from '../../src/types/events'
 import { BASE_URL, KEEPALIVE_INTERVAL_MS } from '../../src/settings'
 import type { MyAlarmComPlatformConfig } from '../../src/types/config'
 import {
@@ -384,6 +384,35 @@ describe('platform collaborator callbacks', () => {
         { description: 'the panel change line' },
       )
       expect(log.infoMessages).toContainEqual(expect.stringMatching(/^\S.*: Armed Away \(Alarm\.com\)$/))
+    })
+
+    // A door opened and shut within a second: one event, two changes, both pushed.
+    it('names Alarm.com for both the open and the close of an open-and-closed event', async () => {
+      await launch()
+      // Alarm.com's API reads the door closed again, as the event said.
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, replyWithRequested(sensorsFixture.data))
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: ContactEventType.OPENED_AND_CLOSED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Closed')),
+        { description: 'the read that confirms the close' },
+      )
+
+      // The event's timestamp is long past, so no delivery time is shown.
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Alarm.com)',
+        'Front Door: Closed (Alarm.com)',
+      ])
     })
 
     it('does not add a second recovery line, which the stream already reports', async () => {

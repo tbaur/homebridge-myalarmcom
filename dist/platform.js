@@ -806,8 +806,9 @@ class MyAlarmComPlatform {
         const sensor = this.#sensors.get(deviceId);
         const hint = (0, events_1.readSensorEventHint)(event, sensor?.kind);
         // Before the state is applied, so the change line it logs names the push.
+        // An open-and-closed event also accounts for the close that a read confirms.
         const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
-        sensor?.notePush(deliveryMs);
+        sensor?.notePush(deliveryMs, hint?.isTransient === true ? 2 : 1);
         this.#partitions.get(deviceId)?.notePush(deliveryMs);
         if (hint && sensor) {
             sensor.applyImmediateState(hint.isTriggered, hint.isTransient);
