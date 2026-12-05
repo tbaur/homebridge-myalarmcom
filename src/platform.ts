@@ -986,7 +986,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const hint = readSensorEventHint(event, sensor?.kind)
 
     // Before the state is applied, so the change line it logs names the push.
-    // An open-and-closed event also accounts for the close that a read confirms.
+    // An open-and-closed event also accounts for the close shown after its open.
     const deliveryMs = measureDelivery(event.EventDateUtc, Date.now())
     sensor?.notePush(deliveryMs, hint?.isTransient === true ? 2 : 1)
     this.#partitions.get(deviceId)?.notePush(deliveryMs)

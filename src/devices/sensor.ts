@@ -204,7 +204,7 @@ export class SensorAccessory {
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
    * @param changeCount How many changes the event describes: two for an
-   *   open-and-closed event, whose close a read confirms after the open.
+   *   open-and-closed event, whose close is shown after its open.
    */
   notePush(deliveryMs: number | null, changeCount = 1): void {
     this.#logChange.notePush(deliveryMs, changeCount)

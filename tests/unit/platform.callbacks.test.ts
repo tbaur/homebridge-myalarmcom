@@ -415,6 +415,45 @@ describe('platform collaborator callbacks', () => {
       ])
     })
 
+    // An open describes one change. A close a read finds after it was not pushed.
+    it('names the poll for a change found after a plain open was confirmed', async () => {
+      const platform = await launch()
+      const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
+        : sensor)
+      let isOpen = true
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, (request: Request) => replyWithRequested(isOpen ? withFrontDoorOpen : sensorsFixture.data)(request))
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: ContactEventType.OPENED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      // A read agreeing with the open logs it again at debug.
+      await waitFor(
+        () => log.debugMessages.some((message) => message.startsWith('Front Door: Open (')),
+        { description: 'the read that confirms the open' },
+      )
+
+      isOpen = false
+      platform.requestDeviceRefresh('1234567-1')
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Closed')),
+        { description: 'the read that finds the door closed' },
+      )
+
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Alarm.com)',
+        'Front Door: Closed (Plugin poll)',
+      ])
+    })
+
     it('does not add a second recovery line, which the stream already reports', async () => {
       await launch()
       log.warnings.length = 0

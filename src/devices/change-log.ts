@@ -49,7 +49,7 @@ export interface ChangeLogger {
    * An event can describe more than one change: an open-and-closed event says
    * the door opened and shut again. Each change it describes is labelled as
    * Alarm.com's, but only the first carries the delivery time. The rest are
-   * shown when a read confirms them, not when the event arrived.
+   * shown later, not when the event arrived.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
    * @param changeCount How many changes the event describes.

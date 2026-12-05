@@ -816,6 +816,27 @@ describe('SensorAccessory', () => {
         expect(jest.getTimerCount()).toBe(0)
       })
 
+      it('does not reset a sustained open', () => {
+        const accessory = mount(sensorNamed('Front Door'), 'contact')
+
+        accessory.applyImmediateState(true, false)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+
+        expect(valueOf(Characteristic.ContactSensorState))
+          .toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+      })
+    })
+
+    // One event, two changes: the door opened and shut again.
+    describe('the change lines for an open-and-closed event', () => {
+      beforeEach(() => {
+        jest.useFakeTimers()
+      })
+
+      afterEach(() => {
+        jest.useRealTimers()
+      })
+
       it('names Alarm.com for the close a read confirms, without repeating the delivery time', () => {
         const accessory = mount(sensorNamed('Front Door'), 'contact')
         accessory.update(sensorNamed('Front Door'))
@@ -843,16 +864,6 @@ describe('SensorAccessory', () => {
           'Front Door: Open (Alarm.com | Delivery: 820ms)',
           'Front Door: Closed (Alarm.com)',
         ])
-      })
-
-      it('does not reset a sustained open', () => {
-        const accessory = mount(sensorNamed('Front Door'), 'contact')
-
-        accessory.applyImmediateState(true, false)
-        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
-
-        expect(valueOf(Characteristic.ContactSensorState))
-          .toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
       })
     })
 
