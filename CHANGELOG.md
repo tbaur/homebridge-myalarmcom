@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.9](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.8...v2.2.9) (2026-12-06)
+
+
+### Bug Fixes
+
+* retry PagerDuty signal writes that fail ([#167](https://github.com/tbaur/homebridge-myalarmcom/issues/167)) ([6d639ba](https://github.com/tbaur/homebridge-myalarmcom/commit/6d639ba09e27fdbc605442c84a9803d02f3b6471))
+
 ## [2.2.8](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.7...v2.2.8) (2026-12-06)
 
 
