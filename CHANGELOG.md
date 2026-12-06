@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.2.8](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.7...v2.2.8) (2026-12-06)
+
+
+### Bug Fixes
+
+* keep a just-opened window open in HomeKit when an arm bypasses it ([c2f38be](https://github.com/tbaur/homebridge-myalarmcom/commit/c2f38beb671780492b04de2cae90ec8539689cd7))
+* log a quick open-and-close as pushed, not polled ([ed32e6b](https://github.com/tbaur/homebridge-myalarmcom/commit/ed32e6b155569d71b94ea3c7f5d34394154fe4cf))
+* log a WebSocket drop that happens as the token refreshes ([2c6e63f](https://github.com/tbaur/homebridge-myalarmcom/commit/2c6e63fa014f653fa68d1f6b10407d6bc5f76034))
+
 ## [2.2.7](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.6...v2.2.7) (2026-12-04)
 
 
