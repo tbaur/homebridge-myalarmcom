@@ -13,9 +13,9 @@ exports.MAX_DELIVERY_MS = exports.SOURCE_PLUGIN_POLL = exports.SOURCE_ALARM_COM 
 exports.measureDelivery = measureDelivery;
 exports.createChangeLogger = createChangeLogger;
 const settings_1 = require("../settings");
-/** A change Alarm.com pushed over the WebSocket, or that a read made soon after one found. */
+/** A change that a push event from Alarm.com accounts for. */
 exports.SOURCE_ALARM_COM = 'Alarm.com';
-/** A change found by a read with no push event before it. */
+/** A change found by a read that no push event accounts for. */
 exports.SOURCE_PLUGIN_POLL = 'Plugin poll';
 /**
  * The longest delivery time worth showing.
@@ -43,8 +43,8 @@ function measureDelivery(eventDateUtc, receivedAt) {
     return deliveryMs >= 0 && deliveryMs <= exports.MAX_DELIVERY_MS ? Math.round(deliveryMs) : null;
 }
 /**
- * Build a logger that reports a reading at info only when it differs from the
- * last one.
+ * Build a logger that reports a reading at info only when the tile state
+ * differs from the last one.
  *
  * Polling re-reads every device on every cycle, so logging each reading at info
  * would be thousands of identical lines a day. The first reading is debug too:
@@ -57,34 +57,73 @@ function measureDelivery(eventDateUtc, receivedAt) {
  * it should not have to be made twice.
  */
 function createChangeLogger(log) {
-    let lastLabel = null;
-    let lastPush = null;
-    const source = () => {
-        if (lastPush === null || Date.now() - lastPush.at > settings_1.PUSH_CONFIRM_WINDOW_MS) {
+    let lastState = null;
+    /** The latest event that named its states, while it has some left. */
+    let namedPush = null;
+    /** The latest event that did not name its states, until a change. */
+    let unnamedPush = null;
+    /** A push that can still account for a reading: one inside the window. */
+    const live = (push) => push !== null && Date.now() - push.at <= settings_1.PUSH_CONFIRM_WINDOW_MS ? push : null;
+    /**
+     * The push that a reading is credited to, or `null` for the poll. Uses up
+     * what the reading accounts for.
+     */
+    const credit = (state, isChange) => {
+        const named = live(namedPush);
+        const unnamed = live(unnamedPush);
+        let source = null;
+        namedPush = null;
+        if (named !== null) {
+            const index = named.statesLeft.indexOf(state);
+            if (index !== -1) {
+                // This state has been seen, and so has any state the event named before it.
+                source = named;
+                const statesLeft = named.statesLeft.slice(index + 1);
+                if (statesLeft.length > 0) {
+                    namedPush = { at: named.at, deliveryMs: isChange ? null : named.deliveryMs, statesLeft };
+                }
+            }
+            else if (!isChange) {
+                // The tile did not change, so this reading says nothing about the
+                // event. A read that the API has not caught up on is one of these.
+                namedPush = named;
+            }
+        }
+        // It accounts for the first change, whichever event the change is credited to.
+        unnamedPush = isChange ? null : unnamed;
+        return source ?? unnamed;
+    };
+    const sourceOf = (push) => {
+        if (push === null) {
             return exports.SOURCE_PLUGIN_POLL;
         }
-        return lastPush.deliveryMs === null
+        return push.deliveryMs === null
             ? exports.SOURCE_ALARM_COM
-            : `${exports.SOURCE_ALARM_COM} | Delivery: ${lastPush.deliveryMs}ms`;
+            : `${exports.SOURCE_ALARM_COM} | Delivery: ${push.deliveryMs}ms`;
     };
     return {
-        report(name, label) {
-            const isChange = lastLabel !== null && lastLabel !== label;
-            lastLabel = label;
+        report(name, label, state = label) {
+            const isChange = lastState !== null && lastState !== state;
+            lastState = state;
+            const source = credit(state, isChange);
             if (isChange) {
-                log.info(`${name}: ${label} (${source()})`);
-                // One push accounts for one change.
-                lastPush = null;
+                log.info(`${name}: ${label} (${sourceOf(source)})`);
             }
             else if (log.isDebugEnabled) {
-                log.debug(`${name}: ${label} (${source()})`);
+                log.debug(`${name}: ${label} (${sourceOf(source)})`);
             }
         },
         markReported(label) {
-            lastLabel = label;
+            lastState = label;
         },
-        notePush(deliveryMs) {
-            lastPush = { at: Date.now(), deliveryMs };
+        notePush(deliveryMs, states) {
+            const at = Date.now();
+            if (states === undefined) {
+                unnamedPush = { at, deliveryMs };
+                return;
+            }
+            namedPush = states.length > 0 ? { at, deliveryMs, statesLeft: states } : null;
+            unnamedPush = null;
         },
     };
 }

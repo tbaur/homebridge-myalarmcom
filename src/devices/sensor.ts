@@ -19,6 +19,7 @@ import {
   TRANSIENT_HINT_RESET_MS,
 } from '../settings'
 import type { Resource, SensorAttributes, SensorServiceKind } from '../types/alarm'
+import type { ImmediateStateHint } from '../types/events'
 import type { Logger } from '../utils/logger'
 import {
   toCharacteristicValue,
@@ -56,7 +57,7 @@ export class SensorAccessory {
   readonly #log: Logger
   readonly #kind: SensorServiceKind
   readonly #service: Service
-  /** Reports a reading at info only when it differs from the previous one. */
+  /** Reports a reading at info only when the tile state differs from the previous one. */
   readonly #logChange: ChangeLogger
   /** Latest name Alarm.com reported, so push and poll lines agree. */
   #name: string
@@ -199,13 +200,26 @@ export class SensorAccessory {
   }
 
   /**
-   * Note that Alarm.com pushed an event for this sensor, so the change line
-   * that follows names it as the source.
+   * Note that Alarm.com pushed an event for this sensor, so the change lines
+   * that follow name it as the source.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+   * @param hint The states the event describes, when it was decoded. Only a
+   *   change to one of them names the push. {@link applyImmediateState} shows
+   *   them when it can; while the sensor is stale or unreadable it cannot, and
+   *   the read that follows finds them instead. Leave it out when the event
+   *   was not decoded.
    */
-  notePush(deliveryMs: number | null): void {
-    this.#logChange.notePush(deliveryMs)
+  notePush(deliveryMs: number | null, hint?: ImmediateStateHint): void {
+    const label = (isTriggered: boolean): string => toImmediateSensorLabel(this.#kind, isTriggered)
+    let states: readonly string[] | undefined
+    if (hint !== undefined) {
+      // An open-and-closed event shows "open", then the door shut again.
+      states = hint.isTransient && hint.isTriggered
+        ? [label(true), label(false)]
+        : [label(hint.isTriggered)]
+    }
+    this.#logChange.notePush(deliveryMs, states)
   }
 
   /**
@@ -483,10 +497,8 @@ export class SensorAccessory {
     // A disputed or fallback reading is logged as the value the tile shows.
     // Alarm.com's own text for `state` would contradict the tile, and the
     // ambiguity warning already names both raw values.
-    this.#logChange.report(
-      this.#name,
-      mapped.isAmbiguous ? toImmediateSensorLabel(this.#kind, mapped.isTriggered) : mapped.label,
-    )
+    const shown = toImmediateSensorLabel(this.#kind, mapped.isTriggered)
+    this.#logChange.report(this.#name, mapped.isAmbiguous ? shown : mapped.label, shown)
   }
 
   /** Warn once per run of readings whose two fields do not match. */

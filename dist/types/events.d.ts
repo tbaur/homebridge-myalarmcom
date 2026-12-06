@@ -46,6 +46,19 @@ export declare enum ContactEventType {
     /** A single frame meaning the sensor opened *and* closed again. */
     OPENED_AND_CLOSED = 100
 }
+/**
+ * Event types a sensor sends when it is bypassed or the bypass is cleared.
+ *
+ * Verified live: two open windows each sent a `13` as an arm-stay bypassed
+ * them and a `35` on the disarm, and neither changed its own `state` or
+ * `openClosedStatus`. See docs/PROTOCOL.md.
+ */
+export declare enum SensorBypassEventType {
+    BYPASSED = 13,
+    BYPASS_CLEARED = 35
+}
+/** Whether an event only reports a bypass, which changes no device's state. */
+export declare function isBypassEvent(event: AlarmComEvent): boolean;
 /** An immediate state change inferred from an event, ahead of the re-read. */
 export interface ImmediateStateHint {
     /** State to publish right now. */

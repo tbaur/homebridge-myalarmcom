@@ -58,7 +58,7 @@ import type {
   SensorAttributes,
   SensorServiceKind,
 } from './types/alarm'
-import { readSensorEventHint, type AlarmComEvent } from './types/events'
+import { isBypassEvent, readSensorEventHint, type AlarmComEvent } from './types/events'
 import type { MyAlarmComPlatformConfig, ResolvedConfig } from './types/config'
 import { initialDiscoveryRetryDelayMs } from './utils/discovery-retry'
 import { failureLogLevel, failureSignature } from './utils/failure-log-level'
@@ -986,9 +986,14 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const hint = readSensorEventHint(event, sensor?.kind)
 
     // Before the state is applied, so the change line it logs names the push.
-    const deliveryMs = measureDelivery(event.EventDateUtc, Date.now())
-    sensor?.notePush(deliveryMs)
-    this.#partitions.get(deviceId)?.notePush(deliveryMs)
+    // A decoded event names only the states it describes, so the push cannot
+    // label a change that it did not describe. A bypass changes no state, so
+    // it has no change to account for.
+    if (!isBypassEvent(event)) {
+      const deliveryMs = measureDelivery(event.EventDateUtc, Date.now())
+      sensor?.notePush(deliveryMs, hint)
+      this.#partitions.get(deviceId)?.notePush(deliveryMs)
+    }
 
     if (hint && sensor) {
       sensor.applyImmediateState(hint.isTriggered, hint.isTransient)

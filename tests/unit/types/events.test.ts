@@ -1,7 +1,9 @@
 import {
   ContactEventType,
   EVENT_TYPE_USER_LOGGED_IN,
+  isBypassEvent,
   readSensorEventHint,
+  SensorBypassEventType,
   type AlarmComEvent,
 } from '../../../src/types/events'
 import { SensorDeviceType } from '../../../src/types/alarm'
@@ -123,5 +125,24 @@ describe('cross-checking a frame against its own open/closed word', () => {
       frame({ EventType: ContactEventType.CLOSED, QstringForExtraData: 'openClosedStatusWord=ajar&zone=1' }),
       'contact',
     )).toEqual({ isTriggered: false, isTransient: false })
+  })
+})
+
+// A bypass and its clearing were seen to leave the sensor's own state alone.
+describe('recognising a bypass frame', () => {
+  it.each([
+    ['a bypass', SensorBypassEventType.BYPASSED],
+    ['a cleared bypass', SensorBypassEventType.BYPASS_CLEARED],
+  ])('recognises %s', (_label, eventType) => {
+    expect(isBypassEvent(frame({ EventType: eventType }))).toBe(true)
+  })
+
+  it.each([
+    ['an open', ContactEventType.OPENED],
+    ['a close', ContactEventType.CLOSED],
+    ['an open-and-close', ContactEventType.OPENED_AND_CLOSED],
+    ['an arm', 9],
+  ])('does not take %s for one', (_label, eventType) => {
+    expect(isBypassEvent(frame({ EventType: eventType }))).toBe(false)
   })
 })

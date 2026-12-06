@@ -8,7 +8,8 @@
  * @fileoverview Alarm.com push event frames, and the narrow subset this plugin decodes.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ContactEventType = exports.EVENT_TYPE_USER_LOGGED_IN = void 0;
+exports.SensorBypassEventType = exports.ContactEventType = exports.EVENT_TYPE_USER_LOGGED_IN = void 0;
+exports.isBypassEvent = isBypassEvent;
 exports.readSensorEventHint = readSensorEventHint;
 /**
  * Event type indicating a user signed in to Alarm.com.
@@ -32,6 +33,23 @@ var ContactEventType;
     /** A single frame meaning the sensor opened *and* closed again. */
     ContactEventType[ContactEventType["OPENED_AND_CLOSED"] = 100] = "OPENED_AND_CLOSED";
 })(ContactEventType || (exports.ContactEventType = ContactEventType = {}));
+/**
+ * Event types a sensor sends when it is bypassed or the bypass is cleared.
+ *
+ * Verified live: two open windows each sent a `13` as an arm-stay bypassed
+ * them and a `35` on the disarm, and neither changed its own `state` or
+ * `openClosedStatus`. See docs/PROTOCOL.md.
+ */
+var SensorBypassEventType;
+(function (SensorBypassEventType) {
+    SensorBypassEventType[SensorBypassEventType["BYPASSED"] = 13] = "BYPASSED";
+    SensorBypassEventType[SensorBypassEventType["BYPASS_CLEARED"] = 35] = "BYPASS_CLEARED";
+})(SensorBypassEventType || (exports.SensorBypassEventType = SensorBypassEventType = {}));
+/** Whether an event only reports a bypass, which changes no device's state. */
+function isBypassEvent(event) {
+    return event.EventType === SensorBypassEventType.BYPASSED
+        || event.EventType === SensorBypassEventType.BYPASS_CLEARED;
+}
 /**
  * Decode an event into an immediate state change, when it is safe to do so.
  *

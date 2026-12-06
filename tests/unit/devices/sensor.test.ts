@@ -13,6 +13,7 @@ import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { SensorAccessory, type SensorAccessoryContext } from '../../../src/devices/sensor'
 import { PUSH_CONFIRM_WINDOW_MS, PUSH_SETTLE_GRACE_MS, TRANSIENT_HINT_RESET_MS } from '../../../src/settings'
 import type { Resource, SensorAttributes } from '../../../src/types/alarm'
+import type { ImmediateStateHint } from '../../../src/types/events'
 import type { SensorServiceKind } from '../../../src/utils/mappers'
 import {
   characteristicValue,
@@ -25,6 +26,11 @@ import sensorsFixture from '../../fixtures/sensors.json'
 import { fixtureAt } from '../../helpers/fixtures'
 
 const sensors = sensorsFixture.data as unknown as Resource<SensorAttributes>[]
+
+/** The states that decoded contact events describe, as the platform passes them. */
+const OPENED: ImmediateStateHint = { isTriggered: true, isTransient: false }
+const CLOSED: ImmediateStateHint = { isTriggered: false, isTransient: false }
+const OPENED_AND_CLOSED: ImmediateStateHint = { isTriggered: true, isTransient: true }
 
 function sensorNamed(description: string): Resource<SensorAttributes> {
   const match = sensors.find((sensor) => sensor.attributes.description === description)
@@ -432,7 +438,7 @@ describe('SensorAccessory', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.update(withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 }))
 
-      accessory.notePush(820)
+      accessory.notePush(820, OPENED)
       accessory.applyImmediateState(true)
 
       expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com | Delivery: 820ms)'])
@@ -442,10 +448,22 @@ describe('SensorAccessory', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.update(withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 }))
 
-      accessory.notePush(null)
+      accessory.notePush(null, OPENED)
       accessory.applyImmediateState(true)
 
       expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com)'])
+    })
+
+    // The push changed nothing, so the close that a read finds next was not pushed.
+    it('names the poll for a change a read finds after a push for the state already showing', () => {
+      const accessory = mount(sensorNamed('Front Door'), 'contact')
+      accessory.update(withAttributes(sensorNamed('Front Door'), { state: 2, openClosedStatus: 3 }))
+
+      accessory.notePush(820, OPENED)
+      accessory.applyImmediateState(true)
+      accessory.update(sensorNamed('Front Door'))
+
+      expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed (Plugin poll)'])
     })
   })
 
@@ -614,7 +632,7 @@ describe('SensorAccessory', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
 
-        accessory.notePush(null)
+        accessory.notePush(null, CLOSED)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
@@ -626,7 +644,7 @@ describe('SensorAccessory', () => {
       it('confirms the pushed state once a read agrees', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
-        accessory.notePush(null)
+        accessory.notePush(null, CLOSED)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
@@ -824,6 +842,176 @@ describe('SensorAccessory', () => {
 
         expect(valueOf(Characteristic.ContactSensorState))
           .toBe(Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
+      })
+    })
+
+    // One event, two changes: the door opened and shut again.
+    describe('the change lines for an open-and-closed event', () => {
+      beforeEach(() => {
+        jest.useFakeTimers()
+      })
+
+      afterEach(() => {
+        jest.useRealTimers()
+      })
+
+      it('names Alarm.com for the close a read confirms, without repeating the delivery time', () => {
+        const accessory = mount(sensorNamed('Front Door'), 'contact')
+        accessory.update(sensorNamed('Front Door'))
+
+        accessory.notePush(820, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(1_000)
+        accessory.update(sensorNamed('Front Door'))
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Alarm.com)',
+        ])
+      })
+
+      it('names Alarm.com for the close when the pulse ends with no read', () => {
+        const accessory = mount(sensorNamed('Front Door'), 'contact')
+        accessory.update(sensorNamed('Front Door'))
+
+        accessory.notePush(820, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Alarm.com)',
+        ])
+      })
+
+      // The open was already showing, so the close is the event's only change line, and nothing after it is the event's.
+      it('names Alarm.com, with the delivery time, for the close when the door already showed open', () => {
+        const door = sensorNamed('Front Door')
+        const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
+        const accessory = mount(door, 'contact')
+        accessory.update(open)
+
+        accessory.notePush(820, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+        accessory.update(door)
+        accessory.update(open)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Closed (Alarm.com | Delivery: 820ms)',
+          'Front Door: Open (Plugin poll)',
+        ])
+      })
+
+      // An open pushed while the pulse still shows open keeps the door open, and the pulse's close never comes.
+      it('names the poll for a close after an open replaced the event before it ended', () => {
+        const door = sensorNamed('Front Door')
+        const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+
+        accessory.notePush(500, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(1_000)
+        accessory.notePush(300, OPENED)
+        accessory.applyImmediateState(true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+        accessory.update(open)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 500ms)',
+          'Front Door: Closed (Plugin poll)',
+        ])
+      })
+
+      // Alarm.com's word for the state can change while the tile stays open.
+      it('names Alarm.com for the close after a read that words the open differently', () => {
+        const door = sensorNamed('Front Door')
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+
+        accessory.notePush(820, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        accessory.update(withAttributes(door, { state: 4, openClosedStatus: 3 }))
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Alarm.com)',
+        ])
+      })
+    })
+
+    // A push for the state already showing changes nothing, whatever Alarm.com called that state.
+    describe('the change lines when Alarm.com words a state differently', () => {
+      const door = sensorNamed('Front Door')
+      const openWordedActive = withAttributes(door, { state: 4, openClosedStatus: 3 })
+
+      it('logs no change for a push of the open a differently worded read already showed', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(openWordedActive)
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.update(openWordedActive)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed (Plugin poll)'])
+      })
+    })
+
+    // The state is not shown at the push, so the read that follows is what finds it.
+    describe('the change lines for a push the sensor cannot show', () => {
+      const door = sensorNamed('Front Door')
+      const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
+
+      it('names Alarm.com for the open a read finds after a push while the sensor was stale', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.setStale(true)
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.setStale(false)
+        accessory.update(open)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Plugin poll)',
+        ])
+      })
+
+      // A read that has not caught up shows the old state, which is not a change and says nothing about the push.
+      it('names Alarm.com for the open a read finds after a lagging read, when the push came while the sensor was stale', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.setStale(true)
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.setStale(false)
+        accessory.update(door)
+        accessory.update(open)
+
+        expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com | Delivery: 820ms)'])
+      })
+
+      it('names Alarm.com for the open a read finds after a push while the sensor was unreadable', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.update(withAttributes(door, { state: 99, openClosedStatus: 0 }))
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.update(open)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info').filter((message) => message.startsWith('Front Door: '))).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Plugin poll)',
+        ])
       })
     })
 

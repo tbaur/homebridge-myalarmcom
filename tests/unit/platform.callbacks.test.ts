@@ -21,7 +21,7 @@
 import nock from 'nock'
 import { SessionManager } from '../../src/api/session-manager'
 import { MyAlarmComPlatform } from '../../src/platform'
-import type { AlarmComEvent } from '../../src/types/events'
+import { ContactEventType, SensorBypassEventType, type AlarmComEvent } from '../../src/types/events'
 import { BASE_URL, KEEPALIVE_INTERVAL_MS } from '../../src/settings'
 import type { MyAlarmComPlatformConfig } from '../../src/types/config'
 import {
@@ -384,6 +384,155 @@ describe('platform collaborator callbacks', () => {
         { description: 'the panel change line' },
       )
       expect(log.infoMessages).toContainEqual(expect.stringMatching(/^\S.*: Armed Away \(Alarm\.com\)$/))
+    })
+
+    // A door opened and shut within a second: one event, two changes, both pushed.
+    it('names Alarm.com for both the open and the close of an open-and-closed event', async () => {
+      await launch()
+      // Alarm.com's API reads the door closed again, as the event said.
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, replyWithRequested(sensorsFixture.data))
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: ContactEventType.OPENED_AND_CLOSED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Closed')),
+        { description: 'the read that confirms the close' },
+      )
+
+      // The event's timestamp is long past, so no delivery time is shown.
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Alarm.com)',
+        'Front Door: Closed (Alarm.com)',
+      ])
+    })
+
+    // An open describes one change. A close a read finds after it was not pushed.
+    it('names the poll for a change found after a plain open was confirmed', async () => {
+      const platform = await launch()
+      const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
+        : sensor)
+      let isOpen = true
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, (request: Request) => replyWithRequested(isOpen ? withFrontDoorOpen : sensorsFixture.data)(request))
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: ContactEventType.OPENED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      // A read agreeing with the open logs it again at debug.
+      await waitFor(
+        () => log.debugMessages.some((message) => message.startsWith('Front Door: Open (')),
+        { description: 'the read that confirms the open' },
+      )
+
+      isOpen = false
+      platform.requestDeviceRefresh('1234567-1')
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Closed')),
+        { description: 'the read that finds the door closed' },
+      )
+
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Alarm.com)',
+        'Front Door: Closed (Plugin poll)',
+      ])
+    })
+
+    // The push changed nothing, so it has nothing to label the open that a read finds next.
+    it('names the poll for a change found after a push for the state already showing', async () => {
+      const platform = await launch()
+      const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
+        : sensor)
+      let isOpen = false
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, (request: Request) => replyWithRequested(isOpen ? withFrontDoorOpen : sensorsFixture.data)(request))
+      log.debugMessages.length = 0
+
+      // The fixture has the door closed already.
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: ContactEventType.CLOSED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      // One line for the push and one for the read that agrees with it.
+      await waitFor(
+        () => log.debugMessages.filter((message) => message.startsWith('Front Door: Closed (')).length >= 2,
+        { description: 'the read that confirms the close' },
+      )
+
+      isOpen = true
+      platform.requestDeviceRefresh('1234567-1')
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Open')),
+        { description: 'the read that finds the door open' },
+      )
+
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Plugin poll)',
+      ])
+    })
+
+    // A bypass changes no state, so it has no change to account for.
+    it.each([
+      ['a bypass', SensorBypassEventType.BYPASSED],
+      ['a cleared bypass', SensorBypassEventType.BYPASS_CLEARED],
+    ])('names the poll for a change found after %s frame', async (_label, eventType) => {
+      const platform = await launch()
+      const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
+        : sensor)
+      let isOpen = false
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, (request: Request) => replyWithRequested(isOpen ? withFrontDoorOpen : sensorsFixture.data)(request))
+      log.debugMessages.length = 0
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: eventType,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      await waitFor(
+        () => log.debugMessages.some((message) => message.startsWith('Front Door: Closed (')),
+        { description: 'the read after the bypass frame' },
+      )
+
+      isOpen = true
+      platform.requestDeviceRefresh('1234567-1')
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Open')),
+        { description: 'the read that finds the door open' },
+      )
+
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Plugin poll)',
+      ])
     })
 
     it('does not add a second recovery line, which the stream already reports', async () => {

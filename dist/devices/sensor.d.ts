@@ -12,6 +12,7 @@
  */
 import type { PlatformAccessory } from 'homebridge';
 import type { Resource, SensorAttributes, SensorServiceKind } from '../types/alarm';
+import type { ImmediateStateHint } from '../types/events';
 import type { Logger } from '../utils/logger';
 import type { MyAlarmComPlatform } from '../platform';
 /** What the platform stores on a sensor accessory between restarts. */
@@ -72,12 +73,17 @@ export declare class SensorAccessory {
      */
     dropPushedState(): void;
     /**
-     * Note that Alarm.com pushed an event for this sensor, so the change line
-     * that follows names it as the source.
+     * Note that Alarm.com pushed an event for this sensor, so the change lines
+     * that follow name it as the source.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+     * @param hint The states the event describes, when it was decoded. Only a
+     *   change to one of them names the push. {@link applyImmediateState} shows
+     *   them when it can; while the sensor is stale or unreadable it cannot, and
+     *   the read that follows finds them instead. Leave it out when the event
+     *   was not decoded.
      */
-    notePush(deliveryMs: number | null): void;
+    notePush(deliveryMs: number | null, hint?: ImmediateStateHint): void;
     /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.

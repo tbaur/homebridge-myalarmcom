@@ -11,9 +11,9 @@
 import { MS_PER_SECOND, PUSH_CONFIRM_WINDOW_MS } from '../settings'
 import type { Logger } from '../utils/logger'
 
-/** A change Alarm.com pushed over the WebSocket, or that a read made soon after one found. */
+/** A change that a push event from Alarm.com accounts for. */
 export const SOURCE_ALARM_COM = 'Alarm.com'
-/** A change found by a read with no push event before it. */
+/** A change found by a read that no push event accounts for. */
 export const SOURCE_PLUGIN_POLL = 'Plugin poll'
 
 /**
@@ -24,31 +24,69 @@ export const SOURCE_PLUGIN_POLL = 'Plugin poll'
  */
 export const MAX_DELIVERY_MS = 60 * MS_PER_SECOND
 
-/** Reports readings that differ from the last one, and accepts silent updates. */
+/** Reports readings that change the tile, and accepts silent updates. */
 export interface ChangeLogger {
-  /** Log this reading, at info if it differs from the previous one. */
-  report: (name: string, label: string) => void
+  /**
+   * Log this reading, at info if the tile state differs from the previous one.
+   *
+   * @param label The words for the reading, as the log shows them.
+   * @param state What the tile shows for the reading. A change is a change to
+   *   this, and the states a push names are matched against it. Defaults to
+   *   the label. A sensor's label is Alarm.com's wording, which can change
+   *   while the tile stays the same.
+   */
+  report: (name: string, label: string, state?: string) => void
   /**
    * Record a reading as already reported, without logging it.
    *
    * For when a state change has been announced by other means and the confirming
    * poll would otherwise repeat it. Calling {@link report} to prime the state
    * emitted the very line it was trying to suppress, so a command that succeeded
-   * logged its outcome twice.
+   * logged its outcome twice. The label also stands for the tile state, as it
+   * does in {@link report} by default.
    */
   markReported: (label: string) => void
   /**
    * Note that Alarm.com pushed an event for this device.
    *
-   * The first change reported within {@link PUSH_CONFIRM_WINDOW_MS} of it is
-   * labelled as Alarm.com's rather than the poll's. The stream only says that
-   * a device changed, and the reads that follow are what find the new state,
-   * so the first change they find speaks for the event. Later changes were not
-   * pushed, and showing the event's delivery time on them would mislead.
+   * Changes reported after it are labelled as Alarm.com's rather than the
+   * poll's, for as long as the event can account for them and for at most
+   * {@link PUSH_CONFIRM_WINDOW_MS}. The first change line that the event
+   * accounts for carries its delivery time, and no later line does.
+   *
+   * When the event names the states it describes, it accounts for readings of
+   * those states, in order. An open-and-closed event names `Open` then
+   * `Closed`. A state that is already showing counts as seen, so a push for a
+   * door that is already open has nothing left to label. A change to a state
+   * that the event did not name was not pushed, and the event accounts for
+   * nothing after it. An event that names its states says where the device is
+   * now, so it replaces any earlier event.
+   *
+   * When the event does not name its states, it accounts for the first change
+   * only. The stream says only that the device changed, and the reads that
+   * follow are what find the new state. Such an event leaves an earlier
+   * event's states in place, so a change to one of them is still credited to
+   * the earlier event. That change is still the first change, so the later
+   * event accounts for nothing after it, and its delivery time is not shown.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
+   * @param states The tile states the event describes, in order. Leave it out
+   *   when the event does not say.
    */
-  notePush: (deliveryMs: number | null) => void
+  notePush: (deliveryMs: number | null, states?: readonly string[]) => void
+}
+
+/** A push event that can still account for changes. */
+interface PendingPush {
+  at: number
+  /** Shown on the first change line that the event accounts for, and no other. */
+  deliveryMs: number | null
+}
+
+/** A push event that names the states it describes. */
+interface NamedPush extends PendingPush {
+  /** The states that no reading has shown yet, in order. */
+  statesLeft: readonly string[]
 }
 
 /**
@@ -71,8 +109,8 @@ export function measureDelivery(eventDateUtc: unknown, receivedAt: number): numb
 }
 
 /**
- * Build a logger that reports a reading at info only when it differs from the
- * last one.
+ * Build a logger that reports a reading at info only when the tile state
+ * differs from the last one.
  *
  * Polling re-reads every device on every cycle, so logging each reading at info
  * would be thousands of identical lines a day. The first reading is debug too:
@@ -85,38 +123,79 @@ export function measureDelivery(eventDateUtc: unknown, receivedAt: number): numb
  * it should not have to be made twice.
  */
 export function createChangeLogger(log: Logger): ChangeLogger {
-  let lastLabel: string | null = null
-  let lastPush: { at: number, deliveryMs: number | null } | null = null
+  let lastState: string | null = null
+  /** The latest event that named its states, while it has some left. */
+  let namedPush: NamedPush | null = null
+  /** The latest event that did not name its states, until a change. */
+  let unnamedPush: PendingPush | null = null
 
-  const source = (): string => {
-    if (lastPush === null || Date.now() - lastPush.at > PUSH_CONFIRM_WINDOW_MS) {
+  /** A push that can still account for a reading: one inside the window. */
+  const live = <T extends PendingPush>(push: T | null): T | null =>
+    push !== null && Date.now() - push.at <= PUSH_CONFIRM_WINDOW_MS ? push : null
+
+  /**
+   * The push that a reading is credited to, or `null` for the poll. Uses up
+   * what the reading accounts for.
+   */
+  const credit = (state: string, isChange: boolean): PendingPush | null => {
+    const named = live(namedPush)
+    const unnamed = live(unnamedPush)
+    let source: PendingPush | null = null
+    namedPush = null
+    if (named !== null) {
+      const index = named.statesLeft.indexOf(state)
+      if (index !== -1) {
+        // This state has been seen, and so has any state the event named before it.
+        source = named
+        const statesLeft = named.statesLeft.slice(index + 1)
+        if (statesLeft.length > 0) {
+          namedPush = { at: named.at, deliveryMs: isChange ? null : named.deliveryMs, statesLeft }
+        }
+      } else if (!isChange) {
+        // The tile did not change, so this reading says nothing about the
+        // event. A read that the API has not caught up on is one of these.
+        namedPush = named
+      }
+    }
+    // It accounts for the first change, whichever event the change is credited to.
+    unnamedPush = isChange ? null : unnamed
+    return source ?? unnamed
+  }
+
+  const sourceOf = (push: PendingPush | null): string => {
+    if (push === null) {
       return SOURCE_PLUGIN_POLL
     }
-    return lastPush.deliveryMs === null
+    return push.deliveryMs === null
       ? SOURCE_ALARM_COM
-      : `${SOURCE_ALARM_COM} | Delivery: ${lastPush.deliveryMs}ms`
+      : `${SOURCE_ALARM_COM} | Delivery: ${push.deliveryMs}ms`
   }
 
   return {
-    report(name, label) {
-      const isChange = lastLabel !== null && lastLabel !== label
-      lastLabel = label
+    report(name, label, state = label) {
+      const isChange = lastState !== null && lastState !== state
+      lastState = state
+      const source = credit(state, isChange)
 
       if (isChange) {
-        log.info(`${name}: ${label} (${source()})`)
-        // One push accounts for one change.
-        lastPush = null
+        log.info(`${name}: ${label} (${sourceOf(source)})`)
       } else if (log.isDebugEnabled) {
-        log.debug(`${name}: ${label} (${source()})`)
+        log.debug(`${name}: ${label} (${sourceOf(source)})`)
       }
     },
 
     markReported(label) {
-      lastLabel = label
+      lastState = label
     },
 
-    notePush(deliveryMs) {
-      lastPush = { at: Date.now(), deliveryMs }
+    notePush(deliveryMs, states) {
+      const at = Date.now()
+      if (states === undefined) {
+        unnamedPush = { at, deliveryMs }
+        return
+      }
+      namedPush = states.length > 0 ? { at, deliveryMs, statesLeft: states } : null
+      unnamedPush = null
     },
   }
 }
