@@ -16,7 +16,7 @@ import nock from 'nock'
 import WebSocket from 'ws'
 import { MyAlarmComPlatform } from '../../src/platform'
 import { BASE_URL } from '../../src/settings'
-import type { AlarmComEvent } from '../../src/types/events'
+import { SensorBypassEventType, type AlarmComEvent } from '../../src/types/events'
 import type { MyAlarmComPlatformConfig } from '../../src/types/config'
 import {
   createHomebridgeLogging,
@@ -341,6 +341,68 @@ describe('staying up to date after discovery', () => {
       { description: 'the read to decide', timeoutMs: 5_000 },
     )
     expect(log.warnings.filter((message) => message.includes('still reports'))).toEqual([])
+  })
+
+  /**
+   * An arm-stay bypasses an open window, and the window sends a bypass frame.
+   * The frame changes no state, so a window opened just before the arm must
+   * stay open while Alarm.com's API catches up. Dropping the push let a read
+   * that still said closed show the open window as closed until the next poll.
+   */
+  it('keeps a pushed open through a bypass frame while reads have not caught up', async () => {
+    mockFollowUpDelaysMs = Array.from({ length: 20 }, () => 400)
+    await launch()
+    await waitForSocket()
+    const { CONTACT_NOT_DETECTED } = api.hap.Characteristic.ContactSensorState
+
+    pushEvent(DOOR_OPENED)
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length >= 1, { description: 'a read that has not caught up', timeoutMs: 5_000 })
+    pushEvent({ ...DOOR_OPENED, EventType: SensorBypassEventType.BYPASSED })
+    const readsAtBypass = targetedReadsOf(FRONT_DOOR).length
+    // The push still waits for a read that agrees, so the follow-up reads go
+    // on. By the second, the read after the frame has been handled.
+    await waitFor(
+      () => targetedReadsOf(FRONT_DOOR).length >= readsAtBypass + 2,
+      { description: 'follow-up reads after the frame that have not caught up', timeoutMs: 5_000 },
+    )
+    expect(contactStateOf('Front Door')).toBe(CONTACT_NOT_DETECTED)
+
+    sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+    const readsBefore = targetedReadsOf(FRONT_DOOR).length
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length > readsBefore, { description: 'a read that agrees', timeoutMs: 5_000 })
+    await settle()
+
+    expect(contactStateOf('Front Door')).toBe(CONTACT_NOT_DETECTED)
+    expect(log.infoMessages.filter((message) => message.startsWith('Front Door:'))).toEqual(['Front Door: Open (Alarm.com)'])
+  })
+
+  // The disarm clears the bypass, which again changes no state.
+  it('keeps a pushed close through a cleared-bypass frame while reads have not caught up', async () => {
+    mockFollowUpDelaysMs = Array.from({ length: 20 }, () => 400)
+    sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+    await launch()
+    await waitForSocket()
+    const { CONTACT_DETECTED } = api.hap.Characteristic.ContactSensorState
+
+    pushEvent(DOOR_CLOSED)
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length >= 1, { description: 'a read that has not caught up', timeoutMs: 5_000 })
+    pushEvent({ ...DOOR_CLOSED, EventType: SensorBypassEventType.BYPASS_CLEARED, QstringForExtraData: null })
+    const readsAtBypass = targetedReadsOf(FRONT_DOOR).length
+    // The push still waits for a read that agrees, so the follow-up reads go
+    // on. By the second, the read after the frame has been handled.
+    await waitFor(
+      () => targetedReadsOf(FRONT_DOOR).length >= readsAtBypass + 2,
+      { description: 'follow-up reads after the frame that have not caught up', timeoutMs: 5_000 },
+    )
+    expect(contactStateOf('Front Door')).toBe(CONTACT_DETECTED)
+
+    delete sensorOverrides[FRONT_DOOR]
+    const readsBefore = targetedReadsOf(FRONT_DOOR).length
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length > readsBefore, { description: 'a read that agrees', timeoutMs: 5_000 })
+    await settle()
+
+    expect(contactStateOf('Front Door')).toBe(CONTACT_DETECTED)
+    expect(log.infoMessages.filter((message) => message.startsWith('Front Door:'))).toEqual(['Front Door: Closed (Alarm.com)'])
   })
 
   /**

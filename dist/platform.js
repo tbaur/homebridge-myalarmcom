@@ -805,11 +805,13 @@ class MyAlarmComPlatform {
     #handleDeviceEvent(deviceId, event) {
         const sensor = this.#sensors.get(deviceId);
         const hint = (0, events_1.readSensorEventHint)(event, sensor?.kind);
+        // A bypass changes no state: an arm-stay bypasses an open window and the
+        // window stays open. So it neither labels a change nor ends an earlier push.
+        const isBypass = (0, events_1.isBypassEvent)(event);
         // Before the state is applied, so the change line it logs names the push.
         // A decoded event names only the states it describes, so the push cannot
-        // label a change that it did not describe. A bypass changes no state, so
-        // it has no change to account for.
-        if (!(0, events_1.isBypassEvent)(event)) {
+        // label a change that it did not describe.
+        if (!isBypass) {
             const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
             sensor?.notePush(deliveryMs, hint);
             this.#partitions.get(deviceId)?.notePush(deliveryMs);
@@ -817,9 +819,11 @@ class MyAlarmComPlatform {
         if (hint && sensor) {
             sensor.applyImmediateState(hint.isTriggered, hint.isTransient);
         }
-        else if (sensor?.hasUnconfirmedPush === true) {
+        else if (sensor?.hasUnconfirmedPush === true && !isBypass) {
             // A frame that cannot be decoded may mean the state changed again, so
-            // the read that follows decides instead of the earlier push.
+            // the read that follows decides instead of the earlier push. Dropping a
+            // push for a bypass let a read that had not caught up show an open
+            // window as closed until the next poll.
             sensor.dropPushedState();
         }
         this.#diagnostics.externalChange();
