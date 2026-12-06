@@ -21,15 +21,23 @@ export declare const SOURCE_PLUGIN_POLL = "Plugin poll";
 export declare const MAX_DELIVERY_MS: number;
 /** Reports readings that differ from the last one, and accepts silent updates. */
 export interface ChangeLogger {
-    /** Log this reading, at info if it differs from the previous one. */
-    report: (name: string, label: string) => void;
+    /**
+     * Log this reading, at info if it differs from the previous one.
+     *
+     * @param label The words for the reading, as the log shows them.
+     * @param state What the tile shows for the reading, which is what the states
+     *   a push names are matched against. Defaults to the label. A sensor's
+     *   label is Alarm.com's wording, which can differ for the same tile state.
+     */
+    report: (name: string, label: string, state?: string) => void;
     /**
      * Record a reading as already reported, without logging it.
      *
      * For when a state change has been announced by other means and the confirming
      * poll would otherwise repeat it. Calling {@link report} to prime the state
      * emitted the very line it was trying to suppress, so a command that succeeded
-     * logged its outcome twice.
+     * logged its outcome twice. The label also stands for the tile state, as it
+     * does in {@link report} by default.
      */
     markReported: (label: string) => void;
     /**
@@ -37,24 +45,26 @@ export interface ChangeLogger {
      *
      * Changes reported after it are labelled as Alarm.com's rather than the
      * poll's, for as long as the event can account for them and for at most
-     * {@link PUSH_CONFIRM_WINDOW_MS}. Only the first state that the event
-     * accounts for carries the delivery time. Any later ones are shown after
-     * the event arrived, not when it arrived.
+     * {@link PUSH_CONFIRM_WINDOW_MS}. The first change line that the event
+     * accounts for carries its delivery time, and no later line does.
      *
      * When the event names the states it describes, it accounts for readings of
      * those states, in order. An open-and-closed event names `Open` then
      * `Closed`. A state that is already showing counts as seen, so a push for a
      * door that is already open has nothing left to label. A change to a state
      * that the event did not name was not pushed, and the event accounts for
-     * nothing after it.
+     * nothing after it. An event that names its states says where the device is
+     * now, so it replaces any earlier event.
      *
      * When the event does not name its states, it accounts for the first change
      * only. The stream says only that the device changed, and the reads that
-     * follow are what find the new state.
+     * follow are what find the new state. Such an event leaves an earlier
+     * event's states in place, so a change to one of them is still credited to
+     * the earlier event.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-     * @param states The labels of the states the event describes, in order.
-     *   Leave it out when the event does not say.
+     * @param states The tile states the event describes, in order. Leave it out
+     *   when the event does not say.
      */
     notePush: (deliveryMs: number | null, states?: readonly string[]) => void;
 }

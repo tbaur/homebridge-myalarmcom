@@ -138,7 +138,8 @@ describe('createChangeLogger', () => {
     ])
   })
 
-  it('credits the close of an open-and-closed event when the door already showed open, without the delivery time', () => {
+  // The delivery time goes on the event's first change line, even when that is not its first state.
+  it('credits the close of an open-and-closed event, with the delivery time, when the door already showed open', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Open')
 
@@ -149,9 +150,99 @@ describe('createChangeLogger', () => {
     changes.report('Zone One', 'Open')
 
     expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Closed (Alarm.com | Delivery: 820ms)',
+      'Zone One: Open (Plugin poll)',
+    ])
+  })
+
+  it('credits nothing more to an event whose state was the first reading ever', () => {
+    const changes = createChangeLogger(log)
+
+    changes.notePush(820, ['Open'])
+    changes.report('Zone One', 'Open')
+    changes.report('Zone One', 'Closed')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Closed (Plugin poll)'])
+  })
+
+  // Alarm.com's wording can change while the tile stays the same.
+  it('matches the states an event names against what the tile shows, not the wording', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820, ['Open', 'Closed'])
+    changes.report('Zone One', 'Open')
+    changes.report('Zone One', 'ACTIVE', 'Open')
+    changes.report('Zone One', 'Closed')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Open (Alarm.com | Delivery: 820ms)',
+      'Zone One: ACTIVE (Plugin poll)',
+      'Zone One: Closed (Alarm.com)',
+    ])
+  })
+
+  // A frame that names no states does not take over the close an open-and-closed event still owes.
+  it('keeps an earlier event\'s states through a later event that names none', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(500, ['Open', 'Closed'])
+    changes.report('Zone One', 'Open')
+    jest.advanceTimersByTime(1_000)
+    changes.notePush(300)
+    jest.advanceTimersByTime(9_000)
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Open (Alarm.com | Delivery: 500ms)',
       'Zone One: Closed (Alarm.com)',
       'Zone One: Open (Plugin poll)',
     ])
+  })
+
+  it('credits a later event that names no states with a change the earlier event did not name', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(500, ['Open', 'Closed'])
+    changes.report('Zone One', 'Open')
+    changes.notePush(300)
+    changes.report('Zone One', 'Tampered')
+    changes.report('Zone One', 'Closed')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Open (Alarm.com | Delivery: 500ms)',
+      'Zone One: Tampered (Alarm.com | Delivery: 300ms)',
+      'Zone One: Closed (Plugin poll)',
+    ])
+  })
+
+  // The newer event says where the device is now.
+  it('replaces an earlier event that named no states with a later one that names them', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(300)
+    changes.notePush(500, ['Closed'])
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Plugin poll)'])
+  })
+
+  it('goes back to the poll once a later event that names no states is older than the window', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(500, ['Closed'])
+    changes.report('Zone One', 'Closed')
+    changes.notePush(300)
+    jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS + 1)
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Plugin poll)'])
   })
 
   // The first reading after the event can already show where the event ended.

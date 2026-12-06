@@ -154,9 +154,11 @@ class SensorAccessory {
      * that follow name it as the source.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-     * @param hint The states the event describes, when it was decoded. They are
-     *   the states {@link applyImmediateState} shows for it, so only those name
-     *   the push. Leave it out when the event was not decoded.
+     * @param hint The states the event describes, when it was decoded. Only a
+     *   change to one of them names the push. {@link applyImmediateState} shows
+     *   them when it can; while the sensor is stale or unreadable it cannot, and
+     *   the read that follows finds them instead. Leave it out when the event
+     *   was not decoded.
      */
     notePush(deliveryMs, hint) {
         const label = (isTriggered) => (0, mappers_1.toImmediateSensorLabel)(this.#kind, isTriggered);
@@ -405,7 +407,8 @@ class SensorAccessory {
         // A disputed or fallback reading is logged as the value the tile shows.
         // Alarm.com's own text for `state` would contradict the tile, and the
         // ambiguity warning already names both raw values.
-        this.#logChange.report(this.#name, mapped.isAmbiguous ? (0, mappers_1.toImmediateSensorLabel)(this.#kind, mapped.isTriggered) : mapped.label);
+        const shown = (0, mappers_1.toImmediateSensorLabel)(this.#kind, mapped.isTriggered);
+        this.#logChange.report(this.#name, mapped.isAmbiguous ? shown : mapped.label, shown);
     }
     /** Warn once per run of readings whose two fields do not match. */
     #reportAmbiguity(attributes, mapped) {

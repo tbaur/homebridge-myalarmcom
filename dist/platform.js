@@ -807,10 +807,13 @@ class MyAlarmComPlatform {
         const hint = (0, events_1.readSensorEventHint)(event, sensor?.kind);
         // Before the state is applied, so the change line it logs names the push.
         // A decoded event names only the states it describes, so the push cannot
-        // label a change that it did not describe.
-        const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
-        sensor?.notePush(deliveryMs, hint);
-        this.#partitions.get(deviceId)?.notePush(deliveryMs);
+        // label a change that it did not describe. A bypass changes no state, so
+        // it has no change to account for.
+        if (!(0, events_1.isBypassEvent)(event)) {
+            const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
+            sensor?.notePush(deliveryMs, hint);
+            this.#partitions.get(deviceId)?.notePush(deliveryMs);
+        }
         if (hint && sensor) {
             sensor.applyImmediateState(hint.isTriggered, hint.isTransient);
         }

@@ -884,8 +884,8 @@ describe('SensorAccessory', () => {
         ])
       })
 
-      // The open was already showing, so the event accounts for the close and nothing after it.
-      it('names Alarm.com for the close alone when the door already showed open', () => {
+      // The open was already showing, so the close is the event's only change line, and nothing after it is the event's.
+      it('names Alarm.com, with the delivery time, for the close when the door already showed open', () => {
         const door = sensorNamed('Front Door')
         const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
         const accessory = mount(door, 'contact')
@@ -898,8 +898,87 @@ describe('SensorAccessory', () => {
         accessory.update(open)
 
         expect(messagesAt(log, 'info')).toEqual([
-          'Front Door: Closed (Alarm.com)',
+          'Front Door: Closed (Alarm.com | Delivery: 820ms)',
           'Front Door: Open (Plugin poll)',
+        ])
+      })
+
+      // An open pushed while the pulse still shows open keeps the door open, and the pulse's close never comes.
+      it('names the poll for a close after an open replaced the event before it ended', () => {
+        const door = sensorNamed('Front Door')
+        const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+
+        accessory.notePush(500, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(1_000)
+        accessory.notePush(300, OPENED)
+        accessory.applyImmediateState(true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+        accessory.update(open)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 500ms)',
+          'Front Door: Closed (Plugin poll)',
+        ])
+      })
+
+      // Alarm.com's word for the state can change while the tile stays open.
+      it('names Alarm.com for the close after a read that words the open differently', () => {
+        const door = sensorNamed('Front Door')
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+
+        accessory.notePush(820, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        accessory.update(withAttributes(door, { state: 4, openClosedStatus: 3 }))
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: ACTIVE (Plugin poll)',
+          'Front Door: Closed (Alarm.com)',
+        ])
+      })
+    })
+
+    // The state is not shown at the push, so the read that follows is what finds it.
+    describe('the change lines for a push the sensor cannot show', () => {
+      const door = sensorNamed('Front Door')
+      const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
+
+      it('names Alarm.com for the open a read finds after a push while the sensor was stale', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.setStale(true)
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.setStale(false)
+        accessory.update(open)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Plugin poll)',
+        ])
+      })
+
+      it('names Alarm.com for the open a read finds after a push while the sensor was unreadable', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.update(withAttributes(door, { state: 99, openClosedStatus: 0 }))
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.update(open)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info').filter((message) => message.startsWith('Front Door: '))).toEqual([
+          'Front Door: Open (Alarm.com | Delivery: 820ms)',
+          'Front Door: Closed (Plugin poll)',
         ])
       })
     })

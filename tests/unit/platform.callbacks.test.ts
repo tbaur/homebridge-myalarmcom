@@ -21,7 +21,7 @@
 import nock from 'nock'
 import { SessionManager } from '../../src/api/session-manager'
 import { MyAlarmComPlatform } from '../../src/platform'
-import { ContactEventType, type AlarmComEvent } from '../../src/types/events'
+import { ContactEventType, SensorBypassEventType, type AlarmComEvent } from '../../src/types/events'
 import { BASE_URL, KEEPALIVE_INTERVAL_MS } from '../../src/settings'
 import type { MyAlarmComPlatformConfig } from '../../src/types/config'
 import {
@@ -480,6 +480,44 @@ describe('platform collaborator callbacks', () => {
       await waitFor(
         () => log.debugMessages.filter((message) => message.startsWith('Front Door: Closed (')).length >= 2,
         { description: 'the read that confirms the close' },
+      )
+
+      isOpen = true
+      platform.requestDeviceRefresh('1234567-1')
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Open')),
+        { description: 'the read that finds the door open' },
+      )
+
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Plugin poll)',
+      ])
+    })
+
+    // A bypass changes no state, so it has no change to account for.
+    it('names the poll for a change found after a bypass frame', async () => {
+      const platform = await launch()
+      const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
+        : sensor)
+      let isOpen = false
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, (request: Request) => replyWithRequested(isOpen ? withFrontDoorOpen : sensorsFixture.data)(request))
+      log.debugMessages.length = 0
+
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: SensorBypassEventType.BYPASSED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      await waitFor(
+        () => log.debugMessages.some((message) => message.startsWith('Front Door: Closed (')),
+        { description: 'the read after the bypass frame' },
       )
 
       isOpen = true

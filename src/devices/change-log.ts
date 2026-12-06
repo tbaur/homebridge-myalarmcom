@@ -26,15 +26,23 @@ export const MAX_DELIVERY_MS = 60 * MS_PER_SECOND
 
 /** Reports readings that differ from the last one, and accepts silent updates. */
 export interface ChangeLogger {
-  /** Log this reading, at info if it differs from the previous one. */
-  report: (name: string, label: string) => void
+  /**
+   * Log this reading, at info if it differs from the previous one.
+   *
+   * @param label The words for the reading, as the log shows them.
+   * @param state What the tile shows for the reading, which is what the states
+   *   a push names are matched against. Defaults to the label. A sensor's
+   *   label is Alarm.com's wording, which can differ for the same tile state.
+   */
+  report: (name: string, label: string, state?: string) => void
   /**
    * Record a reading as already reported, without logging it.
    *
    * For when a state change has been announced by other means and the confirming
    * poll would otherwise repeat it. Calling {@link report} to prime the state
    * emitted the very line it was trying to suppress, so a command that succeeded
-   * logged its outcome twice.
+   * logged its outcome twice. The label also stands for the tile state, as it
+   * does in {@link report} by default.
    */
   markReported: (label: string) => void
   /**
@@ -42,24 +50,26 @@ export interface ChangeLogger {
    *
    * Changes reported after it are labelled as Alarm.com's rather than the
    * poll's, for as long as the event can account for them and for at most
-   * {@link PUSH_CONFIRM_WINDOW_MS}. Only the first state that the event
-   * accounts for carries the delivery time. Any later ones are shown after
-   * the event arrived, not when it arrived.
+   * {@link PUSH_CONFIRM_WINDOW_MS}. The first change line that the event
+   * accounts for carries its delivery time, and no later line does.
    *
    * When the event names the states it describes, it accounts for readings of
    * those states, in order. An open-and-closed event names `Open` then
    * `Closed`. A state that is already showing counts as seen, so a push for a
    * door that is already open has nothing left to label. A change to a state
    * that the event did not name was not pushed, and the event accounts for
-   * nothing after it.
+   * nothing after it. An event that names its states says where the device is
+   * now, so it replaces any earlier event.
    *
    * When the event does not name its states, it accounts for the first change
    * only. The stream says only that the device changed, and the reads that
-   * follow are what find the new state.
+   * follow are what find the new state. Such an event leaves an earlier
+   * event's states in place, so a change to one of them is still credited to
+   * the earlier event.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-   * @param states The labels of the states the event describes, in order.
-   *   Leave it out when the event does not say.
+   * @param states The tile states the event describes, in order. Leave it out
+   *   when the event does not say.
    */
   notePush: (deliveryMs: number | null, states?: readonly string[]) => void
 }
@@ -67,41 +77,14 @@ export interface ChangeLogger {
 /** A push event that can still account for changes. */
 interface PendingPush {
   at: number
-  /** Shown on the first state that the event accounts for, and no other. */
+  /** Shown on the first change line that the event accounts for, and no other. */
   deliveryMs: number | null
-  /**
-   * The states the event describes that no reading has shown yet, in order,
-   * or `null` when the event does not name them.
-   */
-  statesLeft: readonly string[] | null
 }
 
-/** What one reading does to the push before it. */
-interface Settled {
-  /** The push that the reading is credited to, or `null` for the poll. */
-  source: PendingPush | null
-  /** The push after the reading, or `null` once it accounts for nothing more. */
-  next: PendingPush | null
-}
-
-/** Credit one reading to the push before it, if the push accounts for it. */
-function settle(push: PendingPush | null, label: string, isChange: boolean): Settled {
-  if (push === null) {
-    return { source: null, next: null }
-  }
-  if (push.statesLeft === null) {
-    return { source: push, next: isChange ? null : push }
-  }
-  const index = push.statesLeft.indexOf(label)
-  if (index === -1) {
-    return { source: null, next: isChange ? null : push }
-  }
-  // This state has been seen, and so has any state the event named before it.
-  const statesLeft = push.statesLeft.slice(index + 1)
-  return {
-    source: push,
-    next: statesLeft.length > 0 ? { at: push.at, deliveryMs: null, statesLeft } : null,
-  }
+/** A push event that names the states it describes. */
+interface NamedPush extends PendingPush {
+  /** The states that no reading has shown yet, in order. */
+  statesLeft: readonly string[]
 }
 
 /**
@@ -139,11 +122,44 @@ export function measureDelivery(eventDateUtc: unknown, receivedAt: number): numb
  */
 export function createChangeLogger(log: Logger): ChangeLogger {
   let lastLabel: string | null = null
-  let lastPush: PendingPush | null = null
+  let lastState: string | null = null
+  /** The latest event that named its states, while it has some left. */
+  let namedPush: NamedPush | null = null
+  /** The latest event that did not name its states, until a change. */
+  let unnamedPush: PendingPush | null = null
 
-  /** The push that can still account for a reading: one inside the window. */
-  const activePush = (): PendingPush | null =>
-    lastPush !== null && Date.now() - lastPush.at <= PUSH_CONFIRM_WINDOW_MS ? lastPush : null
+  /** A push that can still account for a reading: one inside the window. */
+  const live = <T extends PendingPush>(push: T | null): T | null =>
+    push !== null && Date.now() - push.at <= PUSH_CONFIRM_WINDOW_MS ? push : null
+
+  /**
+   * The push that a reading is credited to, or `null` for the poll. Uses up
+   * what the reading accounts for.
+   */
+  const credit = (state: string, isChange: boolean, isNewState: boolean): PendingPush | null => {
+    const named = live(namedPush)
+    const unnamed = live(unnamedPush)
+    let source: PendingPush | null = null
+    namedPush = null
+    if (named !== null) {
+      const index = named.statesLeft.indexOf(state)
+      if (index !== -1) {
+        // This state has been seen, and so has any state the event named before it.
+        source = named
+        const statesLeft = named.statesLeft.slice(index + 1)
+        if (statesLeft.length > 0) {
+          namedPush = { at: named.at, deliveryMs: isChange ? null : named.deliveryMs, statesLeft }
+        }
+      } else if (!isNewState) {
+        // The tile did not change, so this reading says nothing about the
+        // event. A read that the API has not caught up on is one of these.
+        namedPush = named
+      }
+    }
+    // It accounts for the first change, whichever event the change is credited to.
+    unnamedPush = isChange ? null : unnamed
+    return source ?? unnamed
+  }
 
   const sourceOf = (push: PendingPush | null): string => {
     if (push === null) {
@@ -155,11 +171,12 @@ export function createChangeLogger(log: Logger): ChangeLogger {
   }
 
   return {
-    report(name, label) {
+    report(name, label, state = label) {
       const isChange = lastLabel !== null && lastLabel !== label
+      const isNewState = lastState !== null && lastState !== state
       lastLabel = label
-      const { source, next } = settle(activePush(), label, isChange)
-      lastPush = next
+      lastState = state
+      const source = credit(state, isChange, isNewState)
 
       if (isChange) {
         log.info(`${name}: ${label} (${sourceOf(source)})`)
@@ -170,10 +187,17 @@ export function createChangeLogger(log: Logger): ChangeLogger {
 
     markReported(label) {
       lastLabel = label
+      lastState = label
     },
 
     notePush(deliveryMs, states) {
-      lastPush = { at: Date.now(), deliveryMs, statesLeft: states ?? null }
+      const at = Date.now()
+      if (states === undefined) {
+        unnamedPush = { at, deliveryMs }
+        return
+      }
+      namedPush = states.length > 0 ? { at, deliveryMs, statesLeft: states } : null
+      unnamedPush = null
     },
   }
 }

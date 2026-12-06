@@ -24,25 +24,6 @@ exports.SOURCE_PLUGIN_POLL = 'Plugin poll';
  * and a number that large would mislead more than it helps.
  */
 exports.MAX_DELIVERY_MS = 60 * settings_1.MS_PER_SECOND;
-/** Credit one reading to the push before it, if the push accounts for it. */
-function settle(push, label, isChange) {
-    if (push === null) {
-        return { source: null, next: null };
-    }
-    if (push.statesLeft === null) {
-        return { source: push, next: isChange ? null : push };
-    }
-    const index = push.statesLeft.indexOf(label);
-    if (index === -1) {
-        return { source: null, next: isChange ? null : push };
-    }
-    // This state has been seen, and so has any state the event named before it.
-    const statesLeft = push.statesLeft.slice(index + 1);
-    return {
-        source: push,
-        next: statesLeft.length > 0 ? { at: push.at, deliveryMs: null, statesLeft } : null,
-    };
-}
 /**
  * How long a pushed event took to arrive, from Alarm.com's own timestamp.
  *
@@ -77,9 +58,42 @@ function measureDelivery(eventDateUtc, receivedAt) {
  */
 function createChangeLogger(log) {
     let lastLabel = null;
-    let lastPush = null;
-    /** The push that can still account for a reading: one inside the window. */
-    const activePush = () => lastPush !== null && Date.now() - lastPush.at <= settings_1.PUSH_CONFIRM_WINDOW_MS ? lastPush : null;
+    let lastState = null;
+    /** The latest event that named its states, while it has some left. */
+    let namedPush = null;
+    /** The latest event that did not name its states, until a change. */
+    let unnamedPush = null;
+    /** A push that can still account for a reading: one inside the window. */
+    const live = (push) => push !== null && Date.now() - push.at <= settings_1.PUSH_CONFIRM_WINDOW_MS ? push : null;
+    /**
+     * The push that a reading is credited to, or `null` for the poll. Uses up
+     * what the reading accounts for.
+     */
+    const credit = (state, isChange, isNewState) => {
+        const named = live(namedPush);
+        const unnamed = live(unnamedPush);
+        let source = null;
+        namedPush = null;
+        if (named !== null) {
+            const index = named.statesLeft.indexOf(state);
+            if (index !== -1) {
+                // This state has been seen, and so has any state the event named before it.
+                source = named;
+                const statesLeft = named.statesLeft.slice(index + 1);
+                if (statesLeft.length > 0) {
+                    namedPush = { at: named.at, deliveryMs: isChange ? null : named.deliveryMs, statesLeft };
+                }
+            }
+            else if (!isNewState) {
+                // The tile did not change, so this reading says nothing about the
+                // event. A read that the API has not caught up on is one of these.
+                namedPush = named;
+            }
+        }
+        // It accounts for the first change, whichever event the change is credited to.
+        unnamedPush = isChange ? null : unnamed;
+        return source ?? unnamed;
+    };
     const sourceOf = (push) => {
         if (push === null) {
             return exports.SOURCE_PLUGIN_POLL;
@@ -89,11 +103,12 @@ function createChangeLogger(log) {
             : `${exports.SOURCE_ALARM_COM} | Delivery: ${push.deliveryMs}ms`;
     };
     return {
-        report(name, label) {
+        report(name, label, state = label) {
             const isChange = lastLabel !== null && lastLabel !== label;
+            const isNewState = lastState !== null && lastState !== state;
             lastLabel = label;
-            const { source, next } = settle(activePush(), label, isChange);
-            lastPush = next;
+            lastState = state;
+            const source = credit(state, isChange, isNewState);
             if (isChange) {
                 log.info(`${name}: ${label} (${sourceOf(source)})`);
             }
@@ -103,9 +118,16 @@ function createChangeLogger(log) {
         },
         markReported(label) {
             lastLabel = label;
+            lastState = label;
         },
         notePush(deliveryMs, states) {
-            lastPush = { at: Date.now(), deliveryMs, statesLeft: states ?? null };
+            const at = Date.now();
+            if (states === undefined) {
+                unnamedPush = { at, deliveryMs };
+                return;
+            }
+            namedPush = states.length > 0 ? { at, deliveryMs, statesLeft: states } : null;
+            unnamedPush = null;
         },
     };
 }
