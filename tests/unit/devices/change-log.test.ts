@@ -170,6 +170,30 @@ describe('createChangeLogger', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Closed')
 
+    changes.notePush(820, ['Open'])
+    changes.report('Zone One', 'ACTIVE', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: ACTIVE (Alarm.com | Delivery: 820ms)'])
+  })
+
+  // The tile did not change, so there is nothing to log at info.
+  it('logs no change line when only the wording changes', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Open')
+
+    changes.report('Zone One', 'ACTIVE', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual([])
+    expect(messagesAt(log, 'debug')).toEqual([
+      'Zone One: Open (Plugin poll)',
+      'Zone One: ACTIVE (Plugin poll)',
+    ])
+  })
+
+  it('keeps an event through a reading that only rewords the state already showing', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
     changes.notePush(820, ['Open', 'Closed'])
     changes.report('Zone One', 'Open')
     changes.report('Zone One', 'ACTIVE', 'Open')
@@ -177,7 +201,6 @@ describe('createChangeLogger', () => {
 
     expect(messagesAt(log, 'info')).toEqual([
       'Zone One: Open (Alarm.com | Delivery: 820ms)',
-      'Zone One: ACTIVE (Plugin poll)',
       'Zone One: Closed (Alarm.com)',
     ])
   })
@@ -232,17 +255,22 @@ describe('createChangeLogger', () => {
     expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Plugin poll)'])
   })
 
-  it('goes back to the poll once a later event that names no states is older than the window', () => {
+  it('counts the window for each of two events from its own arrival', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Closed')
 
-    changes.notePush(500, ['Closed'])
-    changes.report('Zone One', 'Closed')
-    changes.notePush(300)
-    jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS + 1)
+    changes.notePush(500, ['Open', 'Closed'])
     changes.report('Zone One', 'Open')
+    jest.advanceTimersByTime(30_000)
+    changes.notePush(300)
+    // The first event is past its window and the second is not.
+    jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - 30_000 + 1)
+    changes.report('Zone One', 'Closed')
 
-    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Plugin poll)'])
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Open (Alarm.com | Delivery: 500ms)',
+      'Zone One: Closed (Alarm.com | Delivery: 300ms)',
+    ])
   })
 
   // The first reading after the event can already show where the event ended.

@@ -938,9 +938,26 @@ describe('SensorAccessory', () => {
 
         expect(messagesAt(log, 'info')).toEqual([
           'Front Door: Open (Alarm.com | Delivery: 820ms)',
-          'Front Door: ACTIVE (Plugin poll)',
           'Front Door: Closed (Alarm.com)',
         ])
+      })
+    })
+
+    // A push for the state already showing changes nothing, whatever Alarm.com called that state.
+    describe('the change lines when Alarm.com words a state differently', () => {
+      const door = sensorNamed('Front Door')
+      const openWordedActive = withAttributes(door, { state: 4, openClosedStatus: 3 })
+
+      it('logs no change for a push of the open a differently worded read already showed', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(openWordedActive)
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.update(openWordedActive)
+        accessory.update(door)
+
+        expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed (Plugin poll)'])
       })
     })
 
@@ -964,6 +981,21 @@ describe('SensorAccessory', () => {
           'Front Door: Open (Alarm.com | Delivery: 820ms)',
           'Front Door: Closed (Plugin poll)',
         ])
+      })
+
+      // A read that has not caught up shows the old state, which is not a change and says nothing about the push.
+      it('names Alarm.com for the open a read finds after a lagging read, when the push came while the sensor was stale', () => {
+        const accessory = mount(door, 'contact')
+        accessory.update(door)
+        accessory.setStale(true)
+
+        accessory.notePush(820, OPENED)
+        accessory.applyImmediateState(true)
+        accessory.setStale(false)
+        accessory.update(door)
+        accessory.update(open)
+
+        expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com | Delivery: 820ms)'])
       })
 
       it('names Alarm.com for the open a read finds after a push while the sensor was unreadable', () => {

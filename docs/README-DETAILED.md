@@ -60,7 +60,7 @@ Zone One: Closed (Plugin poll)
 Alarm Panel: Armed Stay (HomeKit | 18.4s, accepted)
 ```
 
-- `Alarm.com`: a push from Alarm.com over the WebSocket accounts for the change, and arrived less than a minute before it.
+- `Alarm.com`: a push from Alarm.com over the WebSocket accounts for the change, and the change came no more than a minute after the push.
   - An open, close, or open-and-close push for a contact sensor says which state the door went to. Only a change to that state is labelled `Alarm.com`. A door that opens and shuts again within a second or two sends one push for both, so its close is labelled `Alarm.com` too.
   - Any other push says only that the device changed, so the first change after it is labelled `Alarm.com`.
   - A push that a sensor sends when it is bypassed, or when the bypass is cleared, changes nothing, so it labels nothing.

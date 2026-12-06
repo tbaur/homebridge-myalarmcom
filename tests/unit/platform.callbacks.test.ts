@@ -495,7 +495,10 @@ describe('platform collaborator callbacks', () => {
     })
 
     // A bypass changes no state, so it has no change to account for.
-    it('names the poll for a change found after a bypass frame', async () => {
+    it.each([
+      ['a bypass', SensorBypassEventType.BYPASSED],
+      ['a cleared bypass', SensorBypassEventType.BYPASS_CLEARED],
+    ])('names the poll for a change found after %s frame', async (_label, eventType) => {
       const platform = await launch()
       const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
         ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
@@ -509,7 +512,7 @@ describe('platform collaborator callbacks', () => {
         EventDateUtc: '2026-07-29T02:05:00.000Z',
         UnitId: 1234567,
         DeviceId: 1,
-        EventType: SensorBypassEventType.BYPASSED,
+        EventType: eventType,
         EventValue: 0,
         CorrelatedId: null,
         QstringForExtraData: null,

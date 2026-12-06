@@ -43,8 +43,8 @@ function measureDelivery(eventDateUtc, receivedAt) {
     return deliveryMs >= 0 && deliveryMs <= exports.MAX_DELIVERY_MS ? Math.round(deliveryMs) : null;
 }
 /**
- * Build a logger that reports a reading at info only when it differs from the
- * last one.
+ * Build a logger that reports a reading at info only when the tile state
+ * differs from the last one.
  *
  * Polling re-reads every device on every cycle, so logging each reading at info
  * would be thousands of identical lines a day. The first reading is debug too:
@@ -57,7 +57,6 @@ function measureDelivery(eventDateUtc, receivedAt) {
  * it should not have to be made twice.
  */
 function createChangeLogger(log) {
-    let lastLabel = null;
     let lastState = null;
     /** The latest event that named its states, while it has some left. */
     let namedPush = null;
@@ -69,7 +68,7 @@ function createChangeLogger(log) {
      * The push that a reading is credited to, or `null` for the poll. Uses up
      * what the reading accounts for.
      */
-    const credit = (state, isChange, isNewState) => {
+    const credit = (state, isChange) => {
         const named = live(namedPush);
         const unnamed = live(unnamedPush);
         let source = null;
@@ -84,7 +83,7 @@ function createChangeLogger(log) {
                     namedPush = { at: named.at, deliveryMs: isChange ? null : named.deliveryMs, statesLeft };
                 }
             }
-            else if (!isNewState) {
+            else if (!isChange) {
                 // The tile did not change, so this reading says nothing about the
                 // event. A read that the API has not caught up on is one of these.
                 namedPush = named;
@@ -104,11 +103,9 @@ function createChangeLogger(log) {
     };
     return {
         report(name, label, state = label) {
-            const isChange = lastLabel !== null && lastLabel !== label;
-            const isNewState = lastState !== null && lastState !== state;
-            lastLabel = label;
+            const isChange = lastState !== null && lastState !== state;
             lastState = state;
-            const source = credit(state, isChange, isNewState);
+            const source = credit(state, isChange);
             if (isChange) {
                 log.info(`${name}: ${label} (${sourceOf(source)})`);
             }
@@ -117,7 +114,6 @@ function createChangeLogger(log) {
             }
         },
         markReported(label) {
-            lastLabel = label;
             lastState = label;
         },
         notePush(deliveryMs, states) {

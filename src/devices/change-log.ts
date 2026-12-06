@@ -24,15 +24,16 @@ export const SOURCE_PLUGIN_POLL = 'Plugin poll'
  */
 export const MAX_DELIVERY_MS = 60 * MS_PER_SECOND
 
-/** Reports readings that differ from the last one, and accepts silent updates. */
+/** Reports readings that change the tile, and accepts silent updates. */
 export interface ChangeLogger {
   /**
-   * Log this reading, at info if it differs from the previous one.
+   * Log this reading, at info if the tile state differs from the previous one.
    *
    * @param label The words for the reading, as the log shows them.
-   * @param state What the tile shows for the reading, which is what the states
-   *   a push names are matched against. Defaults to the label. A sensor's
-   *   label is Alarm.com's wording, which can differ for the same tile state.
+   * @param state What the tile shows for the reading. A change is a change to
+   *   this, and the states a push names are matched against it. Defaults to
+   *   the label. A sensor's label is Alarm.com's wording, which can change
+   *   while the tile stays the same.
    */
   report: (name: string, label: string, state?: string) => void
   /**
@@ -65,7 +66,8 @@ export interface ChangeLogger {
    * only. The stream says only that the device changed, and the reads that
    * follow are what find the new state. Such an event leaves an earlier
    * event's states in place, so a change to one of them is still credited to
-   * the earlier event.
+   * the earlier event. That change is still the first change, so the later
+   * event accounts for nothing after it, and its delivery time is not shown.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
    * @param states The tile states the event describes, in order. Leave it out
@@ -107,8 +109,8 @@ export function measureDelivery(eventDateUtc: unknown, receivedAt: number): numb
 }
 
 /**
- * Build a logger that reports a reading at info only when it differs from the
- * last one.
+ * Build a logger that reports a reading at info only when the tile state
+ * differs from the last one.
  *
  * Polling re-reads every device on every cycle, so logging each reading at info
  * would be thousands of identical lines a day. The first reading is debug too:
@@ -121,7 +123,6 @@ export function measureDelivery(eventDateUtc: unknown, receivedAt: number): numb
  * it should not have to be made twice.
  */
 export function createChangeLogger(log: Logger): ChangeLogger {
-  let lastLabel: string | null = null
   let lastState: string | null = null
   /** The latest event that named its states, while it has some left. */
   let namedPush: NamedPush | null = null
@@ -136,7 +137,7 @@ export function createChangeLogger(log: Logger): ChangeLogger {
    * The push that a reading is credited to, or `null` for the poll. Uses up
    * what the reading accounts for.
    */
-  const credit = (state: string, isChange: boolean, isNewState: boolean): PendingPush | null => {
+  const credit = (state: string, isChange: boolean): PendingPush | null => {
     const named = live(namedPush)
     const unnamed = live(unnamedPush)
     let source: PendingPush | null = null
@@ -150,7 +151,7 @@ export function createChangeLogger(log: Logger): ChangeLogger {
         if (statesLeft.length > 0) {
           namedPush = { at: named.at, deliveryMs: isChange ? null : named.deliveryMs, statesLeft }
         }
-      } else if (!isNewState) {
+      } else if (!isChange) {
         // The tile did not change, so this reading says nothing about the
         // event. A read that the API has not caught up on is one of these.
         namedPush = named
@@ -172,11 +173,9 @@ export function createChangeLogger(log: Logger): ChangeLogger {
 
   return {
     report(name, label, state = label) {
-      const isChange = lastLabel !== null && lastLabel !== label
-      const isNewState = lastState !== null && lastState !== state
-      lastLabel = label
+      const isChange = lastState !== null && lastState !== state
       lastState = state
-      const source = credit(state, isChange, isNewState)
+      const source = credit(state, isChange)
 
       if (isChange) {
         log.info(`${name}: ${label} (${sourceOf(source)})`)
@@ -186,7 +185,6 @@ export function createChangeLogger(log: Logger): ChangeLogger {
     },
 
     markReported(label) {
-      lastLabel = label
       lastState = label
     },
 

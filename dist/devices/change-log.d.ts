@@ -19,15 +19,16 @@ export declare const SOURCE_PLUGIN_POLL = "Plugin poll";
  * and a number that large would mislead more than it helps.
  */
 export declare const MAX_DELIVERY_MS: number;
-/** Reports readings that differ from the last one, and accepts silent updates. */
+/** Reports readings that change the tile, and accepts silent updates. */
 export interface ChangeLogger {
     /**
-     * Log this reading, at info if it differs from the previous one.
+     * Log this reading, at info if the tile state differs from the previous one.
      *
      * @param label The words for the reading, as the log shows them.
-     * @param state What the tile shows for the reading, which is what the states
-     *   a push names are matched against. Defaults to the label. A sensor's
-     *   label is Alarm.com's wording, which can differ for the same tile state.
+     * @param state What the tile shows for the reading. A change is a change to
+     *   this, and the states a push names are matched against it. Defaults to
+     *   the label. A sensor's label is Alarm.com's wording, which can change
+     *   while the tile stays the same.
      */
     report: (name: string, label: string, state?: string) => void;
     /**
@@ -60,7 +61,8 @@ export interface ChangeLogger {
      * only. The stream says only that the device changed, and the reads that
      * follow are what find the new state. Such an event leaves an earlier
      * event's states in place, so a change to one of them is still credited to
-     * the earlier event.
+     * the earlier event. That change is still the first change, so the later
+     * event accounts for nothing after it, and its delivery time is not shown.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
      * @param states The tile states the event describes, in order. Leave it out
@@ -77,8 +79,8 @@ export interface ChangeLogger {
  */
 export declare function measureDelivery(eventDateUtc: unknown, receivedAt: number): number | null;
 /**
- * Build a logger that reports a reading at info only when it differs from the
- * last one.
+ * Build a logger that reports a reading at info only when the tile state
+ * differs from the last one.
  *
  * Polling re-reads every device on every cycle, so logging each reading at info
  * would be thousands of identical lines a day. The first reading is debug too:
