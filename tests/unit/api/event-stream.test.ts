@@ -1153,8 +1153,8 @@ describe('EventStream', () => {
   /**
    * Alarm.com has closed the live socket, and its close event has not come
    * yet. That event reports the drop and starts the reconnect, so a refresh
-   * running meanwhile must neither close the socket, which removed that
-   * event's listener, nor report the drop itself.
+   * running meanwhile must not close the socket, which would remove that
+   * event's listener, and must not report the drop itself.
    */
   describe('a refresh while the live socket is closing', () => {
     let onReconnect: jest.Mock
@@ -1258,7 +1258,7 @@ describe('EventStream', () => {
       expect(messagesAt(log, 'debug').join('\n')).toContain('read ECONNRESET')
     })
 
-    // The new socket carries push, so nothing was lost and there is no drop to report.
+    // The refresh finished as the old socket closed, so push was off only until the new socket opened. That is a refresh, not a drop.
     it('takes the refresh socket as the live one when it opens while the old one closes', async () => {
       const live = await startOpen()
       await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)

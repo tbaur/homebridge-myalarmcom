@@ -243,11 +243,12 @@ export class EventStream {
    * Whether the live socket is closing: Alarm.com closed it, or it failed,
    * and its close event has not come yet.
    *
-   * `ws` always sends that event, within 30 seconds at most, and the event
-   * reports the drop and starts the reconnect. Until then a refresh must not
-   * close the socket, because that removes the event's listener: the drop
-   * went unlogged and the next socket passed for a routine refresh. Nor may a
-   * refresh report the drop itself, or the drop is reported twice.
+   * `ws` always sends that event: in most cases at once, and otherwise when
+   * its 30-second close timer runs out. The event reports the drop and starts
+   * the reconnect. Until then a refresh must not close the socket, because
+   * that would remove the event's listener: the drop would go unlogged, and
+   * the next socket would be logged as a routine refresh. Nor may a refresh
+   * report the drop itself, or the drop would be reported twice.
    */
   #isLiveSocketClosing(): boolean {
     return this.#socket?.readyState === WebSocket.CLOSING
@@ -756,8 +757,11 @@ export class EventStream {
           this.#scheduleRefreshRetry()
         }
       } else if (!this.#isStopped && !this.#isLiveSocketClosing()) {
-        // Live died during the cutover — drop path owns recovery. A live
-        // socket that is still closing reports the drop with its own close.
+        // Defensive: not reached today. A candidate opens only beside an open
+        // socket, and every path that ends the live socket ends the candidate
+        // first. Here the live socket is closing, and its own close reports
+        // the drop. Kept so that a future path that ends the live socket
+        // without ending the candidate still reconnects.
         this.#handleClose(code)
       }
       settle()
