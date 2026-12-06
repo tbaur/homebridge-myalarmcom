@@ -239,6 +239,20 @@ export class EventStream {
     return this.#socket?.readyState === WebSocket.OPEN
   }
 
+  /**
+   * Whether the live socket is closing: Alarm.com closed it, or it failed,
+   * and its close event has not come yet.
+   *
+   * `ws` always sends that event, within 30 seconds at most, and the event
+   * reports the drop and starts the reconnect. Until then a refresh must not
+   * close the socket, because that removes the event's listener: the drop
+   * went unlogged and the next socket passed for a routine refresh. Nor may a
+   * refresh report the drop itself, or the drop is reported twice.
+   */
+  #isLiveSocketClosing(): boolean {
+    return this.#socket?.readyState === WebSocket.CLOSING
+  }
+
   /** In-memory status for diagnostics; never touches the network. */
   getStatus(): EventStreamStatus {
     const isConnected = this.isConnected
@@ -440,6 +454,10 @@ export class EventStream {
 
   async #connect(): Promise<void> {
     if (this.#isStopped) {
+      return
+    }
+    if (this.#connectReason === 'refresh' && this.#isLiveSocketClosing()) {
+      this.#log.debug('WebSocket refresh skipped: the live socket is closing')
       return
     }
 
@@ -678,6 +696,12 @@ export class EventStream {
       }
       return
     }
+    if (ctx.isRefreshCandidate && ctx.isCandidateSocket() && this.#isLiveSocketClosing()) {
+      this.#log.debug('WebSocket refresh timed out while the live socket is closing')
+      this.#disposeCandidate()
+      settle()
+      return
+    }
     if (!ctx.isLiveSocket() && !ctx.isCandidateSocket()) {
       settle()
       return
@@ -731,8 +755,9 @@ export class EventStream {
           )
           this.#scheduleRefreshRetry()
         }
-      } else if (!this.#isStopped && !this.isConnected) {
-        // Live died during the cutover — drop path owns recovery.
+      } else if (!this.#isStopped && !this.#isLiveSocketClosing()) {
+        // Live died during the cutover — drop path owns recovery. A live
+        // socket that is still closing reports the drop with its own close.
         this.#handleClose(code)
       }
       settle()
@@ -751,7 +776,7 @@ export class EventStream {
 
   /**
    * Surface a transport failure, or keep it quiet when a refresh candidate
-   * fails while the live socket still carries traffic.
+   * fails while the live socket still decides the outcome.
    *
    * @param isFollowUp Another failure on this socket was already reported.
    * @param isNoAnswer No server answered. Only the first of a run is shown at
@@ -763,11 +788,7 @@ export class EventStream {
     isFollowUp: boolean,
     isNoAnswer: boolean,
   ): void {
-    if (!ctx.isCurrentGeneration()) {
-      return
-    }
-    if (ctx.isRefreshCandidate && ctx.isCandidateSocket() && this.isConnected) {
-      this.#log.debug(`WebSocket refresh failed (${message}); keeping the live socket`)
+    if (!ctx.isCurrentGeneration() || this.#logRefreshFailureQuietly(ctx, message)) {
       return
     }
     if (ctx.isLiveSocket() || ctx.isCandidateSocket()) {
@@ -777,6 +798,28 @@ export class EventStream {
         this.#logOutage('error', message)
       }
     }
+  }
+
+  /**
+   * Log a refresh candidate's failure at debug while the live socket decides
+   * the outcome, and say whether it did.
+   *
+   * While the live socket is open, push still arrives on it and the refresh is
+   * retried. While it is closing, its own close event reports the drop.
+   */
+  #logRefreshFailureQuietly(ctx: HandshakeContext, message: string): boolean {
+    if (!ctx.isRefreshCandidate || !ctx.isCandidateSocket()) {
+      return false
+    }
+    if (this.isConnected) {
+      this.#log.debug(`WebSocket refresh failed (${message}); keeping the live socket`)
+      return true
+    }
+    if (this.#isLiveSocketClosing()) {
+      this.#log.debug(`WebSocket refresh failed (${message}) while the live socket is closing`)
+      return true
+    }
+    return false
   }
 
   /**

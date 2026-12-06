@@ -41,6 +41,7 @@ jest.mock('ws', () => {
   class MockWebSocket extends NodeEventEmitter {
     static readonly CONNECTING = 0
     static readonly OPEN = 1
+    static readonly CLOSING = 2
     static readonly CLOSED = 3
     static readonly instances: MockWebSocket[] = []
 
@@ -86,6 +87,7 @@ interface MockSocket extends EventEmitter {
 const MockWebSocket = WebSocket as unknown as {
   CONNECTING: number
   OPEN: number
+  CLOSING: number
   CLOSED: number
   instances: MockSocket[]
 }
@@ -1149,6 +1151,132 @@ describe('EventStream', () => {
   })
 
   /**
+   * Alarm.com has closed the live socket, and its close event has not come
+   * yet. That event reports the drop and starts the reconnect, so a refresh
+   * running meanwhile must neither close the socket, which removed that
+   * event's listener, nor report the drop itself.
+   */
+  describe('a refresh while the live socket is closing', () => {
+    let onReconnect: jest.Mock
+
+    beforeEach(() => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      onReconnect = jest.fn()
+      stream = new EventStream({
+        log,
+        requestToken: requestToken,
+        onDeviceEvent: onDeviceEvent,
+        onUnavailable: onUnavailable,
+        onReconnect: onReconnect,
+      })
+    })
+
+    /** The info lines that report the drop and the reconnect after it. */
+    function outageLines(): string[] {
+      return messagesAt(log, 'info').filter((message) => message !== 'WebSocket authenticated and ready')
+    }
+
+    it('logs the drop and reconnects when the refresh starts as the socket closes', async () => {
+      const live = await startOpen()
+
+      live.readyState = MockWebSocket.CLOSING
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+      await openAfterReconnect(WEBSOCKET_RECONNECT_BASE_MS)
+
+      expect(outageLines()).toEqual([
+        'WebSocket closed: 1006 (connection dropped) after 3m 30s',
+        expect.stringMatching(/^WebSocket reconnecting in \d+s \(1\/5\)$/),
+      ])
+      expect(messagesAt(log, 'info').filter((message) => message === 'WebSocket authenticated and ready')).toHaveLength(2)
+      expect(onReconnect).toHaveBeenCalledTimes(1)
+      expect(messagesAt(log, 'debug')).not.toContain('WebSocket refreshed')
+    })
+
+    it('leaves the closing socket open for its close event', async () => {
+      const live = await startOpen()
+
+      live.readyState = MockWebSocket.CLOSING
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+
+      expect(live.closeCount).toBe(0)
+      expect(MockWebSocket.instances).toHaveLength(1)
+    })
+
+    // The refresh's own socket closing is not the drop; the live socket's close is.
+    it('logs the drop once when the refresh socket closes before the live socket does', async () => {
+      const live = await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const candidate = currentSocket()
+
+      live.readyState = MockWebSocket.CLOSING
+      candidate.readyState = MockWebSocket.CLOSED
+      candidate.emit('close', 1006)
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1000)
+
+      expect(outageLines()).toEqual([
+        'WebSocket closed normally by remote after 3m 30s',
+        expect.stringMatching(/^WebSocket reconnecting in \d+s \(1\/5\)$/),
+      ])
+    })
+
+    it('logs the drop, not a timeout, when the refresh times out while the socket closes', async () => {
+      const live = await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const candidate = currentSocket()
+
+      live.readyState = MockWebSocket.CLOSING
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_HANDSHAKE_TIMEOUT_MS)
+      expect(live.closeCount).toBe(0)
+      expect(candidate.closeCount).toBe(1)
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+
+      expect(messagesAt(log, 'error')).toEqual([])
+      expect(outageLines()).toEqual([
+        expect.stringMatching(/^WebSocket closed: 1006 \(connection dropped\) after 3m 4\ds$/),
+        expect.stringMatching(/^WebSocket reconnecting in \d+s \(1\/5\)$/),
+      ])
+    })
+
+    it('keeps an error on the refresh socket out of the outage lines', async () => {
+      const live = await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const candidate = currentSocket()
+
+      live.readyState = MockWebSocket.CLOSING
+      candidate.emit('error', new Error('read ECONNRESET'))
+
+      expect(messagesAt(log, 'error')).toEqual([])
+      expect(messagesAt(log, 'debug').join('\n')).toContain('read ECONNRESET')
+    })
+
+    // The new socket carries push, so nothing was lost and there is no drop to report.
+    it('takes the refresh socket as the live one when it opens while the old one closes', async () => {
+      const live = await startOpen()
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
+      await flushConnect()
+      const candidate = currentSocket()
+
+      live.readyState = MockWebSocket.CLOSING
+      candidate.readyState = MockWebSocket.OPEN
+      candidate.emit('open')
+
+      expect(stream.isConnected).toBe(true)
+      expect(outageLines()).toEqual([])
+      expect(onReconnect).not.toHaveBeenCalled()
+      expect(messagesAt(log, 'debug')).toContain('WebSocket refreshed')
+    })
+  })
+
+  /**
    * Some of Alarm.com's WebSocket servers intermittently leave a new connection
    * unanswered. Nothing reached a server then, so the plugin retries within
    * seconds and reuses the token it never presented. A server that answered
@@ -1247,16 +1375,24 @@ describe('EventStream', () => {
       expect(messagesAt(log, 'warn')).toEqual(['WebSocket token expired: reconnecting'])
     })
 
-    // A refresh whose live socket is closing becomes a drop, and the drop's first failure is shown.
-    it('shows the first unanswered connection of a drop that began as a refresh', async () => {
+    // A drop while a refresh retries belongs to the drop path, and the drop's first failure is shown.
+    it('shows the first unanswered connection of a drop that came while a refresh retried', async () => {
       jest.spyOn(Math, 'random').mockReturnValue(0)
       const live = await startOpen()
       await jest.advanceTimersByTimeAsync(WEBSOCKET_REFRESH_INTERVAL_MS)
       await flushConnect()
       noAnswer(currentSocket())
 
-      live.readyState = 2
-      noAnswer(await nextQuickRetry())
+      // The retry leaves the closing socket to its own close event.
+      live.readyState = MockWebSocket.CLOSING
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS)
+      await flushConnect()
+      expect(MockWebSocket.instances).toHaveLength(2)
+      live.readyState = MockWebSocket.CLOSED
+      live.emit('close', 1006)
+      await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+      await flushConnect()
+      noAnswer(currentSocket())
 
       expect(messagesAt(log, 'error')).toEqual(['WebSocket error: no answer from 192.0.2.10 in 3s'])
     })
