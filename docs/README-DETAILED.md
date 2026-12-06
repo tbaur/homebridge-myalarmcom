@@ -60,8 +60,8 @@ Zone One: Closed (Plugin poll)
 Alarm Panel: Armed Stay (HomeKit | 18.4s, accepted)
 ```
 
-- `Alarm.com`: Alarm.com pushed the change over the WebSocket, or it is the first change a read found within a minute of a push. A door that opens and shuts again within a second or two sends one event for both, so its close is labelled `Alarm.com` too. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival, shown on the first change only. It is left out when that time is missing, negative or over a minute.
-- `Plugin poll`: a regular read found the change, with no push before it.
+- `Alarm.com`: Alarm.com pushed the change over the WebSocket. A push for a contact sensor says whether the door opened or closed, so only a change to that state is labelled `Alarm.com`. A door that opens and shuts again within a second or two sends one event for both, so its close is labelled `Alarm.com` too. Other pushes say only that the device changed, so the first change a read finds within a minute of one is labelled `Alarm.com`. `Delivery` is the time from Alarm.com's timestamp on the event to its arrival, shown on the first change only. It is left out when that time is missing, negative or over a minute.
+- `Plugin poll`: a read found the change, and no push accounts for it.
 - `HomeKit`: an arm or disarm sent from HomeKit. The time runs from sending the request to Alarm.com accepting it. Accepted is not confirmed: the reads that follow show what the panel did.
 
 **Devices added or removed at the panel** are picked up by an hourly check, with no restart needed. One device that disappears is removed at once. If several disappear at once, the plugin keeps their tiles until a later check, normally the next hourly one, agrees. That is more often an incomplete reply from Alarm.com than a real removal. Meanwhile they show "No Response" once their last reading is too old.

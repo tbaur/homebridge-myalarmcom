@@ -11,9 +11,9 @@
 import { MS_PER_SECOND, PUSH_CONFIRM_WINDOW_MS } from '../settings'
 import type { Logger } from '../utils/logger'
 
-/** A change Alarm.com pushed over the WebSocket, or that a read made soon after one found. */
+/** A change that a push event from Alarm.com accounts for. */
 export const SOURCE_ALARM_COM = 'Alarm.com'
-/** A change found by a read with no push event before it. */
+/** A change found by a read that no push event accounts for. */
 export const SOURCE_PLUGIN_POLL = 'Plugin poll'
 
 /**
@@ -40,30 +40,68 @@ export interface ChangeLogger {
   /**
    * Note that Alarm.com pushed an event for this device.
    *
-   * The first change reported within {@link PUSH_CONFIRM_WINDOW_MS} of it is
-   * labelled as Alarm.com's rather than the poll's. The stream only says that
-   * a device changed, and the reads that follow are what find the new state,
-   * so the first change they find speaks for the event. Later changes were not
-   * pushed, and showing the event's delivery time on them would mislead.
+   * Changes reported after it are labelled as Alarm.com's rather than the
+   * poll's, for as long as the event can account for them and for at most
+   * {@link PUSH_CONFIRM_WINDOW_MS}. Only the first state that the event
+   * accounts for carries the delivery time. Any later ones are shown after
+   * the event arrived, not when it arrived.
    *
-   * An event can describe more than one change: an open-and-closed event says
-   * the door opened and shut again. Each change it describes is labelled as
-   * Alarm.com's, but only the first carries the delivery time. The rest are
-   * shown later, not when the event arrived.
+   * When the event names the states it describes, it accounts for readings of
+   * those states, in order. An open-and-closed event names `Open` then
+   * `Closed`. A state that is already showing counts as seen, so a push for a
+   * door that is already open has nothing left to label. A change to a state
+   * that the event did not name was not pushed, and the event accounts for
+   * nothing after it.
+   *
+   * When the event does not name its states, it accounts for the first change
+   * only. The stream says only that the device changed, and the reads that
+   * follow are what find the new state.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-   * @param changeCount How many changes the event describes.
+   * @param states The labels of the states the event describes, in order.
+   *   Leave it out when the event does not say.
    */
-  notePush: (deliveryMs: number | null, changeCount?: number) => void
+  notePush: (deliveryMs: number | null, states?: readonly string[]) => void
 }
 
 /** A push event that can still account for changes. */
 interface PendingPush {
   at: number
-  /** Shown on the first change only. */
+  /** Shown on the first state that the event accounts for, and no other. */
   deliveryMs: number | null
-  /** How many more changes it accounts for. */
-  changesLeft: number
+  /**
+   * The states the event describes that no reading has shown yet, in order,
+   * or `null` when the event does not name them.
+   */
+  statesLeft: readonly string[] | null
+}
+
+/** What one reading does to the push before it. */
+interface Settled {
+  /** The push that the reading is credited to, or `null` for the poll. */
+  source: PendingPush | null
+  /** The push after the reading, or `null` once it accounts for nothing more. */
+  next: PendingPush | null
+}
+
+/** Credit one reading to the push before it, if the push accounts for it. */
+function settle(push: PendingPush | null, label: string, isChange: boolean): Settled {
+  if (push === null) {
+    return { source: null, next: null }
+  }
+  if (push.statesLeft === null) {
+    return { source: push, next: isChange ? null : push }
+  }
+  const index = push.statesLeft.indexOf(label)
+  if (index === -1) {
+    return { source: null, next: isChange ? null : push }
+  }
+  // This state has been seen, and so has any state the event named before it.
+  const statesLeft = push.statesLeft.slice(index + 1)
+  return {
+    source: push,
+    next: statesLeft.length > 0 ? { at: push.at, deliveryMs: null, statesLeft } : null,
+  }
 }
 
 /**
@@ -103,7 +141,7 @@ export function createChangeLogger(log: Logger): ChangeLogger {
   let lastLabel: string | null = null
   let lastPush: PendingPush | null = null
 
-  /** The push that can still account for a change: one inside the window. */
+  /** The push that can still account for a reading: one inside the window. */
   const activePush = (): PendingPush | null =>
     lastPush !== null && Date.now() - lastPush.at <= PUSH_CONFIRM_WINDOW_MS ? lastPush : null
 
@@ -120,16 +158,13 @@ export function createChangeLogger(log: Logger): ChangeLogger {
     report(name, label) {
       const isChange = lastLabel !== null && lastLabel !== label
       lastLabel = label
+      const { source, next } = settle(activePush(), label, isChange)
+      lastPush = next
 
       if (isChange) {
-        const push = activePush()
-        log.info(`${name}: ${label} (${sourceOf(push)})`)
-        // A push accounts for as many changes as its event describes.
-        lastPush = push !== null && push.changesLeft > 1
-          ? { at: push.at, deliveryMs: null, changesLeft: push.changesLeft - 1 }
-          : null
+        log.info(`${name}: ${label} (${sourceOf(source)})`)
       } else if (log.isDebugEnabled) {
-        log.debug(`${name}: ${label} (${sourceOf(activePush())})`)
+        log.debug(`${name}: ${label} (${sourceOf(source)})`)
       }
     },
 
@@ -137,8 +172,8 @@ export function createChangeLogger(log: Logger): ChangeLogger {
       lastLabel = label
     },
 
-    notePush(deliveryMs, changeCount = 1) {
-      lastPush = { at: Date.now(), deliveryMs, changesLeft: changeCount }
+    notePush(deliveryMs, states) {
+      lastPush = { at: Date.now(), deliveryMs, statesLeft: states ?? null }
     },
   }
 }

@@ -4,9 +4,11 @@
  * Licensed under the Apache License, Version 2.0
  * See LICENSE file for full license text
  *
- * Change lines name where a change came from. The first change a read finds
- * soon after a push event speaks for the event, because the stream only says
- * that a device changed and the read is what finds the new state.
+ * Change lines name where a change came from. A push event that names the
+ * states it describes accounts for readings of those states. One that names
+ * none accounts for the first change a read finds soon after it, because the
+ * stream only says that a device changed and the read is what finds the new
+ * state.
  */
 
 import { createChangeLogger, measureDelivery } from '../../../src/devices/change-log'
@@ -70,7 +72,7 @@ describe('createChangeLogger', () => {
   })
 
   // A later change inside the window was not pushed, and the event's delivery time is not its own.
-  it('credits a push with one change only', () => {
+  it('credits a push that does not name its states with one change only', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Idle')
 
@@ -86,11 +88,11 @@ describe('createChangeLogger', () => {
   })
 
   // An open-and-closed event says the door shut again; the read that confirms it is not news from a poll.
-  it('credits an event that describes two changes with both, and its delivery time with the first', () => {
+  it('credits an event that names two states with both, and its delivery time with the first', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Closed')
 
-    changes.notePush(820, 2)
+    changes.notePush(820, ['Open', 'Closed'])
     changes.report('Zone One', 'Open')
     jest.advanceTimersByTime(1_000)
     changes.report('Zone One', 'Closed')
@@ -103,11 +105,11 @@ describe('createChangeLogger', () => {
     ])
   })
 
-  it('counts the window for every change from the event, not from the change before', () => {
+  it('counts the window for every state from the event, not from the change before', () => {
     const changes = createChangeLogger(log)
     changes.report('Zone One', 'Closed')
 
-    changes.notePush(820, 2)
+    changes.notePush(820, ['Open', 'Closed'])
     jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS - 1)
     changes.report('Zone One', 'Open')
     jest.advanceTimersByTime(2)
@@ -117,6 +119,120 @@ describe('createChangeLogger', () => {
       'Zone One: Open (Alarm.com | Delivery: 820ms)',
       'Zone One: Closed (Plugin poll)',
     ])
+  })
+
+  // A push for a door that already shows open changed nothing, so it has nothing to label later.
+  it('credits nothing to an event whose state was already showing', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Open')
+
+    changes.notePush(820, ['Open'])
+    changes.report('Zone One', 'Open')
+    jest.advanceTimersByTime(1_000)
+    changes.report('Zone One', 'Closed')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Closed (Plugin poll)'])
+    expect(messagesAt(log, 'debug')).toEqual([
+      'Zone One: Open (Plugin poll)',
+      'Zone One: Open (Alarm.com | Delivery: 820ms)',
+    ])
+  })
+
+  it('credits the close of an open-and-closed event when the door already showed open, without the delivery time', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Open')
+
+    changes.notePush(820, ['Open', 'Closed'])
+    changes.report('Zone One', 'Open')
+    jest.advanceTimersByTime(1_000)
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Closed (Alarm.com)',
+      'Zone One: Open (Plugin poll)',
+    ])
+  })
+
+  // The first reading after the event can already show where the event ended.
+  it('credits nothing more once the event\'s last state is showing', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820, ['Open', 'Closed'])
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Plugin poll)'])
+  })
+
+  // A sensor whose state could not be shown at the event goes straight to the read.
+  it('credits a change to a later state the event named, and nothing after it', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Open')
+
+    changes.notePush(820, ['Open', 'Closed'])
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Closed (Alarm.com | Delivery: 820ms)',
+      'Zone One: Open (Plugin poll)',
+    ])
+  })
+
+  // A change the event did not describe was not pushed, and the event cannot speak for what follows it.
+  it('ends the credit at a change to a state the event did not name', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Open')
+
+    changes.notePush(820, ['Open'])
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual([
+      'Zone One: Closed (Plugin poll)',
+      'Zone One: Open (Plugin poll)',
+    ])
+  })
+
+  // A read that the API has not caught up on yet says nothing about the event.
+  it('keeps the credit through a reading that is not a change and not a state the event named', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820, ['Open'])
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Alarm.com | Delivery: 820ms)'])
+    expect(messagesAt(log, 'debug')).toEqual([
+      'Zone One: Closed (Plugin poll)',
+      'Zone One: Closed (Plugin poll)',
+    ])
+  })
+
+  it('goes back to the poll once an event that names its states is older than the window', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820, ['Open'])
+    jest.advanceTimersByTime(PUSH_CONFIRM_WINDOW_MS + 1)
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Plugin poll)'])
+  })
+
+  // The stream said only that the device changed, so a reading with no change leaves it waiting.
+  it('keeps the credit of an event that does not name its states until a change', () => {
+    const changes = createChangeLogger(log)
+    changes.report('Zone One', 'Closed')
+
+    changes.notePush(820)
+    changes.report('Zone One', 'Closed')
+    changes.report('Zone One', 'Open')
+
+    expect(messagesAt(log, 'info')).toEqual(['Zone One: Open (Alarm.com | Delivery: 820ms)'])
   })
 
   it('goes back to the poll once the push is older than the window', () => {

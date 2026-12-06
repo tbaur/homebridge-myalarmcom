@@ -454,6 +454,46 @@ describe('platform collaborator callbacks', () => {
       ])
     })
 
+    // The push changed nothing, so it has nothing to label the open that a read finds next.
+    it('names the poll for a change found after a push for the state already showing', async () => {
+      const platform = await launch()
+      const withFrontDoorOpen = sensorsFixture.data.map((sensor) => sensor.id === '1234567-1'
+        ? { ...sensor, attributes: { ...sensor.attributes, state: 2, openClosedStatus: 3 } }
+        : sensor)
+      let isOpen = false
+      nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true)
+        .reply(200, (request: Request) => replyWithRequested(isOpen ? withFrontDoorOpen : sensorsFixture.data)(request))
+      log.debugMessages.length = 0
+
+      // The fixture has the door closed already.
+      capturedStreamOptions!.onDeviceEvent!('1234567-1', {
+        EventDateUtc: '2026-07-29T02:05:00.000Z',
+        UnitId: 1234567,
+        DeviceId: 1,
+        EventType: ContactEventType.CLOSED,
+        EventValue: 0,
+        CorrelatedId: null,
+        QstringForExtraData: null,
+        DeviceType: 1,
+      })
+      // One line for the push and one for the read that agrees with it.
+      await waitFor(
+        () => log.debugMessages.filter((message) => message.startsWith('Front Door: Closed (')).length >= 2,
+        { description: 'the read that confirms the close' },
+      )
+
+      isOpen = true
+      platform.requestDeviceRefresh('1234567-1')
+      await waitFor(
+        () => log.infoMessages.some((message) => message.startsWith('Front Door: Open')),
+        { description: 'the read that finds the door open' },
+      )
+
+      expect(log.infoMessages.filter((message) => message.startsWith('Front Door: '))).toEqual([
+        'Front Door: Open (Plugin poll)',
+      ])
+    })
+
     it('does not add a second recovery line, which the stream already reports', async () => {
       await launch()
       log.warnings.length = 0

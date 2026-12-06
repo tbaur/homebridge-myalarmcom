@@ -13,6 +13,7 @@ import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { SensorAccessory, type SensorAccessoryContext } from '../../../src/devices/sensor'
 import { PUSH_CONFIRM_WINDOW_MS, PUSH_SETTLE_GRACE_MS, TRANSIENT_HINT_RESET_MS } from '../../../src/settings'
 import type { Resource, SensorAttributes } from '../../../src/types/alarm'
+import type { ImmediateStateHint } from '../../../src/types/events'
 import type { SensorServiceKind } from '../../../src/utils/mappers'
 import {
   characteristicValue,
@@ -25,6 +26,11 @@ import sensorsFixture from '../../fixtures/sensors.json'
 import { fixtureAt } from '../../helpers/fixtures'
 
 const sensors = sensorsFixture.data as unknown as Resource<SensorAttributes>[]
+
+/** The states that decoded contact events describe, as the platform passes them. */
+const OPENED: ImmediateStateHint = { isTriggered: true, isTransient: false }
+const CLOSED: ImmediateStateHint = { isTriggered: false, isTransient: false }
+const OPENED_AND_CLOSED: ImmediateStateHint = { isTriggered: true, isTransient: true }
 
 function sensorNamed(description: string): Resource<SensorAttributes> {
   const match = sensors.find((sensor) => sensor.attributes.description === description)
@@ -432,7 +438,7 @@ describe('SensorAccessory', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.update(withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 }))
 
-      accessory.notePush(820)
+      accessory.notePush(820, OPENED)
       accessory.applyImmediateState(true)
 
       expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com | Delivery: 820ms)'])
@@ -442,10 +448,22 @@ describe('SensorAccessory', () => {
       const accessory = mount(sensorNamed('Front Door'), 'contact')
       accessory.update(withAttributes(sensorNamed('Front Door'), { state: 1, openClosedStatus: 2 }))
 
-      accessory.notePush(null)
+      accessory.notePush(null, OPENED)
       accessory.applyImmediateState(true)
 
       expect(messagesAt(log, 'info')).toEqual(['Front Door: Open (Alarm.com)'])
+    })
+
+    // The push changed nothing, so the close that a read finds next was not pushed.
+    it('names the poll for a change a read finds after a push for the state already showing', () => {
+      const accessory = mount(sensorNamed('Front Door'), 'contact')
+      accessory.update(withAttributes(sensorNamed('Front Door'), { state: 2, openClosedStatus: 3 }))
+
+      accessory.notePush(820, OPENED)
+      accessory.applyImmediateState(true)
+      accessory.update(sensorNamed('Front Door'))
+
+      expect(messagesAt(log, 'info')).toEqual(['Front Door: Closed (Plugin poll)'])
     })
   })
 
@@ -614,7 +632,7 @@ describe('SensorAccessory', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
 
-        accessory.notePush(null)
+        accessory.notePush(null, CLOSED)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
@@ -626,7 +644,7 @@ describe('SensorAccessory', () => {
       it('confirms the pushed state once a read agrees', () => {
         const accessory = mount(door, 'contact')
         accessory.update(open)
-        accessory.notePush(null)
+        accessory.notePush(null, CLOSED)
         accessory.applyImmediateState(false)
         accessory.update(open)
 
@@ -841,7 +859,7 @@ describe('SensorAccessory', () => {
         const accessory = mount(sensorNamed('Front Door'), 'contact')
         accessory.update(sensorNamed('Front Door'))
 
-        accessory.notePush(820, 2)
+        accessory.notePush(820, OPENED_AND_CLOSED)
         accessory.applyImmediateState(true, true)
         jest.advanceTimersByTime(1_000)
         accessory.update(sensorNamed('Front Door'))
@@ -856,13 +874,32 @@ describe('SensorAccessory', () => {
         const accessory = mount(sensorNamed('Front Door'), 'contact')
         accessory.update(sensorNamed('Front Door'))
 
-        accessory.notePush(820, 2)
+        accessory.notePush(820, OPENED_AND_CLOSED)
         accessory.applyImmediateState(true, true)
         jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
 
         expect(messagesAt(log, 'info')).toEqual([
           'Front Door: Open (Alarm.com | Delivery: 820ms)',
           'Front Door: Closed (Alarm.com)',
+        ])
+      })
+
+      // The open was already showing, so the event accounts for the close and nothing after it.
+      it('names Alarm.com for the close alone when the door already showed open', () => {
+        const door = sensorNamed('Front Door')
+        const open = withAttributes(door, { state: 2, openClosedStatus: 3 })
+        const accessory = mount(door, 'contact')
+        accessory.update(open)
+
+        accessory.notePush(820, OPENED_AND_CLOSED)
+        accessory.applyImmediateState(true, true)
+        jest.advanceTimersByTime(TRANSIENT_HINT_RESET_MS)
+        accessory.update(door)
+        accessory.update(open)
+
+        expect(messagesAt(log, 'info')).toEqual([
+          'Front Door: Closed (Alarm.com)',
+          'Front Door: Open (Plugin poll)',
         ])
       })
     })

@@ -13,9 +13,9 @@ exports.MAX_DELIVERY_MS = exports.SOURCE_PLUGIN_POLL = exports.SOURCE_ALARM_COM 
 exports.measureDelivery = measureDelivery;
 exports.createChangeLogger = createChangeLogger;
 const settings_1 = require("../settings");
-/** A change Alarm.com pushed over the WebSocket, or that a read made soon after one found. */
+/** A change that a push event from Alarm.com accounts for. */
 exports.SOURCE_ALARM_COM = 'Alarm.com';
-/** A change found by a read with no push event before it. */
+/** A change found by a read that no push event accounts for. */
 exports.SOURCE_PLUGIN_POLL = 'Plugin poll';
 /**
  * The longest delivery time worth showing.
@@ -24,6 +24,25 @@ exports.SOURCE_PLUGIN_POLL = 'Plugin poll';
  * and a number that large would mislead more than it helps.
  */
 exports.MAX_DELIVERY_MS = 60 * settings_1.MS_PER_SECOND;
+/** Credit one reading to the push before it, if the push accounts for it. */
+function settle(push, label, isChange) {
+    if (push === null) {
+        return { source: null, next: null };
+    }
+    if (push.statesLeft === null) {
+        return { source: push, next: isChange ? null : push };
+    }
+    const index = push.statesLeft.indexOf(label);
+    if (index === -1) {
+        return { source: null, next: isChange ? null : push };
+    }
+    // This state has been seen, and so has any state the event named before it.
+    const statesLeft = push.statesLeft.slice(index + 1);
+    return {
+        source: push,
+        next: statesLeft.length > 0 ? { at: push.at, deliveryMs: null, statesLeft } : null,
+    };
+}
 /**
  * How long a pushed event took to arrive, from Alarm.com's own timestamp.
  *
@@ -59,7 +78,7 @@ function measureDelivery(eventDateUtc, receivedAt) {
 function createChangeLogger(log) {
     let lastLabel = null;
     let lastPush = null;
-    /** The push that can still account for a change: one inside the window. */
+    /** The push that can still account for a reading: one inside the window. */
     const activePush = () => lastPush !== null && Date.now() - lastPush.at <= settings_1.PUSH_CONFIRM_WINDOW_MS ? lastPush : null;
     const sourceOf = (push) => {
         if (push === null) {
@@ -73,23 +92,20 @@ function createChangeLogger(log) {
         report(name, label) {
             const isChange = lastLabel !== null && lastLabel !== label;
             lastLabel = label;
+            const { source, next } = settle(activePush(), label, isChange);
+            lastPush = next;
             if (isChange) {
-                const push = activePush();
-                log.info(`${name}: ${label} (${sourceOf(push)})`);
-                // A push accounts for as many changes as its event describes.
-                lastPush = push !== null && push.changesLeft > 1
-                    ? { at: push.at, deliveryMs: null, changesLeft: push.changesLeft - 1 }
-                    : null;
+                log.info(`${name}: ${label} (${sourceOf(source)})`);
             }
             else if (log.isDebugEnabled) {
-                log.debug(`${name}: ${label} (${sourceOf(activePush())})`);
+                log.debug(`${name}: ${label} (${sourceOf(source)})`);
             }
         },
         markReported(label) {
             lastLabel = label;
         },
-        notePush(deliveryMs, changeCount = 1) {
-            lastPush = { at: Date.now(), deliveryMs, changesLeft: changeCount };
+        notePush(deliveryMs, states) {
+            lastPush = { at: Date.now(), deliveryMs, statesLeft: states ?? null };
         },
     };
 }

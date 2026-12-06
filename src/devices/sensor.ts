@@ -19,6 +19,7 @@ import {
   TRANSIENT_HINT_RESET_MS,
 } from '../settings'
 import type { Resource, SensorAttributes, SensorServiceKind } from '../types/alarm'
+import type { ImmediateStateHint } from '../types/events'
 import type { Logger } from '../utils/logger'
 import {
   toCharacteristicValue,
@@ -203,11 +204,20 @@ export class SensorAccessory {
    * that follow name it as the source.
    *
    * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-   * @param changeCount How many changes the event describes: two for an
-   *   open-and-closed event, whose close is shown after its open.
+   * @param hint The states the event describes, when it was decoded. They are
+   *   the states {@link applyImmediateState} shows for it, so only those name
+   *   the push. Leave it out when the event was not decoded.
    */
-  notePush(deliveryMs: number | null, changeCount = 1): void {
-    this.#logChange.notePush(deliveryMs, changeCount)
+  notePush(deliveryMs: number | null, hint?: ImmediateStateHint): void {
+    const label = (isTriggered: boolean): string => toImmediateSensorLabel(this.#kind, isTriggered)
+    let states: readonly string[] | undefined
+    if (hint !== undefined) {
+      // An open-and-closed event shows "open", then the door shut again.
+      states = hint.isTransient && hint.isTriggered
+        ? [label(true), label(false)]
+        : [label(hint.isTriggered)]
+    }
+    this.#logChange.notePush(deliveryMs, states)
   }
 
   /**

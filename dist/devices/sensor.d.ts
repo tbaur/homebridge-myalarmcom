@@ -12,6 +12,7 @@
  */
 import type { PlatformAccessory } from 'homebridge';
 import type { Resource, SensorAttributes, SensorServiceKind } from '../types/alarm';
+import type { ImmediateStateHint } from '../types/events';
 import type { Logger } from '../utils/logger';
 import type { MyAlarmComPlatform } from '../platform';
 /** What the platform stores on a sensor accessory between restarts. */
@@ -76,10 +77,11 @@ export declare class SensorAccessory {
      * that follow name it as the source.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-     * @param changeCount How many changes the event describes: two for an
-     *   open-and-closed event, whose close is shown after its open.
+     * @param hint The states the event describes, when it was decoded. They are
+     *   the states {@link applyImmediateState} shows for it, so only those name
+     *   the push. Leave it out when the event was not decoded.
      */
-    notePush(deliveryMs: number | null, changeCount?: number): void;
+    notePush(deliveryMs: number | null, hint?: ImmediateStateHint): void;
     /**
      * Latest reading, or null before the first one and while the latest reading
      * cannot be interpreted.

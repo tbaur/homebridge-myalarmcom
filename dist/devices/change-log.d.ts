@@ -8,9 +8,9 @@
  * the source each change line names.
  */
 import type { Logger } from '../utils/logger';
-/** A change Alarm.com pushed over the WebSocket, or that a read made soon after one found. */
+/** A change that a push event from Alarm.com accounts for. */
 export declare const SOURCE_ALARM_COM = "Alarm.com";
-/** A change found by a read with no push event before it. */
+/** A change found by a read that no push event accounts for. */
 export declare const SOURCE_PLUGIN_POLL = "Plugin poll";
 /**
  * The longest delivery time worth showing.
@@ -35,21 +35,28 @@ export interface ChangeLogger {
     /**
      * Note that Alarm.com pushed an event for this device.
      *
-     * The first change reported within {@link PUSH_CONFIRM_WINDOW_MS} of it is
-     * labelled as Alarm.com's rather than the poll's. The stream only says that
-     * a device changed, and the reads that follow are what find the new state,
-     * so the first change they find speaks for the event. Later changes were not
-     * pushed, and showing the event's delivery time on them would mislead.
+     * Changes reported after it are labelled as Alarm.com's rather than the
+     * poll's, for as long as the event can account for them and for at most
+     * {@link PUSH_CONFIRM_WINDOW_MS}. Only the first state that the event
+     * accounts for carries the delivery time. Any later ones are shown after
+     * the event arrived, not when it arrived.
      *
-     * An event can describe more than one change: an open-and-closed event says
-     * the door opened and shut again. Each change it describes is labelled as
-     * Alarm.com's, but only the first carries the delivery time. The rest are
-     * shown later, not when the event arrived.
+     * When the event names the states it describes, it accounts for readings of
+     * those states, in order. An open-and-closed event names `Open` then
+     * `Closed`. A state that is already showing counts as seen, so a push for a
+     * door that is already open has nothing left to label. A change to a state
+     * that the event did not name was not pushed, and the event accounts for
+     * nothing after it.
+     *
+     * When the event does not name its states, it accounts for the first change
+     * only. The stream says only that the device changed, and the reads that
+     * follow are what find the new state.
      *
      * @param deliveryMs How long the event took to arrive, or `null` to leave it out.
-     * @param changeCount How many changes the event describes.
+     * @param states The labels of the states the event describes, in order.
+     *   Leave it out when the event does not say.
      */
-    notePush: (deliveryMs: number | null, changeCount?: number) => void;
+    notePush: (deliveryMs: number | null, states?: readonly string[]) => void;
 }
 /**
  * How long a pushed event took to arrive, from Alarm.com's own timestamp.
