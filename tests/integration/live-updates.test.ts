@@ -376,6 +376,37 @@ describe('staying up to date after discovery', () => {
     expect(log.infoMessages.filter((message) => message.startsWith('Front Door:'))).toEqual(['Front Door: Open (Alarm.com)'])
   })
 
+  /**
+   * The follow-up reads are timed from the push so that one lands just after
+   * the window ends and decides. Restarting them at a bypass frame pushed that
+   * read past the grace, so an older read that had not caught up decided.
+   */
+  it('keeps the follow-up reads timed from the push through a bypass frame', async () => {
+    mockPushWindowMs = 5_000
+    mockSettleGraceMs = 1_500
+    mockFollowUpDelaysMs = [1_000, 1_000, 3_000]
+    await launch()
+    await waitForSocket()
+    const { CONTACT_NOT_DETECTED } = api.hap.Characteristic.ContactSensorState
+
+    pushEvent(DOOR_OPENED)
+    const pushedAt = Date.now()
+    // Alarm.com catches up as the window ends, before the read sent then.
+    setTimeout(() => {
+      sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+    }, mockPushWindowMs)
+    // The read after the push, then the first follow-up read, both still say closed.
+    await waitFor(() => targetedReadsOf(FRONT_DOOR).length >= 2, { description: 'the first follow-up read', timeoutMs: 5_000 })
+    pushEvent({ ...DOOR_OPENED, EventType: SensorBypassEventType.BYPASSED })
+    await waitFor(
+      () => Date.now() - pushedAt > mockPushWindowMs + mockSettleGraceMs + 300,
+      { description: 'the grace to pass', timeoutMs: 9_000 },
+    )
+
+    expect(contactStateOf('Front Door')).toBe(CONTACT_NOT_DETECTED)
+    expect(log.warnings.filter((message) => message.includes('still reports'))).toEqual([])
+  }, 15_000)
+
   // The disarm clears the bypass, which again changes no state.
   it('keeps a pushed close through a cleared-bypass frame while reads have not caught up', async () => {
     mockFollowUpDelaysMs = Array.from({ length: 20 }, () => 400)
