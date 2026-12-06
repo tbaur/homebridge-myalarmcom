@@ -208,6 +208,8 @@ Check that endpoint before appending the token to it. It is chosen by the server
 
 The plugin therefore fetches a fresh token and re-establishes the connection every ~3.5 minutes rather than waiting to be disconnected, with *subtractive* jitter so the refresh always lands before the expiry rather than sometimes after it. The cutover is **make-before-break**: the live socket stays up until the new handshake completes, and a hung upgrade abandons only the candidate and retries quietly. Disposing the live socket before the handshake used to turn a routine refresh into a real outage whenever Alarm.com was slow to accept the upgrade. Failed refreshes are retried with growing waits, and once the live socket's token is five minutes old, the socket is treated as dropped, because by then it receives nothing. Both the refresh and this expiry are timed from when the token arrived, which can be a few seconds before the socket opened.
 
+A refresh can also meet a live socket that is closing: Alarm.com has closed it, and its close event has not come yet. `ws` always sends that event: in most cases at once, and otherwise when its 30-second close timer runs out. That event reports the drop and starts the reconnect. So a refresh that starts then, or whose new socket fails then, leaves the closing socket alone and reports nothing itself. Closing it from the refresh removed the event's listener, so the drop was never logged and the next socket was logged as a routine refresh. If the refresh's new socket opens before the close event comes, it takes over as on any refresh, and no drop is reported: push was off only from Alarm.com's close until the new socket opened.
+
 ### Do not encode the token
 
 **Verified, and it fails in a way that points at the wrong cause.**
