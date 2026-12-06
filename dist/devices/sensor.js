@@ -143,8 +143,8 @@ class SensorAccessory {
     /**
      * Stop waiting for a read that agrees with the last push event, so the next
      * read decides. Called when a later frame for this sensor could not be
-     * decoded: the state may have changed again, and holding the old event would
-     * hide it.
+     * decoded, other than a bypass frame: the state may have changed again, and
+     * holding the old event would hide it.
      */
     dropPushedState() {
         this.#endPush();

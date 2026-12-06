@@ -302,4 +302,6 @@ Sustained changes never depended on this: a door left open reports `Open` on the
 
 So a pushed contact state is not undone by a read that disagrees with it for up to a minute. The plugin reads the contact again about 2, 5, 10, 20, 40 and 60 seconds after the event, and stops as soon as a read agrees. The read sent as the minute ends decides: if it still disagrees, it wins and the plugin logs a warning. If that read never arrives or is slow, the latest read is shown 15 seconds later instead. A later frame for that contact that cannot be decoded ends the wait at once, so the next read decides. Letting the first read win showed a door that had just shut as open until the next poll.
 
+A bypass frame (`13` or `35`) changes no state, so it neither ends the wait nor restarts the reads. They stay timed from the push, so the read sent as the minute ends still decides. Ending the wait let an arm-stay that bypassed a just-opened window show the window as closed until the next poll.
+
 `QstringForExtraData` can contain account detail and is never logged raw.

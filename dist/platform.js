@@ -803,17 +803,25 @@ class MyAlarmComPlatform {
      * passed, so an immediate value that turns out to be wrong cannot persist.
      */
     #handleDeviceEvent(deviceId, event) {
+        // A bypass changes no state: an arm-stay bypasses an open window and the
+        // window stays open. So it labels no change, and it leaves an earlier push
+        // and that push's follow-up reads as they were. Ending the push let a read
+        // that had not caught up show an open window as closed until the next
+        // poll. Restarting the reads did the same by moving the read that lands
+        // just after the window past the grace.
+        if ((0, events_1.isBypassEvent)(event)) {
+            this.#diagnostics.externalChange();
+            this.requestDeviceRefresh(deviceId);
+            return;
+        }
         const sensor = this.#sensors.get(deviceId);
         const hint = (0, events_1.readSensorEventHint)(event, sensor?.kind);
         // Before the state is applied, so the change line it logs names the push.
         // A decoded event names only the states it describes, so the push cannot
-        // label a change that it did not describe. A bypass changes no state, so
-        // it has no change to account for.
-        if (!(0, events_1.isBypassEvent)(event)) {
-            const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
-            sensor?.notePush(deliveryMs, hint);
-            this.#partitions.get(deviceId)?.notePush(deliveryMs);
-        }
+        // label a change that it did not describe.
+        const deliveryMs = (0, change_log_1.measureDelivery)(event.EventDateUtc, Date.now());
+        sensor?.notePush(deliveryMs, hint);
+        this.#partitions.get(deviceId)?.notePush(deliveryMs);
         if (hint && sensor) {
             sensor.applyImmediateState(hint.isTriggered, hint.isTransient);
         }
@@ -835,7 +843,7 @@ class MyAlarmComPlatform {
      * report the old state. The sensor holds the pushed state against such reads
      * for a while; these reads are what let it confirm the event, or give up on
      * it, without waiting for the next poll. A new event for the device starts
-     * the schedule again.
+     * the schedule again, except a bypass frame, which changes no state.
      */
     #scheduleFollowUpRead(deviceId, attempt) {
         const existing = this.#followUpTimers.get(deviceId);
