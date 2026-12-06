@@ -24,7 +24,7 @@ class SensorAccessory {
     #log;
     #kind;
     #service;
-    /** Reports a reading at info only when it differs from the previous one. */
+    /** Reports a reading at info only when the tile state differs from the previous one. */
     #logChange;
     /** Latest name Alarm.com reported, so push and poll lines agree. */
     #name;

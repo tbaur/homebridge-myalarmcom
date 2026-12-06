@@ -57,7 +57,7 @@ export class SensorAccessory {
   readonly #log: Logger
   readonly #kind: SensorServiceKind
   readonly #service: Service
-  /** Reports a reading at info only when it differs from the previous one. */
+  /** Reports a reading at info only when the tile state differs from the previous one. */
   readonly #logChange: ChangeLogger
   /** Latest name Alarm.com reported, so push and poll lines agree. */
   #name: string
