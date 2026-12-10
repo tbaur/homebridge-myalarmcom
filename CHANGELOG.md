@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.10](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.9...v2.2.10) (2026-12-10)
+
+
+### Bug Fixes
+
+* sign in again when Alarm.com refuses a session with a 403 ([79a96ec](https://github.com/tbaur/homebridge-myalarmcom/commit/79a96ec3d673ecd6865c7ca6fac525512b9c8908))
+
 ## [2.2.9](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.8...v2.2.9) (2026-12-06)
 
 
