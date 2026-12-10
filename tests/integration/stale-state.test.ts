@@ -207,6 +207,100 @@ describe('state that has gone unread too long', () => {
       .resolves.toBeDefined()
   })
 
+  /**
+   * Regression. Alarm.com refused a session with a 403 on every read, and the
+   * keep-alive did not confirm it, until the session aged out and the plugin
+   * signed in again. Reads failed for up to the auth interval, long enough to
+   * report the cloud offline, and the first read on the new session worked.
+   */
+  describe('a session Alarm.com refuses with a 403', () => {
+    /** Requests seen since the first session started being refused. */
+    interface RefusalCounts {
+      signIns: number
+      keepAliveRefusals: number
+      readsOnNewSession: number
+    }
+
+    /**
+     * From now on, refuse the session the plugin signed in with, on every read
+     * and on the keep-alive, and answer a sign-in with a new session that works.
+     */
+    function refuseTheFirstSession(): RefusalCounts {
+      const counts: RefusalCounts = { signIns: 0, keepAliveRefusals: 0, readsOnNewSession: 0 }
+      const isOnFirstSession = (request: Request): boolean =>
+        (request.headers.get('cookie') ?? '').includes('ASP.NET_SessionId=session-value')
+      nock.cleanAll()
+      nock(BASE_URL).persist().get('/login').reply(200, LOGIN_PAGE_HTML)
+      nock(BASE_URL).persist().post('/web/Default.aspx').reply(() => {
+        counts.signIns++
+        return [302, '', [
+          'Set-Cookie', 'ASP.NET_SessionId=session-two; path=/; HttpOnly',
+          'Set-Cookie', 'afg=csrf-two; path=/',
+        ]]
+      })
+      nock(BASE_URL).persist().get('/web/KeepAlive.aspx').reply((request: Request) => {
+        if (isOnFirstSession(request)) {
+          counts.keepAliveRefusals++
+          return [403, 'refused']
+        }
+        return [200, '{"status":200}']
+      })
+      for (const [path, fixture] of [
+        ['/web/api/devices/partitions', partitionsFixture],
+        ['/web/api/devices/sensors', sensorsFixture],
+      ] as const) {
+        nock(BASE_URL).persist().get(path).query(true).reply((request: Request) => {
+          if (isOnFirstSession(request)) {
+            return [403, 'refused']
+          }
+          counts.readsOnNewSession++
+          return [200, fixture]
+        })
+      }
+      return counts
+    }
+
+    // Kept fresh well past the login floor, so only the refusal can make the plugin sign in.
+    const LONG_SESSION: Partial<MyAlarmComPlatformConfig> = { authIntervalMinutes: 60 }
+
+    it('signs in again at the first read once the login floor has passed', async () => {
+      await launch(LONG_SESSION)
+      const counts = refuseTheFirstSession()
+      clockOffsetMs = 11 * MINUTE_MS
+
+      await pollUntil(() => counts.readsOnNewSession >= 2, 'a poll on the new session')
+
+      expect(counts.signIns).toBe(1)
+      expect(counts.keepAliveRefusals).toBe(1)
+      expect(failedPolls()).toBe(0)
+      expect(staleWarnings()).toEqual([])
+      expect(log.warnings.filter((message) => message.includes('Circuit Breaker'))).toEqual([])
+      await expect(readFrontDoor()).resolves.toBeDefined()
+    })
+
+    /**
+     * Dropping the session inside the floor left nothing to read with, so
+     * every poll failed until the floor passed, even if the refusal cleared.
+     */
+    it('keeps the session inside the login floor, then signs in once it passes', async () => {
+      await launch(LONG_SESSION)
+      const counts = refuseTheFirstSession()
+      clockOffsetMs = 3 * MINUTE_MS
+
+      await pollUntil(() => failedPolls() > 0, 'a refused poll')
+
+      expect(counts.signIns).toBe(0)
+      expect(counts.keepAliveRefusals).toBeGreaterThan(0)
+      expect(log.debugMessages).toContainEqual(expect.stringMatching(/^Poll failed: Alarm\.com returned 403 /))
+      expect(log.debugMessages.join('\n')).not.toMatch(/deferred for another/)
+
+      clockOffsetMs = 11 * MINUTE_MS
+      await pollUntil(() => counts.readsOnNewSession >= 2, 'a poll on the new session')
+
+      expect(counts.signIns).toBe(1)
+    })
+  })
+
   it('answers "No Response" and warns once, then recovers on the next good read', async () => {
     await launch()
     isFailing = true

@@ -213,11 +213,14 @@ describe('platform lifecycle', () => {
      * A 403, which Alarm.com hands out transiently. Not retried, so each refresh
      * costs the circuit breaker exactly one failure and it stays closed — which
      * keeps these tests about the escalation policy rather than the breaker.
+     * The keep-alive vouches for the session, so the 403 is not taken for a
+     * session Alarm.com refuses, which would sign in again.
      */
     function interceptForbiddenSensors(): void {
       nock.cleanAll()
       interceptSignIn()
       nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true).reply(403, 'forbidden')
+      nock(BASE_URL).persist().get('/web/KeepAlive.aspx').reply(200, '{"status":200}')
     }
 
     /** A 5xx, which *is* retried, so it opens the breaker within a few cycles. */

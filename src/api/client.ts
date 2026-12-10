@@ -20,6 +20,7 @@ import {
   CircuitBreakerError,
   CommandNotSentError,
   createApiError,
+  ForbiddenError,
   LoginThrottledError,
   parseRetryAfterMs,
   RequestPacingError,
@@ -255,11 +256,17 @@ function redirectTarget(location: string | null, requestUrl: string): string {
   }
 }
 
-/** The ways a lapsed session announces itself. Safe to replay a *read* on. */
+/**
+ * The ways a lapsed session announces itself. Safe to replay a *read* on.
+ *
+ * A redirect and a 403 only may mean that. The keep-alive decides, in
+ * {@link AlarmComClient} `#hasSessionEnded`.
+ */
 function isLapsedSession(error: unknown): boolean {
   return error instanceof SessionExpiredError
     || error instanceof SessionRedirectedError
     || error instanceof ApiParseError
+    || error instanceof ForbiddenError
 }
 
 /**
@@ -481,13 +488,13 @@ export class AlarmComClient {
    * Beyond one recovery it propagates, because repeatedly re-authenticating
    * against a service that keeps rejecting us is how accounts get locked.
    *
-   * A lapsed session announces itself three ways: a 401, a redirect, and an
-   * HTTP 200 carrying the HTML login page, which fails to parse. Treating only
-   * the 401 as expiry meant the other two kept reusing dead cookies until the
-   * auth interval elapsed, turning a one-request recovery into minutes of
-   * failing polls. A redirect is checked with the keep-alive first, because
-   * Alarm.com also redirects for reasons that have nothing to do with the
-   * session.
+   * A lapsed session announces itself four ways: a 401, a redirect, an HTTP
+   * 200 carrying the HTML login page, which fails to parse, and a 403 that the
+   * keep-alive also gets. Treating only the 401 as expiry meant the others kept
+   * reusing dead cookies until the auth interval elapsed, turning a
+   * one-request recovery into minutes of failing polls. A redirect and a 403
+   * are checked with the keep-alive first, because Alarm.com also sends both
+   * for reasons that have nothing to do with the session.
    *
    * @param isReplayable Which failures may be retried. A read may replay on
    *   any of them. A *write* may only replay on the 401: an `ApiParseError` is
@@ -507,7 +514,7 @@ export class AlarmComClient {
       // here: replaying it meant a second sign-in inside the same request.
       const isSignInFailure = typeof error === 'object' && error !== null && this.#signInFailures.has(error)
       if (isReplayable(error) && !isSignInFailure) {
-        if (error instanceof SessionRedirectedError && !(await this.#isSessionGoneAfterRedirect())) {
+        if (!(await this.#hasSessionEnded(error))) {
           throw error
         }
         this.#log.debug(
@@ -551,16 +558,31 @@ export class AlarmComClient {
   }
 
   /**
-   * Ask the keep-alive whether a redirect meant the session had ended.
+   * Whether a failure that may mean a lapsed session really does.
    *
-   * A redirect is how Alarm.com sends a client whose session has ended to its
-   * sign-in page, but a maintenance page or a moved endpoint redirects too.
-   * Signing in is the request Alarm.com polices, and the keep-alive is not, so
-   * the keep-alive decides. Only a session it found gone is replaced; a live or
-   * unconfirmed one is kept, and the read fails as it would have.
+   * A 401 and the HTML login page say so on their own. A redirect is how
+   * Alarm.com sends a client whose session has ended to its sign-in page, but
+   * a maintenance page or a moved endpoint redirects too. Alarm.com has also
+   * refused a session with a 403 on every read until the plugin signed in
+   * again, and it hands out 403s that clear on their own. Signing in is the
+   * request Alarm.com polices, and the keep-alive is not, so for those two the
+   * keep-alive decides. After a 403, a 403 from the keep-alive counts as the
+   * session being gone. Only a session the keep-alive found gone is replaced;
+   * a live or unconfirmed one is kept, and the read fails as it would have.
    */
-  async #isSessionGoneAfterRedirect(): Promise<boolean> {
-    const isAlive = await this.#sessionManager.touch()
+  async #hasSessionEnded(error: unknown): Promise<boolean> {
+    const isRefusal = error instanceof ForbiddenError
+    if (!isRefusal && !(error instanceof SessionRedirectedError)) {
+      return true
+    }
+    // Another request already replaced the session this one was sent with,
+    // so the read is repeated on the new one. Probing would test the new
+    // session, vouch for it, and fail this read for no reason.
+    const failed = typeof error === 'object' && error !== null ? this.#sessionOf.get(error) : undefined
+    if (failed !== undefined && !this.#sessionManager.isCurrent(failed)) {
+      return true
+    }
+    const isAlive = await this.#sessionManager.touch({ shouldTreatRefusalAsGone: isRefusal })
     return !isAlive && !this.#sessionManager.hasSession
   }
 

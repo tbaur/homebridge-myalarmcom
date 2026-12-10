@@ -466,6 +466,8 @@ describeWithSqlite('PagerDuty signals from a live discovery', () => {
 
     nock.cleanAll()
     nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(403, 'forbidden')
+    // The session is still good, so the 403 does not lead to signing in again.
+    nock(BASE_URL).get('/web/KeepAlive.aspx').reply(200, '{"status":200}')
     platform.requestDeviceRefresh(FRONT_DOOR)
     await waitFor(
       () => unreachable.mock.calls.length > unreachableBefore,

@@ -277,7 +277,8 @@ function warnOnReplacedTrustToken(
  * session manager to note without discarding anything. Treating it as dead
  * threw away a working session and forced a sign-in at the moment Alarm.com
  * was struggling. A 403 in particular is something Alarm.com hands out and
- * withdraws on its own (see `discovery-retry.ts`).
+ * withdraws on its own (see `discovery-retry.ts`). After a read was refused
+ * with a 403 too, the session manager reads it as the session being gone.
  *
  * @param signal Cancels the probe when the platform shuts down.
  * @returns Whether the session is still valid.
