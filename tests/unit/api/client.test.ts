@@ -48,6 +48,8 @@ interface SessionManagerStub {
   stopSigningIn: jest.Mock
   /** The keep-alive. Reports the session alive unless a test says otherwise. */
   touch: jest.Mock
+  /** Whether a session is still the one held. Yes, unless a test says otherwise. */
+  isCurrent: jest.Mock
   hasSession: boolean
 }
 
@@ -57,6 +59,7 @@ function createClient(): { client: AlarmComClient, sessionManager: SessionManage
     invalidate: jest.fn(),
     stopSigningIn: jest.fn(),
     touch: jest.fn().mockResolvedValue(true),
+    isCurrent: jest.fn().mockReturnValue(true),
     hasSession: true,
   }
   const log = createRecordingLogger()
@@ -593,6 +596,23 @@ describe('AlarmComClient', () => {
       await expect(client.commandPartition(partitionId, 'armAway')).rejects.toThrow(ForbiddenError)
     })
 
+    // A read refused with a 403 may sign in again; a command never repeats on one.
+    it('does not ask the keep-alive or sign in again after a 403', async () => {
+      const { client, sessionManager } = createClient()
+      sessionManager.touch.mockImplementation(() => {
+        sessionManager.hasSession = false
+        return Promise.resolve(false)
+      })
+      nock(BASE_URL)
+        .post(`/web/api/devices/partitions/${partitionId}/armAway`)
+        .reply(403, '{"errors":["Forbidden"]}')
+
+      await expect(client.commandPartition(partitionId, 'armAway')).rejects.toThrow(ForbiddenError)
+      expect(sessionManager.touch).not.toHaveBeenCalled()
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
+    })
+
     // A redirect is not proof the command was refused before it was acted on.
     it('does not repeat a command that was redirected', async () => {
       const { client, sessionManager } = createClient()
@@ -838,6 +858,67 @@ describe('AlarmComClient', () => {
       expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
     })
 
+    /**
+     * Regression. Alarm.com refused a session with a 403 on every read until
+     * the plugin signed in again, and the first read on the new session
+     * worked. Reads failed for up to the auth interval, because a 403 was
+     * never taken for the end of a session.
+     */
+    it('is re-established once when a read is refused with a 403 and so is the keep-alive', async () => {
+      const { client, sessionManager } = createClient()
+      keepAliveFindsSessionGone(sessionManager)
+      nock(BASE_URL).get('/web/api/identities').reply(403, '{"errors":["Forbidden"]}')
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+
+      await expect(client.getSystemId()).resolves.toBe('7654321')
+      expect(sessionManager.touch).toHaveBeenCalledTimes(1)
+      expect(sessionManager.touch).toHaveBeenCalledWith({ shouldTreatRefusalAsGone: true })
+      expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
+      expect(sessionManager.invalidate.mock.calls[0]?.[0]).toBe(SESSION)
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+    })
+
+    // Alarm.com also hands out 403s that clear on their own.
+    it('keeps a session the keep-alive vouches for after a 403, and does not sign in', async () => {
+      const { client, sessionManager } = createClient()
+      nock(BASE_URL).get('/web/api/identities').reply(403, '{"errors":["Forbidden"]}')
+
+      await expect(client.getSystemId()).rejects.toThrow(ForbiddenError)
+      expect(sessionManager.touch).toHaveBeenCalledTimes(1)
+      expect(sessionManager.invalidate).not.toHaveBeenCalled()
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(1)
+    })
+
+    /**
+     * Another request signed in again while this one was out. Probing would
+     * vouch for the new session and fail this read, although the new session
+     * would answer it.
+     */
+    it('repeats a read refused on a session already replaced, without asking the keep-alive', async () => {
+      const { client, sessionManager } = createClient()
+      const replacement = { ...SESSION, ajaxKey: 'replacement' }
+      sessionManager.getSession.mockResolvedValueOnce(SESSION).mockResolvedValueOnce(replacement)
+      sessionManager.isCurrent.mockImplementation((session: unknown) => session === replacement)
+      nock(BASE_URL).get('/web/api/identities').reply(403, '{"errors":["Forbidden"]}')
+      nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+
+      await expect(client.getSystemId()).resolves.toBe('7654321')
+      expect(sessionManager.touch).not.toHaveBeenCalled()
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not sign in a second time when the new session is refused too', async () => {
+      const { client, sessionManager } = createClient()
+      keepAliveFindsSessionGone(sessionManager)
+      nock(BASE_URL).get('/web/api/identities').times(2).reply(403, '{"errors":["Forbidden"]}')
+
+      await expect(client.getSystemId()).rejects.toThrow(ForbiddenError)
+      expect(sessionManager.touch).toHaveBeenCalledTimes(1)
+      expect(sessionManager.invalidate).toHaveBeenCalledTimes(1)
+      expect(sessionManager.getSession).toHaveBeenCalledTimes(2)
+      expect(nock.pendingMocks()).toEqual([])
+    })
+
     it('names where the redirect pointed, without its query string', async () => {
       const { client } = createClient()
       nock(BASE_URL).get('/web/api/identities')
@@ -1001,6 +1082,7 @@ describe('AlarmComClient', () => {
         invalidate: jest.fn(),
         stopSigningIn: jest.fn(),
         touch: jest.fn().mockResolvedValue(true),
+        isCurrent: jest.fn().mockReturnValue(true),
         hasSession: true,
       }
       const client = new AlarmComClient({
@@ -1041,6 +1123,7 @@ describe('AlarmComClient', () => {
         invalidate: jest.fn(),
         stopSigningIn: jest.fn(),
         touch: jest.fn().mockResolvedValue(true),
+        isCurrent: jest.fn().mockReturnValue(true),
         hasSession: true,
       }
       new AlarmComClient({

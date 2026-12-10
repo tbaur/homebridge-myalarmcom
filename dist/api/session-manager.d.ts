@@ -35,6 +35,21 @@ export interface SessionManagerOptions {
     /** Cancels in-flight authentication when the platform shuts down. */
     signal?: AbortSignal;
 }
+/** How {@link SessionManager.touch} reads the keep-alive's answer. */
+export interface TouchOptions {
+    /**
+     * Read a 403 from the keep-alive as "the session is gone".
+     *
+     * Set by a read that was itself refused with a 403. On its own, a 403 from
+     * the keep-alive says nothing about the session. When a read and the
+     * keep-alive are both refused, the plugin has seen the session stay refused
+     * until it was replaced, and the first request on the new one succeed.
+     * Keeping it meant every read failed until the session aged past
+     * `authIntervalMinutes`. While the login floor forbids a sign-in, the
+     * session is kept all the same.
+     */
+    shouldTreatRefusalAsGone?: boolean;
+}
 /** Establishes, reuses, and refreshes the Alarm.com session. */
 export declare class SessionManager {
     #private;
@@ -64,9 +79,11 @@ export declare class SessionManager {
      * the session is, and the keep-alive spends a request every few minutes
      * without ever preventing the operation it exists to prevent.
      *
+     * @param options How to read the answer. A 403 is inconclusive unless
+     *   {@link TouchOptions.shouldTreatRefusalAsGone} is set.
      * @returns Whether a live session is still held afterwards.
      */
-    touch(): Promise<boolean>;
+    touch(options?: TouchOptions): Promise<boolean>;
     /**
      * Discard the session so the next call re-authenticates.
      *
@@ -75,6 +92,8 @@ export declare class SessionManager {
      *   before the re-login, and the same rule protects {@link touch}.
      */
     invalidate(failed?: Session): void;
+    /** Whether this is the session currently held. */
+    isCurrent(session: Session): boolean;
     /** Whether a session is currently held. Does not trigger a login. */
     get hasSession(): boolean;
 }

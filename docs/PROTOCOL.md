@@ -56,9 +56,11 @@ The corollary is a genuine security property of this design: the cookie is a dur
 
 **Verified.** `GET https://www.alarm.com/web/KeepAlive.aspx` returns `200` with `{"status": <number>}` and refreshes the session.
 
-**Inferred.** The plugin reads a redirect or a `401` as "the session is gone", and any other non-`200` answer, a `403` included, as saying nothing about the session. Only a `200` has been observed. The body of a `200` is not checked.
+**Inferred.** The plugin reads a redirect or a `401` as "the session is gone", and any other non-`200` answer, a `403` included, as saying nothing about the session. The one exception is a `403` right after an API read on the same session was refused with a `403`, described below. Only a `200` has been observed. The body of a `200` is not checked.
 
 **Observed.** An API read has also been answered with a `302`. The plugin reads a redirect on an API request as a possible end of the session, and asks the keep-alive. If the keep-alive finds the session gone, a read signs in again once and is repeated; otherwise the session is kept, because Alarm.com also redirects for reasons that have nothing to do with the session, and signing in is what it polices. A command is not repeated, because a redirect does not show that the command was refused before the panel acted on it. Where the redirect pointed is logged at debug, without its query string.
+
+**Observed.** A session has also been refused with a `403` on every API read for several minutes, until the plugin signed in again, and the first read on the new session succeeded. In that time the keep-alive gave neither a `200` nor a redirect or `401`. That it answered `403` is inferred, because its answer was not logged. So the plugin reads a `403` on an API read as a possible end of the session, and asks the keep-alive, counting a `403` from the keep-alive as the session being gone. If the keep-alive is refused as well, a read signs in again once and is repeated. While the login floor still forbids a sign-in, the session is kept instead, so reads resume at once if the refusal clears on its own. Otherwise the session is kept and the read fails, because Alarm.com also hands out `403`s that clear on their own. A command answered with a `403` is not repeated.
 
 Prefer this to re-authenticating. Signing in is the operation Alarm.com polices for abuse; touching an existing session is not. No public client appears to use this endpoint, and all of them log in from scratch on a timer instead.
 

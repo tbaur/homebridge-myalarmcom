@@ -168,7 +168,14 @@ export declare class CommandNotSentError extends AlarmComError {
     readonly isRetryable = false;
     constructor(cause: unknown);
 }
-/** Authenticated but not permitted (403). Re-authenticating cannot fix it. */
+/**
+ * Not permitted (403).
+ *
+ * Usually not about the session, so it is not retried. A read refused this
+ * way asks the keep-alive, and signs in again once if the keep-alive is
+ * refused as well: Alarm.com has refused a whole session like this until it
+ * was replaced.
+ */
 export declare class ForbiddenError extends AlarmComError {
     readonly code = "FORBIDDEN_ERROR";
     readonly isRetryable = false;

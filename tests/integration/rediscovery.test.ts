@@ -324,6 +324,8 @@ describe('re-enumerating the account while running', () => {
     // One refusal, and nothing offered after it: a second enumeration would
     // find no interceptor and be reported as a second failure.
     nock(BASE_URL).get(SYSTEM_PATH).reply(403, '{"errors":["Forbidden"]}')
+    // The session is still good, so the 403 does not lead to signing in again.
+    nock(BASE_URL).get('/web/KeepAlive.aspx').reply(200, '{"status":200}')
     await waitOutRediscoveryInterval()
     poll()
     await waitFor(

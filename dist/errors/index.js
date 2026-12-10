@@ -183,7 +183,14 @@ class CommandNotSentError extends AlarmComError {
     }
 }
 exports.CommandNotSentError = CommandNotSentError;
-/** Authenticated but not permitted (403). Re-authenticating cannot fix it. */
+/**
+ * Not permitted (403).
+ *
+ * Usually not about the session, so it is not retried. A read refused this
+ * way asks the keep-alive, and signs in again once if the keep-alive is
+ * refused as well: Alarm.com has refused a whole session like this until it
+ * was replaced.
+ */
 class ForbiddenError extends AlarmComError {
     code = 'FORBIDDEN_ERROR';
     isRetryable = false;

@@ -103,6 +103,22 @@ const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a 
 
 const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.'
 
+/** How {@link SessionManager.touch} reads the keep-alive's answer. */
+export interface TouchOptions {
+  /**
+   * Read a 403 from the keep-alive as "the session is gone".
+   *
+   * Set by a read that was itself refused with a 403. On its own, a 403 from
+   * the keep-alive says nothing about the session. When a read and the
+   * keep-alive are both refused, the plugin has seen the session stay refused
+   * until it was replaced, and the first request on the new one succeed.
+   * Keeping it meant every read failed until the session aged past
+   * `authIntervalMinutes`. While the login floor forbids a sign-in, the
+   * session is kept all the same.
+   */
+  shouldTreatRefusalAsGone?: boolean
+}
+
 /** Whether a failed keep-alive was Alarm.com answering, rather than no answer at all. */
 function isAnswerAboutSomethingElse(error: unknown): boolean {
   return error instanceof ApiResponseError
@@ -278,9 +294,7 @@ export class SessionManager {
       this.#onSessionEstablished?.()
       return this.#session
     } catch (error) {
-      this.#session = null
-      this.#sessionVerifiedAt = 0
-      this.#keepAliveFailures = 0
+      this.#dropSession()
 
       this.#failedSignIns++
       this.#lastSignInError = error instanceof Error ? error : undefined
@@ -314,9 +328,7 @@ export class SessionManager {
    * and every attempt counts against the account.
    */
   stopSigningIn(error: TwoFactorRequiredError): void {
-    this.#session = null
-    this.#sessionVerifiedAt = 0
-    this.#keepAliveFailures = 0
+    this.#dropSession()
     this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
   }
 
@@ -368,9 +380,11 @@ export class SessionManager {
    * the session is, and the keep-alive spends a request every few minutes
    * without ever preventing the operation it exists to prevent.
    *
+   * @param options How to read the answer. A 403 is inconclusive unless
+   *   {@link TouchOptions.shouldTreatRefusalAsGone} is set.
    * @returns Whether a live session is still held afterwards.
    */
-  async touch(): Promise<boolean> {
+  async touch(options: TouchOptions = {}): Promise<boolean> {
     const session = this.#session
     if (!session) {
       return false
@@ -384,9 +398,7 @@ export class SessionManager {
         // invalidate()+re-login can install a newer session while keep-alive
         // was in flight; wiping that would force another policed login.
         if (this.#session === session) {
-          this.#session = null
-          this.#sessionVerifiedAt = 0
-          this.#keepAliveFailures = 0
+          this.#dropSession()
         }
         return false
       }
@@ -404,37 +416,56 @@ export class SessionManager {
       }
       return true
     } catch (error) {
-      if (this.#session !== session) {
-        return false
-      }
-
-      // Alarm.com answered, but not about the session: a refusal, a throttle
-      // or a server error. Nothing shows the cookies are dead, so this neither
-      // confirms them nor counts against them; the session's own age still
-      // limits how long it is used without a confirmation.
-      if (isAnswerAboutSomethingElse(error)) {
-        this.#log.debug(`keep-alive inconclusive: ${sanitizeError(error)}`)
-        return false
-      }
-
-      // A dropped connection is inconclusive once; repeated failures against
-      // the same session mean the cookies are almost certainly dead.
-      this.#keepAliveFailures++
-      // sanitizeError, not String: it walks the cause chain, and the actionable
-      // half of a wrapped NetworkError is the ECONNREFUSED underneath it.
-      this.#log.debug(
-        `keep-alive failed (${this.#keepAliveFailures}/${KEEPALIVE_FAILURE_LIMIT}): ${sanitizeError(error)}`,
-      )
-
-      if (this.#keepAliveFailures >= KEEPALIVE_FAILURE_LIMIT) {
-        this.#log.warn(
-          'Alarm.com keep-alive failed repeatedly; discarding the session so the next request re-authenticates',
-        )
-        this.#session = null
-        this.#sessionVerifiedAt = 0
-        this.#keepAliveFailures = 0
+      // A failure against a session that has since been replaced says
+      // nothing about the new one.
+      if (this.#session === session) {
+        this.#noteFailedKeepAlive(error, options)
       }
       return false
+    }
+  }
+
+  /** Note a keep-alive that failed against the session still held. */
+  #noteFailedKeepAlive(error: unknown, options: TouchOptions): void {
+    // A read on this session was refused too, so the session is what
+    // Alarm.com is refusing. It is kept while no sign-in could replace it:
+    // without a session, every read would fail until the floor passed, even
+    // if the refusal cleared on its own a minute later.
+    if (options.shouldTreatRefusalAsGone && error instanceof ForbiddenError) {
+      if (this.#canSignInSoon()) {
+        this.#log.debug(`keep-alive refused as well (${sanitizeError(error)}): discarding the session`)
+        this.#dropSession()
+      } else {
+        this.#log.debug(
+          `keep-alive refused as well (${sanitizeError(error)}), but signing in again is not allowed yet: keeping the session`,
+        )
+      }
+      return
+    }
+
+    // Alarm.com answered, but not about the session: a refusal, a throttle
+    // or a server error. Nothing shows the cookies are dead, so this neither
+    // confirms them nor counts against them; the session's own age still
+    // limits how long it is used without a confirmation.
+    if (isAnswerAboutSomethingElse(error)) {
+      this.#log.debug(`keep-alive inconclusive: ${sanitizeError(error)}`)
+      return
+    }
+
+    // A dropped connection is inconclusive once; repeated failures against
+    // the same session mean the cookies are almost certainly dead.
+    this.#keepAliveFailures++
+    // sanitizeError, not String: it walks the cause chain, and the actionable
+    // half of a wrapped NetworkError is the ECONNREFUSED underneath it.
+    this.#log.debug(
+      `keep-alive failed (${this.#keepAliveFailures}/${KEEPALIVE_FAILURE_LIMIT}): ${sanitizeError(error)}`,
+    )
+
+    if (this.#keepAliveFailures >= KEEPALIVE_FAILURE_LIMIT) {
+      this.#log.warn(
+        'Alarm.com keep-alive failed repeatedly; discarding the session so the next request re-authenticates',
+      )
+      this.#dropSession()
     }
   }
 
@@ -449,13 +480,28 @@ export class SessionManager {
     if (failed !== undefined && failed !== this.#session) {
       return
     }
-    this.#session = null
-    this.#sessionVerifiedAt = 0
-    this.#keepAliveFailures = 0
+    this.#dropSession()
+  }
+
+  /** Whether this is the session currently held. */
+  isCurrent(session: Session): boolean {
+    return session === this.#session
   }
 
   /** Whether a session is currently held. Does not trigger a login. */
   get hasSession(): boolean {
     return this.#session !== null
+  }
+
+  /** Whether a sign-in may go ahead now, or after a wait short enough to hold inline. */
+  #canSignInSoon(): boolean {
+    return this.#rejection === null && this.#loginNotBefore - Date.now() <= MAX_LOGIN_FLOOR_WAIT_MS
+  }
+
+  /** Forget the held session and everything known about it. */
+  #dropSession(): void {
+    this.#session = null
+    this.#sessionVerifiedAt = 0
+    this.#keepAliveFailures = 0
   }
 }

@@ -688,6 +688,77 @@ describe('SessionManager', () => {
       expect(messagesAt(log, 'warn')).toEqual([])
     })
 
+    /**
+     * Regression. Alarm.com refused a session with a 403 on every read, and
+     * the keep-alive did not confirm it, until the session aged out and the
+     * plugin signed in again; the first read on the new session worked. A read
+     * refused with a 403 now asks the keep-alive to count a 403 as the end.
+     */
+    it('discards the session on a refusal when a refused read asks it to', async () => {
+      const manager = createManager()
+      await manager.getSession()
+      jest.advanceTimersByTime(10 * 60_000 + 1)
+      mockedKeepAlive.mockRejectedValue(new ForbiddenError('Alarm.com returned 403 for the session keep-alive'))
+
+      await expect(manager.touch({ shouldTreatRefusalAsGone: true })).resolves.toBe(false)
+
+      expect(manager.hasSession).toBe(false)
+      expect(messagesAt(log, 'debug').join('\n')).toContain('keep-alive refused as well')
+      expect(messagesAt(log, 'warn')).toEqual([])
+    })
+
+    /**
+     * With no session and no sign-in allowed, every read would fail until the
+     * floor passed, even if the refusal cleared on its own a minute later.
+     */
+    it('keeps a refused session while the login floor forbids replacing it', async () => {
+      const manager = createManager()
+      const session = await manager.getSession()
+      jest.advanceTimersByTime(3 * 60_000)
+      mockedKeepAlive.mockRejectedValue(new ForbiddenError('Alarm.com returned 403 for the session keep-alive'))
+
+      await expect(manager.touch({ shouldTreatRefusalAsGone: true })).resolves.toBe(false)
+
+      expect(manager.hasSession).toBe(true)
+      expect(manager.isCurrent(session)).toBe(true)
+      expect(messagesAt(log, 'debug').join('\n')).toContain('signing in again is not allowed yet')
+    })
+
+    it('keeps the session through a server error even when a refused read asks', async () => {
+      const manager = createManager()
+      await manager.getSession()
+      mockedKeepAlive.mockRejectedValue(new ApiResponseError(503, 'Alarm.com returned 503 for the session keep-alive'))
+
+      await expect(manager.touch({ shouldTreatRefusalAsGone: true })).resolves.toBe(false)
+
+      expect(manager.hasSession).toBe(true)
+    })
+
+    it('keeps a newer session when the refused keep-alive probed an older one', async () => {
+      const manager = createManager()
+      const first = await manager.getSession()
+      jest.advanceTimersByTime(10 * 60_000 + 1)
+
+      let refuseKeepAlive!: () => void
+      mockedKeepAlive.mockImplementation(() => new Promise((_resolve, reject) => {
+        refuseKeepAlive = () => {
+          reject(new ForbiddenError('Alarm.com returned 403 for the session keep-alive'))
+        }
+      }))
+
+      const touchPromise = manager.touch({ shouldTreatRefusalAsGone: true })
+      manager.invalidate()
+      mockedAuthenticate.mockImplementation(() => Promise.resolve(aSession()))
+      const second = await manager.getSession()
+
+      refuseKeepAlive()
+      await expect(touchPromise).resolves.toBe(false)
+
+      expect(second).not.toBe(first)
+      expect(manager.hasSession).toBe(true)
+      await expect(manager.getSession()).resolves.toBe(second)
+    })
+
     it('tolerates a single keep-alive transport failure without discarding the session', async () => {
       const manager = createManager()
       await manager.getSession()
