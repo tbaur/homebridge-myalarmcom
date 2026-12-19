@@ -249,7 +249,7 @@ class PartitionAccessory {
             validValues.push(mappers_1.HomeKitSecurityTarget.NIGHT_ARM);
         }
         const { Perms } = this.#platform.api.hap;
-        const readOnly = ["pr" /* Perms.PAIRED_READ */, "ev" /* Perms.NOTIFY */];
+        const readOnly = [Perms.PAIRED_READ, Perms.NOTIFY];
         // hap-nodejs moves a value that drops out of `validValues` to the first one
         // left, which is Stay, and tells HomeKit. Leaving night mode flashed a Stay
         // target, and if no new target could be written, Stay remained. The value
@@ -269,7 +269,7 @@ class PartitionAccessory {
         characteristic.setProps({
             validValues: this.#isHoldingTarget && typeof current === 'number' ? [...validValues, current] : validValues,
             perms: this.#canChangeState(attributes)
-                ? [...readOnly, "pw" /* Perms.PAIRED_WRITE */]
+                ? [...readOnly, Perms.PAIRED_WRITE]
                 : readOnly,
         });
     }
