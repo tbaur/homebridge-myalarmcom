@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.11](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.10...v2.2.11) (2026-12-19)
+
+
+### Bug Fixes
+
+* bump ws from 8.23.1 to 8.23.3 ([#174](https://github.com/tbaur/homebridge-myalarmcom/issues/174)) ([6abcbc3](https://github.com/tbaur/homebridge-myalarmcom/commit/6abcbc3ff5edf8bd1840b9a01abf245b7a159a0a))
+
 ## [2.2.10](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.9...v2.2.10) (2026-12-10)
 
 
