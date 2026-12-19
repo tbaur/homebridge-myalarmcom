@@ -21,7 +21,7 @@ Releases are fully automated with [release-please](https://github.com/googleapis
 5. Merging the Release PR triggers the `release.yml` workflow, which:
    - creates the `vX.Y.Z` git tag,
    - publishes a GitHub Release with the changelog notes,
-   - runs the `publish` job (build → typecheck → lint → test → `npm publish --dry-run` → `npm publish --provenance --access public`) on Node 24.
+   - runs the `publish` job (install with `--ignore-scripts` → runtime audit → build → typecheck → lint → test → `npm publish --dry-run` → `npm publish --provenance --access public`) on Node 24.
 
 A release therefore reduces to: merge the code PR(s), approve the Release PR's checks, then merge the Release PR.
 
@@ -33,7 +33,7 @@ A release therefore reduces to: merge the code PR(s), approve the Release PR's c
 - **`release: published`** — publishing the GitHub Release by hand re-triggers the `publish` job. Use this when the tag and Release exist but the publish step failed.
 - **`workflow_dispatch`** — run it manually from the Actions tab.
 
-All three converge on the same `publish` job, which re-verifies build, typecheck, lint, and tests before publishing, so none of them can ship something untested.
+All three converge on the same `publish` job, which re-verifies the runtime audit, build, typecheck, lint, and tests before publishing, so none of them can ship something untested.
 
 ## Approve the Release PR checks
 
@@ -59,7 +59,7 @@ This gate arrived with GitHub's [bot-created pull requests change](https://githu
 
 - **Require a pull request before merging** (0 required approvals) — keeps direct pushes off `main` without blocking a solo maintainer.
 - **Block force-pushes and deletions.**
-- **No required status checks.** The Tests workflow runs on every code PR and is visible there, but it is intentionally *not* a hard merge gate. The Release PR's own checks are held for approval, so a required check there would sit unresolved until someone approves it. The `publish` job re-runs the whole gate — build, typecheck, lint, test — before `npm publish`, so releases are still gated on a green build. That job is deliberately not weaker than the one a code PR passes.
+- **`main` is protected** by the repository ruleset `main` (Settings → Rules → Rulesets): a PR is required (0 approvals) and merged by squash, force-pushes and deletions are blocked, and five checks from GitHub Actions must pass before a PR can merge: `test (22.x)`, `test (24.x)`, `test (26.x)`, `security` and `scan-pr / osv-scan`. The branch does not have to be up to date with `main` first. Nobody is on the bypass list, so a red check cannot be merged past, by the maintainer either. Renaming one of those jobs means updating the ruleset in the same change, or every PR waits on a check that never reports. A Release PR's checks are held until someone approves them, so it cannot merge before they pass. The `publish` job re-runs the runtime audit, build, lint and test before `npm publish`, so nothing ships untested.
 
 > Required checks on the Release PR are now possible, because its runs do execute once approved. They would make approval mandatory instead of advisory. Removing the approval step altogether needs a GitHub App or a PAT.
 
