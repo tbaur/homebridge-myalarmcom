@@ -249,7 +249,7 @@ async function probeAuthCandidates(session, context, scrubber) {
     else if (safeLocation) {stdout.write(`          -> ${safeLocation}\n`)}
   }
 
-  await writeFixture('auth-candidates.json', scrubber.scrub(bodies))
+  await writeFixture('auth-candidates.json', scrubber.scrubPayload(bodies))
   return results
 }
 
@@ -281,7 +281,7 @@ async function captureDevices(session, systemId, scrubber, context) {
 
   // Name the file after the pseudonymized id so multi-system accounts do not
   // overwrite each other and no real identifier reaches the filesystem.
-  const scrubbedSystem = scrubber.scrub(body)
+  const scrubbedSystem = scrubber.scrubPayload(body)
   await writeFixture(`system-${scrubbedSystem.data?.id ?? 'unknown'}.json`, scrubbedSystem)
   const relationships = body.data?.relationships ?? {}
 
@@ -300,7 +300,7 @@ async function captureDevices(session, systemId, scrubber, context) {
     const { status: collectionStatus, documents } = await fetchCollection(session, collection.path, identifiers)
     collectionStatuses[collection.key] = collectionStatus
     stdout.write(`  ${collection.key.padEnd(13)} ${identifiers.length} (captured ${documents.length}, HTTP ${collectionStatus})\n`)
-    if (documents.length > 0) {await writeFixture(`${collection.key}.json`, scrubber.scrub(documents))}
+    if (documents.length > 0) {await writeFixture(`${collection.key}.json`, scrubber.scrubPayload(documents))}
     if (collection.key === 'sensors') {sensorSummary = summarizeSensors(documents)}
   }
 
@@ -467,7 +467,7 @@ async function main() {
   stdout.write(`  enableKeepAlive  ${identity?.attributes?.enableKeepAlive}\n`)
   stdout.write('  (identifiers above are pseudonymized, matching the written fixtures)\n')
 
-  await writeFixture('identities.json', scrubber.scrub(identities))
+  await writeFixture('identities.json', scrubber.scrubPayload(identities))
 
   const context = { userId, systemId: systems[0] }
   const { session, strategy, attempts, hops } = await chooseSessionStrategy(
@@ -500,7 +500,7 @@ async function main() {
   }
 
   const events = wsSeconds > 0 ? await listenForEvents(session, wsSeconds) : []
-  if (events.length > 0) {await writeFixture('websocket-events.json', scrubber.scrub(events))}
+  if (events.length > 0) {await writeFixture('websocket-events.json', scrubber.scrubPayload(events))}
 
   // Scrubbed like every other artefact. This file aggregates error bodies,
   // redirect hops and capture failures, all of which quote whatever Alarm.com

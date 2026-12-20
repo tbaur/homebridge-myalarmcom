@@ -27,6 +27,7 @@ const importEsm = new Function('specifier', 'return import(specifier)') as
 
 interface Scrubber {
   scrub: (value: unknown) => never
+  scrubPayload: (value: unknown) => never
   readonly identifierCount: number
 }
 
@@ -239,6 +240,143 @@ describe('scrubbing a captured Alarm.com payload', () => {
 
     it('passes a non-string through untouched', () => {
       expect(redactFreeText(null as unknown as string)).toBeNull()
+    })
+  })
+
+  /**
+   * Regression. Values were judged against a list of what to remove, so any
+   * field nobody had listed was written out as Alarm.com sent it. An address,
+   * a serial number or a user code under a new key would have reached a
+   * fixture. Values from Alarm.com are now kept only when their field is one
+   * the plugin reads.
+   */
+  describe('a value Alarm.com sent under a field nobody listed', () => {
+    it('is redacted inside a resource, and its key is kept', () => {
+      const text = scrubbedText({
+        data: { attributes: { streetAddress: '1 Example Street', nickname: 'Zone One' } },
+      })
+
+      expect(text).not.toContain('Example Street')
+      expect(text).not.toContain('Zone One')
+      expect(text).toContain('"streetAddress":"<redacted>"')
+    })
+
+    it.each([
+      ['a user code', 'userCode', 4321],
+      ['a postcode', 'postalCode', 12345],
+      ['a coordinate', 'latitude', 12.3456],
+    ])('is redacted when it is a number that could be %s', (_label, key, value) => {
+      const scrubbed = createScrubber().scrub({ attributes: { [key]: value } }) as
+        unknown as { attributes: Record<string, unknown> }
+
+      expect(scrubbed.attributes[key]).toBe('<redacted>')
+    })
+
+    it('is judged from the root of a payload written as it came', () => {
+      const scrubbed = createScrubber().scrubPayload({
+        address: '1 Example Street',
+        type: 'identity',
+      }) as unknown as Record<string, unknown>
+
+      expect(scrubbed).toEqual({ address: '<redacted>', type: 'identity' })
+    })
+
+    it('is redacted in an event stream frame that the watch timeline recorded', () => {
+      const text = scrubbedText({
+        timeline: [{ kind: 'event', event: { EventType: 15, UnitId: 1234567, NewField: 'Zone One' } }],
+      })
+
+      expect(text).not.toContain('Zone One')
+      expect(text).not.toContain('1234567')
+      expect(text).toContain('"EventType":15')
+    })
+
+    it('is redacted in a command response that the command report recorded', () => {
+      expect(scrubbedText({ responseBody: { token: 'test-token' } })).not.toContain('test-token')
+    })
+
+    it('is redacted when it is the value of an attribute that changed', () => {
+      const text = scrubbedText({ changes: [{ key: 'nickname', from: 'Zone One', to: 'Zone Two' }] })
+
+      expect(text).not.toContain('Zone One')
+      expect(text).not.toContain('Zone Two')
+    })
+
+    /**
+     * The watch script exists to find state changes that no event announces,
+     * so a small number under an attribute nobody listed yet has to survive.
+     */
+    it('is kept when it is a small number, which is how a new state shows up', () => {
+      const text = scrubbedText({ changes: [{ key: 'armingMode', from: 1, to: 2 }] })
+
+      expect(text).toContain('"from":1')
+      expect(text).toContain('"to":2')
+    })
+
+    it('leaves out the side of a change for an attribute that was absent', () => {
+      expect(scrubbedText({ changes: [{ key: 'newThing', from: undefined, to: 3 }] })).not.toContain('"from"')
+    })
+
+    it('still pseudonymizes an identifier, so cross-references keep working', () => {
+      const scrubbed = createScrubber().scrubPayload({
+        data: { id: '1234567-1', attributes: { linkedDevice: '1234567-3' } },
+      }) as unknown as { data: { id: string, attributes: { linkedDevice: string } } }
+
+      expect(JSON.stringify(scrubbed)).not.toContain('1234567')
+      expect(scrubbed.data.attributes.linkedDevice.split('-')[0]).toBe(scrubbed.data.id.split('-')[0])
+    })
+
+    it('pseudonymizes the correlation id of an event frame', () => {
+      expect(JSON.stringify(createScrubber().scrubPayload([{ CorrelatedId: 12345678, EventType: 1 }])))
+        .not.toContain('12345678')
+    })
+
+    /**
+     * Regression. A sign-in frame carries the same number in `EventValue` and
+     * `CorrelatedId`. Keeping `EventValue` as it came wrote the real id beside
+     * its pseudonym.
+     */
+    it('gives an event value the same pseudonym as the correlation id it repeats', () => {
+      const [frame] = createScrubber().scrubPayload([
+        { EventType: 55, EventValue: 12345678, CorrelatedId: 12345678 },
+      ]) as unknown as [{ EventValue: number, CorrelatedId: number }]
+
+      expect(JSON.stringify(frame)).not.toContain('12345678')
+      expect(frame.EventValue).toBe(frame.CorrelatedId)
+    })
+
+    it('keeps a small event value, which is protocol data', () => {
+      const [frame] = createScrubber().scrubPayload([{ EventType: 100, EventValue: 0 }]) as
+        unknown as [{ EventValue: number }]
+
+      expect(frame.EventValue).toBe(0)
+    })
+
+    it('does not treat three keys from Alarm.com as a recorded change', () => {
+      expect(JSON.stringify(createScrubber().scrubPayload({ key: 'Zone One', from: 1, to: 2 })))
+        .not.toContain('Zone One')
+    })
+
+    it('leaves the fields the plugin reads, booleans and nulls as they came', () => {
+      const resource = {
+        type: 'devices/sensor',
+        attributes: {
+          deviceType: 1,
+          state: 2,
+          displayStateText: 'Closed',
+          manufacturer: 'Example',
+          isBypassed: false,
+          batteryLevelNull: null,
+        },
+      }
+
+      expect(createScrubber().scrubPayload(resource)).toEqual(resource)
+    })
+
+    it("leaves a report's own fields alone, outside the data Alarm.com sent", () => {
+      const report = { sessionStrategy: 'login-jar', path: '/web/api/identities', contentType: 'application/json' }
+
+      expect(createScrubber().scrub(report)).toEqual(report)
     })
   })
 

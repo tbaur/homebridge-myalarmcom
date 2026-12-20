@@ -12,6 +12,13 @@
  * it belongs to, so all of that is replaced. Identifiers are pseudonymized
  * consistently within a run, which preserves the cross-references between a
  * system's `relationships` and the device documents they point at.
+ *
+ * Data from Alarm.com is judged against an allowlist. A value it sent is kept
+ * only when its field is one the plugin reads, or when it is a boolean, a null
+ * or a small whole number. Anything else becomes `<redacted>`, so a field that
+ * nobody has looked at yet, such as an address or a serial number, cannot reach
+ * a fixture as it came. The key is kept, so a capture still shows which fields
+ * exist.
  */
 
 /** Device identifiers look like `<unitId>-<deviceId>`, e.g. `1234567-42`. */
@@ -86,7 +93,65 @@ const NAME_KEYS = new Set([
 /** Keys whose values are identifiers needing consistent pseudonymization. */
 const ID_KEYS = new Set([
   'id', 'unitId', 'UnitId', 'systemId', 'partitionId', 'customerId', 'dealerId', 'visitorId',
+  // An event frame's correlation id. In a sign-in frame `EventValue` holds the
+  // same number, so both share one pseudonym and the real one appears in neither.
+  'CorrelatedId', 'EventValue',
 ])
+
+/**
+ * Fields whose values are kept as Alarm.com sent them: the ones the plugin
+ * reads, from `src/types/alarm.ts` and `src/types/events.ts`.
+ *
+ * Add a field here only after reading what Alarm.com puts in it. A field that
+ * is missing costs a duller fixture; a field that should not be here costs a
+ * disclosure.
+ */
+const PROTOCOL_KEYS = new Set([
+  // The JSON:API resource type, such as `devices/sensor`.
+  'type',
+  // Partitions and sensors.
+  'batteryLevelClassification',
+  'desiredState',
+  'deviceType',
+  'displayStateText',
+  'manufacturer',
+  'openClosedStatus',
+  'state',
+  // Event stream frames.
+  'DeviceId',
+  'DeviceType',
+  'EventDateUtc',
+  'EventType',
+])
+
+/**
+ * Above this, a whole number of unknown meaning is replaced. States, device
+ * types and counts sit well below it. A user code, a postcode or a serial
+ * number does not.
+ */
+const SMALL_NUMBER_LIMIT = 999
+
+/** What a value from Alarm.com becomes when its field is not on the allowlist. */
+const REDACTED = '<redacted>'
+
+/**
+ * Keys under which a script's report holds data exactly as Alarm.com sent it:
+ * a JSON:API resource's `attributes` and `meta`, an event stream frame in the
+ * watch timeline, and a command response in the command probe report.
+ */
+const PAYLOAD_KEYS = new Set(['attributes', 'meta', 'event', 'responseBody'])
+
+/** Whether a value from Alarm.com, that no other rule replaced, may be kept as it came. */
+function isKnownValue(key, value) {
+  // `undefined` is a change record's side for an attribute that was absent, and
+  // it is dropped when the record is written.
+  if (value === undefined || value === null || typeof value === 'boolean') {return true}
+  if (PROTOCOL_KEYS.has(key)) {return true}
+  // An identifier number above 9999 was already pseudonymized, so this is a
+  // small one, such as a partition number.
+  if (typeof value === 'number' && ID_KEYS.has(key)) {return true}
+  return Number.isInteger(value) && Math.abs(value) <= SMALL_NUMBER_LIMIT
+}
 
 /**
  * WebSocket frames carry a `QstringForExtraData` query string that mixes
@@ -225,14 +290,11 @@ export function createScrubber() {
     return names.get(value)
   }
 
-  const scrubValue = (key, value) => {
-    // Key before type. The known-sensitive keys are checked first because a
-    // phone number serialised as a JSON *number* used to slip straight past the
-    // string guard and into the fixture — the exact case REDACTED_VALUES exists
-    // for. `Object.hasOwn`, not `in`: `in` walks the prototype chain, so a key
-    // of `toString` or `constructor` returned a function.
-    if (Object.hasOwn(REDACTED_VALUES, key)) {return REDACTED_VALUES[key]}
-    if (typeof value !== 'string') {return value}
+  /**
+   * The value a known rule replaces a string with, or `null` if no rule
+   * applies to it.
+   */
+  const scrubString = (key, value) => {
     if (key === 'QstringForExtraData') {return scrubQueryString(value)}
     if (NAME_KEYS.has(key)) {return pseudonymizeName(value)}
     if (ID_KEYS.has(key)
@@ -246,12 +308,33 @@ export function createScrubber() {
     if (DEVICE_ID_PATTERN.test(value) || PREFIXED_ID_PATTERN.test(value)) {
       return pseudonymizeId(value)
     }
-    // Backstop. A key allowlist only redacts what was anticipated, and the
+    // Backstop. A list of keys only redacts what was anticipated, and the
     // two-factor document proved that assumption wrong by returning contact
     // details under keys nothing else uses. Catch the shapes regardless of key.
     if (EMAIL_PATTERN.test(value)) {return 'user@example.com'}
     if (PHONE_PATTERN.test(value)) {return '5555550100'}
-    return value
+    return null
+  }
+
+  /**
+   * Scrub one value. `isPayload` says the value came from Alarm.com rather
+   * than from the script that built the report.
+   */
+  const scrubValue = (key, value, isPayload) => {
+    // Key before type. The known-sensitive keys are checked first because a
+    // phone number serialised as a JSON *number* used to slip straight past the
+    // string guard and into the fixture — the exact case REDACTED_VALUES exists
+    // for. `Object.hasOwn`, not `in`: `in` walks the prototype chain, so a key
+    // of `toString` or `constructor` returned a function.
+    if (Object.hasOwn(REDACTED_VALUES, key)) {return REDACTED_VALUES[key]}
+    if (typeof value === 'string') {
+      const replaced = scrubString(key, value)
+      if (replaced !== null) {return replaced}
+    }
+    // A script's own fields hold what the script chose to record, and the
+    // script already reduces paths and error text before recording them.
+    if (!isPayload || isKnownValue(key, value)) {return value}
+    return REDACTED
   }
 
   /**
@@ -265,22 +348,33 @@ export function createScrubber() {
   const isChangeRecord = (node) =>
     typeof node.key === 'string' && 'from' in node && 'to' in node && Object.keys(node).length === 3
 
-  const walk = (node, key = '') => {
-    if (Array.isArray(node)) {return node.map((item) => walk(item, key))}
+  const walk = (node, key, isPayload) => {
+    if (Array.isArray(node)) {return node.map((item) => walk(item, key, isPayload))}
     if (node !== null && typeof node === 'object') {
-      if (isChangeRecord(node)) {
-        return { key: node.key, from: walk(node.from, node.key), to: walk(node.to, node.key) }
+      // Only a script records changes. Inside a payload the same three keys
+      // are Alarm.com's, and `key` would be kept as it came.
+      if (!isPayload && isChangeRecord(node)) {
+        // The values are attribute values, so they are Alarm.com's.
+        return { key: node.key, from: walk(node.from, node.key, true), to: walk(node.to, node.key, true) }
       }
-      return Object.fromEntries(Object.entries(node).map(([childKey, child]) => [childKey, walk(child, childKey)]))
+      return Object.fromEntries(Object.entries(node).map(([childKey, child]) =>
+        [childKey, walk(child, childKey, isPayload || PAYLOAD_KEYS.has(childKey))]))
     }
     if (typeof node === 'number' && ID_KEYS.has(key) && node > 9999) {
       return Number(pseudonymizeId(String(node)))
     }
-    return scrubValue(key, node)
+    return scrubValue(key, node, isPayload)
   }
 
   return {
-    scrub: walk,
+    /**
+     * Scrub a report that a script built. Alarm.com data inside it is judged
+     * against the allowlist: everything under a key in `PAYLOAD_KEYS`, and the
+     * values of a recorded change. The script's own fields are not.
+     */
+    scrub: (node) => walk(node, '', false),
+    /** Scrub a payload exactly as Alarm.com sent it, against the allowlist from the root. */
+    scrubPayload: (node) => walk(node, '', true),
     /** Count of distinct panels rewritten, for the run summary. */
     get identifierCount() {
       return units.size

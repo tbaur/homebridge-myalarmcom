@@ -260,7 +260,7 @@ async function diagnoseTwoFactor(session, userId) {
   // Scrubbed before printing: this document carries the account's real phone
   // number and email, and this terminal output is what gets pasted into an
   // issue.
-  const attributes = createScrubber().scrub(result.body).data?.attributes ?? {}
+  const attributes = createScrubber().scrubPayload(result.body).data?.attributes ?? {}
   for (const [key, value] of Object.entries(attributes)) {
     stdout.write(`  ${key.padEnd(34)} ${JSON.stringify(value)}\n`)
   }
