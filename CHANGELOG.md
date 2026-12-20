@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.13](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.12...v2.2.13) (2026-12-20)
+
+
+### Bug Fixes
+
+* wait out quick WebSocket retries before startup reports Ready ([356824d](https://github.com/tbaur/homebridge-myalarmcom/commit/356824dd27613b05d06ce9ea4dbe1a53308a1bad))
+
 ## [2.2.12](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.11...v2.2.12) (2026-12-20)
 
 
