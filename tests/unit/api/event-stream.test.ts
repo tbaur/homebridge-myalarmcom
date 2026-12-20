@@ -130,7 +130,8 @@ describe('EventStream', () => {
   /**
    * Start the stream and complete the first handshake.
    *
-   * `start()` waits for open/close so platform startup can log Ready last;
+   * `start()` waits for open/close, and for the quick retries after a
+   * connection no server answered, so platform startup can log Ready last;
    * tests must drive that handshake explicitly.
    */
   async function startOpen(): Promise<MockSocket> {
@@ -1283,6 +1284,8 @@ describe('EventStream', () => {
    * keeps the usual backoff.
    */
   describe('a connection no server answered', () => {
+    const NO_ANSWER_LINE = 'WebSocket error: no answer from 192.0.2.10 in 3s'
+
     /** What ws reports when the connector gives up on an unanswered connection. */
     function noAnswer(socket: MockSocket): void {
       socket.emit('error', new ConnectionNoAnswerError('no answer from 192.0.2.10 in 3s'))
@@ -1394,7 +1397,7 @@ describe('EventStream', () => {
       await flushConnect()
       noAnswer(currentSocket())
 
-      expect(messagesAt(log, 'error')).toEqual(['WebSocket error: no answer from 192.0.2.10 in 3s'])
+      expect(messagesAt(log, 'warn')).toEqual([NO_ANSWER_LINE])
     })
 
     it('fetches a new token once the unused one is too old to reuse', async () => {
@@ -1427,7 +1430,9 @@ describe('EventStream', () => {
       openSocket(await nextQuickRetry())
       await flushConnect()
 
-      expect(messagesAt(log, 'error')).toEqual(['WebSocket error: no answer from 192.0.2.10 in 3s'])
+      // A warning, not an error: the next try was answered seconds later.
+      expect(messagesAt(log, 'warn')).toEqual([NO_ANSWER_LINE])
+      expect(messagesAt(log, 'error')).toEqual([])
       expect(messagesAt(log, 'info')).toEqual([
         'WebSocket authenticated and ready',
         'WebSocket closed: 1006 (connection dropped) after 0s',
@@ -1452,6 +1457,118 @@ describe('EventStream', () => {
       }
 
       expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket reconnecting in 10s (2/5)')
+      // The first try warns. The last one, after which the stream backs off, is the error.
+      expect(messagesAt(log, 'warn')).toEqual([NO_ANSWER_LINE])
+      expect(messagesAt(log, 'error')).toEqual([NO_ANSWER_LINE])
+    })
+
+    describe('at startup', () => {
+      /** Whether `start()` has returned, read without waiting for it. */
+      function trackStart(pending: Promise<void>): () => boolean {
+        let hasReturned = false
+        void pending.then(() => {
+          hasReturned = true
+        })
+        return () => hasReturned
+      }
+
+      // Otherwise the platform logs Ready, and diagnostics "ws closed", between the two tries.
+      it('waits for a quick retry to be answered', async () => {
+        const { pending, socket } = await startPending()
+        const hasReturned = trackStart(pending)
+
+        noAnswer(socket)
+        await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS - 1)
+        expect(hasReturned()).toBe(false)
+
+        openSocket(await nextQuickRetry())
+        await pending
+
+        expect(stream.isConnected).toBe(true)
+        expect(messagesAt(log, 'warn')).toEqual([NO_ANSWER_LINE])
+        expect(messagesAt(log, 'error')).toEqual([])
+        expect(messagesAt(log, 'info')).toEqual([
+          'WebSocket reconnecting in 2s',
+          'WebSocket authenticated and ready',
+        ])
+      })
+
+      /** The timer the stream set for its quick retry, as setTimeout returned it. */
+      function quickRetryTimer(setTimeoutSpy: jest.SpiedFunction<typeof setTimeout>): NodeJS.Timeout {
+        const index = setTimeoutSpy.mock.calls.findIndex((call) => call[1] === WEBSOCKET_NO_ANSWER_RETRY_MS)
+        const timer = setTimeoutSpy.mock.results[index]?.value
+        if (timer === undefined) {
+          throw new Error('The stream set no quick-retry timer')
+        }
+        return timer
+      }
+
+      // Otherwise a script with nothing else running exits between the tries, start never settled.
+      it('keeps the process running while it waits between two tries', async () => {
+        const setTimeoutSpy = jest.spyOn(global, 'setTimeout')
+        const { socket } = await startPending()
+
+        noAnswer(socket)
+        await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS - 1)
+
+        expect(quickRetryTimer(setTimeoutSpy).hasRef()).toBe(true)
+      })
+
+      // A quick retry after a drop is awaited by nobody, so it must not hold shutdown.
+      it('leaves a quick retry after a drop unheld', async () => {
+        await startOpen()
+        currentSocket().emit('close', 1006)
+        await jest.advanceTimersByTimeAsync(WEBSOCKET_RECONNECT_BASE_MS)
+        await flushConnect()
+        const setTimeoutSpy = jest.spyOn(global, 'setTimeout')
+
+        noAnswer(currentSocket())
+        await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS - 1)
+
+        expect(quickRetryTimer(setTimeoutSpy).hasRef()).toBe(false)
+      })
+
+      it('stops waiting once the quick retries run out', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.5)
+        const { pending, socket } = await startPending()
+
+        noAnswer(socket)
+        for (let attempt = 0; attempt < WEBSOCKET_NO_ANSWER_RETRIES; attempt++) {
+          noAnswer(await nextQuickRetry())
+        }
+        await pending
+
+        expect(stream.isConnected).toBe(false)
+        expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket reconnecting in 5s (1/5)')
+        expect(messagesAt(log, 'error')).toEqual([NO_ANSWER_LINE])
+      })
+
+      it('stops waiting when a server answers a quick retry with a refusal', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.5)
+        const { pending, socket } = await startPending()
+
+        noAnswer(socket)
+        const retry = await nextQuickRetry()
+        retry.emit('unexpected-response', {}, { statusCode: 503 })
+        await pending
+
+        expect(stream.isConnected).toBe(false)
+        expect(messagesAt(log, 'info').at(-1)).toBe('WebSocket reconnecting in 5s (1/5)')
+      })
+
+      it('stops waiting when the stream stops between two tries', async () => {
+        const { pending, socket } = await startPending()
+        const hasReturned = trackStart(pending)
+        noAnswer(socket)
+        await jest.advanceTimersByTimeAsync(WEBSOCKET_NO_ANSWER_RETRY_MS - 1)
+        expect(hasReturned()).toBe(false)
+
+        stream.stop()
+        await pending
+
+        expect(jest.getTimerCount()).toBe(0)
+        expect(MockWebSocket.instances).toHaveLength(1)
+      })
     })
 
     // A server that answered, even to refuse, is not retried every few seconds.
