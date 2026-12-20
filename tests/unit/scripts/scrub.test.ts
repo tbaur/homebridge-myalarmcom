@@ -34,13 +34,15 @@ interface Scrubber {
 interface ScrubModule {
   createScrubber: () => Scrubber
   redactFreeText: (value: string) => string
+  redactReport: (value: unknown, names?: unknown[]) => unknown
 }
 
 let createScrubber: () => Scrubber
 let redactFreeText: (value: string) => string
+let redactReport: (value: unknown, names?: unknown[]) => unknown
 
 beforeAll(async () => {
-  ({ createScrubber, redactFreeText } = await importEsm('../../../scripts/lib/scrub.mjs'))
+  ({ createScrubber, redactFreeText, redactReport } = await importEsm('../../../scripts/lib/scrub.mjs'))
 })
 
 /** Scrub a document and return it as text, for "does this substring survive" checks. */
@@ -377,6 +379,73 @@ describe('scrubbing a captured Alarm.com payload', () => {
       const report = { sessionStrategy: 'login-jar', path: '/web/api/identities', contentType: 'application/json' }
 
       expect(createScrubber().scrub(report)).toEqual(report)
+    })
+  })
+
+  /**
+   * The accessory probe writes log lines and quoted errors, not documents, so
+   * no field tells the scrubber which value is a name. The names come from the
+   * account instead.
+   */
+  describe('a report made of log lines', () => {
+    it('replaces a partition or sensor name wherever a line mentions it', () => {
+      const text = JSON.stringify(redactReport(
+        { log: [{ text: 'Zone One: arm refused, Zone Two is open' }], openContacts: ['Zone Two'] },
+        ['Zone One', 'Zone Two'],
+      ))
+
+      expect(text).not.toContain('Zone One')
+      expect(text).not.toContain('Zone Two')
+      expect(text).toContain('Device 1: arm refused, Device 2 is open')
+      expect(text).toContain('"openContacts":["Device 2"]')
+    })
+
+    it('matches a name in any case, with one placeholder for each name', () => {
+      expect(redactReport(['ZONE ONE', 'zone one'], ['Zone One'])).toEqual(['Device 1', 'Device 1'])
+    })
+
+    it('leaves a word alone when the name is only part of it', () => {
+      expect(redactReport('SensorBypass refused for Sensor', ['Sensor'])).toBe('SensorBypass refused for Device 1')
+    })
+
+    it('replaces the longer of two names that start the same way', () => {
+      expect(redactReport('Zone One Lock and Zone One', ['Zone One', 'Zone One Lock'])).toBe('Device 2 and Device 1')
+    })
+
+    it('never matches a placeholder it has just written', () => {
+      expect(redactReport('Zone One', ['Device', 'Zone One'])).toBe('Device 2')
+    })
+
+    it('takes a name with regular-expression characters literally', () => {
+      expect(redactReport('Zone (One)+ is open', ['Zone (One)+'])).toBe('Device 1 is open')
+    })
+
+    it('ignores names that are empty or are not strings', () => {
+      expect(redactReport('state 1', ['', '   ', undefined, null, 7])).toBe('state 1')
+    })
+
+    it('still redacts identifiers, as the free-text redactor does', () => {
+      expect(JSON.stringify(redactReport({ text: 'No device 1234567-42 on that panel' }))).not.toContain('1234567')
+    })
+
+    /**
+     * Regression. The report was redacted as one block of JSON text, so the
+     * identifier pattern turned every millisecond timestamp into `<id>` and the
+     * file no longer parsed.
+     */
+    it('keeps the report valid JSON, timestamps included', () => {
+      const report = { log: [{ level: 'info', atMs: 1766217600000, text: 'armed' }] }
+
+      expect(JSON.parse(JSON.stringify(redactReport(report)))).toEqual(report)
+    })
+
+    /** Regression. The 8 KB cap on free text cut a long report off in the middle. */
+    it('keeps every line of a long report', () => {
+      const log = Array.from({ length: 500 }, (_, index) => ({ text: `line ${index}` }))
+      const redacted = redactReport({ log }) as { log: Array<{ text: string }> }
+
+      expect(redacted.log).toHaveLength(500)
+      expect(redacted.log[499]).toEqual({ text: 'line 499' })
     })
   })
 

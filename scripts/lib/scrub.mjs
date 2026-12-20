@@ -246,6 +246,74 @@ export function redactFreeText(value) {
       match.replace(/\D/g, '').length >= PHONE_MIN_DIGITS ? '<phone>' : match)
 }
 
+/** A character that joins a name to the word around it. */
+const WORD_CHARACTER = String.raw`[\p{L}\p{N}_]`
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
+
+/**
+ * Build a function that replaces each of `names` in a string with a stable
+ * placeholder, `Device 1`, `Device 2` and so on.
+ *
+ * A name is replaced only where it stands as a word or a phrase of its own, so
+ * a partition called "Home" leaves "HomeKit" alone. Case is ignored, because
+ * Alarm.com does not always quote a name the way it was typed. Every name is
+ * matched in one pass, longest first, so "Front Door Lock" is not left as
+ * "Device 2 Lock", and a placeholder that was just written is never matched
+ * again.
+ */
+function nameReplacer(names) {
+  const placeholders = new Map()
+  for (const name of names) {
+    if (typeof name !== 'string') {continue}
+    const trimmed = name.trim()
+    const folded = trimmed.toLowerCase()
+    if (trimmed === '' || placeholders.has(folded)) {continue}
+    placeholders.set(folded, { name: trimmed, placeholder: `Device ${placeholders.size + 1}` })
+  }
+  if (placeholders.size === 0) {return (text) => text}
+
+  const alternatives = [...placeholders.values()]
+    .map((entry) => entry.name)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+  const pattern = new RegExp(`(?<!${WORD_CHARACTER})(?:${alternatives.join('|')})(?!${WORD_CHARACTER})`, 'giu')
+  // `toLowerCase` and the `i` flag can disagree on a few letters. Such a match
+  // is still a name, so it gets a placeholder rather than being kept.
+  return (text) => text.replace(pattern, (match) => placeholders.get(match.toLowerCase())?.placeholder ?? 'Device')
+}
+
+/**
+ * Redact a report whose strings are prose rather than fields: log lines, and
+ * error text quoted from Alarm.com.
+ *
+ * Every string has each of `names` replaced and then goes through
+ * {@link redactFreeText}. The names are the ones the account gave its
+ * partitions and sensors. A log line names the accessory it is about, and a
+ * refusal from Alarm.com can name the open sensor, but a name has no shape
+ * that a pattern could find.
+ *
+ * Redacted string by string rather than as serialized JSON, which keeps the
+ * file valid. Run over the whole text, the identifier pattern turned every
+ * millisecond timestamp into `<id>`, and the length cap cut a long report off
+ * in the middle.
+ */
+export function redactReport(value, names = []) {
+  const replaceNames = nameReplacer(names)
+  const walk = (node) => {
+    if (typeof node === 'string') {return redactFreeText(replaceNames(node))}
+    if (Array.isArray(node)) {return node.map(walk)}
+    if (node !== null && typeof node === 'object') {
+      // What JSON.stringify would write for a Date or anything else with its
+      // own JSON form.
+      if (typeof node.toJSON === 'function') {return walk(node.toJSON())}
+      return Object.fromEntries(Object.entries(node).map(([key, child]) => [key, walk(child)]))
+    }
+    return node
+  }
+  return walk(value)
+}
+
 /**
  * Build a scrubber with its own identifier namespace.
  *
