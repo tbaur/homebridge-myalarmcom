@@ -86,7 +86,7 @@ This is an availability risk rather than a confidentiality one, but it is the fa
 ## Development Scripts and Captured Data
 
 - `npm run probe` talks to a live account. Capability discovery issues `GET` requests only, so nothing in it can arm, disarm, or unlock a device. See [scripts/README.md](scripts/README.md).
-- Probe output is written to `probe-output/`, which is git-ignored. Payloads are scrubbed before they are written, but the scrubber is best-effort: read any file before sharing it or promoting it into `tests/fixtures/`.
+- Probe output is written to `probe-output/`, which is git-ignored. Payloads are scrubbed before they are written. A value from a field the scrubber does not know is replaced, so a field that Alarm.com adds is redacted by default. The scrubber is still best-effort: read any file before sharing it or promoting it into `tests/fixtures/`.
 - Every script routes plugin log output through the same redaction the plugin itself uses, so a script cannot print something the plugin would have hidden. Terminal output still names your devices; the files written on exit are scrubbed.
 - `npm run verify -- --arm` and `--arm-cycle` are the only script paths that command the panel. Both require a typed confirmation. `--arm-cycle` always attempts a disarm on its way out, including after an interrupt, and keeps its interrupt handler installed *through* that disarm so a second Ctrl-C cannot kill the process mid-disarm. `--arm` deliberately leaves the panel where it put it, and says so.
 - Secret fingerprints in script output use a per-run random salt, matching the plugin. A fixed salt committed to a public repository would turn a fingerprint in a shared `probe-output/` file into an offline oracle for confirming a guessed secret.

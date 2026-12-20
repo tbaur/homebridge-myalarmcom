@@ -103,7 +103,7 @@ Supported Node versions are the `engines` field in `package.json`; CI runs every
 `npm run probe` signs in to a real account once and writes scrubbed payloads for use as test fixtures. See [scripts/README.md](scripts/README.md) for credential handling and safety limits.
 
 - `probe-output/` is git-ignored and must never be committed. It is data from a live security system.
-- Read every payload before moving it into `tests/fixtures/`. The scrubber only knows the fields it was taught.
+- Read every payload before moving it into `tests/fixtures/`. The scrubber replaces every value from a field it does not know, but it is best-effort, and the fields it keeps can still describe your system.
 
 ## Committed `dist/`
 

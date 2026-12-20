@@ -72,7 +72,7 @@ Example: `feat: add night arming support for partitions`
 - [ ] Linting passes
 - [ ] `dist/` rebuilt and committed alongside the `src/` change
 - [ ] Documentation updated
-- [ ] No credentials, cookies, account identifiers, or unscrubbed probe output in the diff
+- [ ] No credentials, cookies or account identifiers in the diff, and every line of any probe output read before it was committed
 - [ ] Descriptive PR title (Conventional Commits)
 
 ## Adding Device Support
