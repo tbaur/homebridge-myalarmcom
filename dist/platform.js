@@ -322,8 +322,9 @@ class MyAlarmComPlatform {
         this.#startPolling();
         this.#startKeepAlive(sessionManager);
         if (this.#config.useEventStream) {
-            // Await the first handshake so "connected" (or the failure warning) lands
-            // before Ready. Later reconnects are runtime events and may log after.
+            // Await the first handshake, and the quick retries when no server
+            // answered it, so "connected" (or the failure) lands before Ready.
+            // Later reconnects are runtime events and may log after.
             await this.#startEventStream();
         }
         if (this.#isShuttingDown) {

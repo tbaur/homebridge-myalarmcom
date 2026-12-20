@@ -141,6 +141,8 @@ class EventStream {
     #unusedToken = null;
     /** Connections in a row that no server answered. */
     #noAnswerStreak = 0;
+    /** Wake {@link start} calls that wait out a run of quick retries. */
+    #startWaiters = new Set();
     constructor(options) {
         this.#log = options.log;
         this.#requestToken = options.requestToken;
@@ -202,6 +204,44 @@ class EventStream {
         // Idempotent: a second start must not leave a prior reconnect/refresh timer armed.
         this.#clearTimers();
         await this.#connect();
+        await this.#waitOutQuickRetries();
+    }
+    /**
+     * Wait while a run of quick retries after an unanswered connection goes on.
+     *
+     * A server that leaves the first connection unanswered usually answers the
+     * next try, seconds later. Without this wait, startup announced Ready in
+     * the two seconds between the tries, and its first diagnostics line called
+     * the stream closed. The wait ends when a socket opens, when a failure
+     * takes the usual backoff, or when the stream stops. The run itself ends
+     * after {@link WEBSOCKET_NO_ANSWER_RETRIES} retries, so the wait is bounded.
+     */
+    async #waitOutQuickRetries() {
+        while (this.#isQuickRetryRunning()) {
+            // Held, like the rate limiter's pacing wait, because the caller of start
+            // is awaiting it. Between two tries this timer is the only thing left,
+            // and an unref'd one lets a process with nothing else running exit
+            // there, with start never settled. Retries nobody waits on stay unref'd.
+            this.#reconnectTimer?.ref();
+            await new Promise((resolve) => {
+                this.#startWaiters.add(resolve);
+            });
+        }
+    }
+    /** Whether a quick retry after an unanswered connection is waiting or under way. */
+    #isQuickRetryRunning() {
+        return !this.#isStopped
+            && !this.isConnected
+            && this.#noAnswerStreak > 0
+            && (this.#reconnectTimer !== null || this.#isConnecting);
+    }
+    /** Let each waiting {@link start} check again whether the run is over. */
+    #wakeStartWaiters() {
+        const waiters = [...this.#startWaiters];
+        this.#startWaiters.clear();
+        for (const wake of waiters) {
+            wake();
+        }
     }
     /**
      * Try again now if the stream gave up because Alarm.com would not issue a
@@ -240,6 +280,8 @@ class EventStream {
         this.#settleHandshake();
         this.#disposeCandidate();
         this.#disposeSocket();
+        // A start waiting between two quick retries has no attempt to end.
+        this.#wakeStartWaiters();
     }
     #settleHandshake() {
         const settle = this.#handshakeSettle;
@@ -374,6 +416,10 @@ class EventStream {
         }
         catch (error) {
             this.#handleConnectFailure(attempt, error);
+        }
+        finally {
+            // Each attempt that ends may end the run of quick retries that start waits on.
+            this.#wakeStartWaiters();
         }
     }
     /** The token of the last unanswered connection, while it is recent enough to reuse. */
@@ -644,20 +690,42 @@ class EventStream {
      * fails while the live socket still decides the outcome.
      *
      * @param isFollowUp Another failure on this socket was already reported.
-     * @param isNoAnswer No server answered. Only the first of a run is shown at
-     *   default levels; the quick retries after it are not news.
+     * @param isNoAnswer No server answered. {@link #logNoAnswer} picks the level.
      */
     #onHandshakeTransportFailure(ctx, message, isFollowUp, isNoAnswer) {
         if (!ctx.isCurrentGeneration() || this.#logRefreshFailureQuietly(ctx, message)) {
             return;
         }
         if (ctx.isLiveSocket() || ctx.isCandidateSocket()) {
-            if (isFollowUp || (isNoAnswer && this.#noAnswerStreak > 0)) {
+            if (isFollowUp) {
                 this.#log.debug(message);
+            }
+            else if (isNoAnswer) {
+                this.#logNoAnswer(message);
             }
             else {
                 this.#logOutage('error', message);
             }
+        }
+    }
+    /**
+     * Log a connection that no server answered, at the level that matches what
+     * it means for push updates.
+     *
+     * The first of a run is a warning, because the next try, seconds later, is
+     * usually answered. The last quick try is an error, because the stream
+     * backs off after it and push updates are down. The tries between them are
+     * not news and stay at debug.
+     */
+    #logNoAnswer(message) {
+        if (this.#noAnswerStreak === 0) {
+            this.#logOutage('warn', message);
+        }
+        else if (this.#noAnswerStreak >= settings_1.WEBSOCKET_NO_ANSWER_RETRIES) {
+            this.#logOutage('error', message);
+        }
+        else {
+            this.#log.debug(message);
         }
     }
     /**
