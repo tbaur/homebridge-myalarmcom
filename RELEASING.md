@@ -21,19 +21,27 @@ Releases are fully automated with [release-please](https://github.com/googleapis
 5. Merging the Release PR triggers the `release.yml` workflow, which:
    - creates the `vX.Y.Z` git tag,
    - publishes a GitHub Release with the changelog notes,
-   - runs the `publish` job (install with `--ignore-scripts` → runtime audit → build → typecheck → lint → test → `npm publish --dry-run` → `npm publish --provenance --access public`) on Node 24.
+   - runs the `build`, `verify` and `publish` jobs described in [Release jobs](#release-jobs).
 
 A release therefore reduces to: merge the code PR(s), approve the Release PR's checks, then merge the Release PR.
 
-## Recovery
+## Release jobs
 
-`release.yml` has three triggers, so a run that failed after tagging does not need the tag deleting:
+A release runs in three jobs in `release.yml`, so that no development tool runs where it could change or publish the package:
 
-- **Push to `main`** — the normal path; this is what release-please's merge produces.
-- **`release: published`** — publishing the GitHub Release by hand re-triggers the `publish` job. Use this when the tag and Release exist but the publish step failed.
-- **`workflow_dispatch`** — run it manually from the Actions tab.
+- **`build`** installs with `--ignore-scripts`, audits the runtime dependencies, builds with `tsc`, checks the build against the committed `dist/`, and packs the tarball. Only npm and the TypeScript compiler run here. The `dist/` check makes the published files exactly the ones in git.
+- **`verify`** runs the code checks and the tests on the same commit. It cannot publish and never touches the tarball.
+- **`publish`** downloads that tarball and publishes it with provenance. It is the only job with `id-token: write`, and publishing a tarball runs none of the package's scripts.
 
-All three converge on the same `publish` job, which re-verifies the runtime audit, build, typecheck, lint, and tests before publishing, so none of them can ship something untested.
+`publish` runs only when `build` and `verify` both pass. The runtime audit in `build` is what stops a release when an advisory was published between the merge and the release.
+
+### If a release job fails
+
+release-please has already tagged `vX.Y.Z` and published the GitHub Release by the time these jobs run, so a failure leaves a release that never reached npm. The likeliest cause is the runtime audit, when an advisory was published after the Release PR merged.
+
+1. Fix the cause on a branch. For an advisory, bump the affected runtime dependency. Dependabot's `fix:` prefix does this on its own.
+2. Merge it. release-please opens the next Release PR, `vX.Y.Z+1`, and that release publishes normally.
+3. Edit the GitHub Release for `vX.Y.Z` to say it was never published to npm. Do not delete or move the tag: release-please reads it.
 
 ## Approve the Release PR checks
 
@@ -109,4 +117,4 @@ npm publish --dry-run                  # verify contents
 npm publish --access public            # requires npm login + OTP
 ```
 
-Provenance is unavailable outside CI, so a manually published version carries none. Prefer the `release: published` recovery trigger above.
+Provenance is unavailable outside CI, so a manually published version carries none. Prefer fixing forward, as [If a release job fails](#if-a-release-job-fails) describes.
