@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.12](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.11...v2.2.12) (2026-12-20)
+
+
+### Bug Fixes
+
+* keep lint and test tools away from the published package ([2d167bf](https://github.com/tbaur/homebridge-myalarmcom/commit/2d167bf0a8f410822b25f88b4bb6e51a99713534))
+
 ## [2.2.11](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.10...v2.2.11) (2026-12-19)
 
 
