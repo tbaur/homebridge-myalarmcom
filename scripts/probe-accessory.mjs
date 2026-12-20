@@ -46,7 +46,7 @@ import { Characteristic, HapStatusError, Perms, Service, uuid } from '@homebridg
 import { handleHelp, hasFlag, readNumericFlag } from './lib/cli.mjs'
 import { createTerminalLogger, DIST_DIR, requireBuild } from './lib/plugin-logger.mjs'
 import { confirmPhrase, resolveCredentials } from './lib/prompt.mjs'
-import { redactFreeText } from './lib/scrub.mjs'
+import { redactReport } from './lib/scrub.mjs'
 
 handleHelp(`
 Drive the compiled PartitionAccessory against a live Alarm.com account.
@@ -725,14 +725,15 @@ async function connect() {
   stdout.write('\n── Discovery ──\n')
   const systemId = await client.getSystemId()
   const devices = await client.getSystemDevices(systemId)
-  const [partition] = await client.getPartitions(devices.partitionIds)
+  const partitions = await client.getPartitions(devices.partitionIds)
+  const [partition] = partitions
   const sensors = await client.getSensors(devices.sensorIds)
 
   if (!partition) {
     throw new Error('No partition found on this account.')
   }
 
-  return { client, partition, sensors, partitionCount: devices.partitionIds.length }
+  return { client, partition, partitions, sensors, partitionCount: devices.partitionIds.length }
 }
 
 function reportDiscovery({ partition, partitionCount, openContacts }) {
@@ -758,7 +759,7 @@ async function main() {
     return
   }
 
-  const { client, partition, sensors, partitionCount } = await connect()
+  const { client, partition, partitions, sensors, partitionCount } = await connect()
   const openContacts = openContactNames(sensors, partitionCount)
   reportDiscovery({ partition, partitionCount, openContacts })
 
@@ -892,7 +893,10 @@ async function main() {
   const reportDir = join(DIST_DIR, '..', 'probe-output')
   await mkdir(reportDir, { recursive: true })
   const path = join(reportDir, `accessory-probe-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-  await writeFile(path, redactFreeText(JSON.stringify(results, null, 2)))
+  // Every partition and sensor name on the account, because a log line names
+  // the accessory it is about and a refusal can name the open sensor.
+  const names = [...partitions, ...sensors].map((device) => device.attributes?.description)
+  await writeFile(path, JSON.stringify(redactReport(results, names), null, 2))
   stdout.write(`\n  Scrubbed report written to ${path}\n`)
 }
 
