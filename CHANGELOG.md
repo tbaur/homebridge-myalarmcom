@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.2.15](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.14...v2.2.15) (2026-12-29)
+
+
+### Bug Fixes
+
+* bump ws from 8.23.3 to 8.23.4 ([#189](https://github.com/tbaur/homebridge-myalarmcom/issues/189)) ([43e4861](https://github.com/tbaur/homebridge-myalarmcom/commit/43e4861e55f7e93e2a88da1f2068b3b4674bd523))
+* do not call a command accepted when the reply lists errors ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* ignore an old answer that arrives after a newer one ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* keep accessories whose saved details or device type cannot be read ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* keep the newest arm or disarm in HomeKit, and report failed ones ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* keep trying after a maintenance page at sign-in, less and less often ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* leave the account's system ID out of logged URLs ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* never show Disarmed from before a command that may have worked ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* put the target back at once when an arm or disarm is refused late ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* show the panel's own arming mode during an alarm ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* stop reporting about one in fifty successful arms as timed out ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* stop signing in when Alarm.com refuses the password by redirect ([#193](https://github.com/tbaur/homebridge-myalarmcom/issues/193)) ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+* wait for a second check before removing a device that Alarm.com stops listing ([d648c6b](https://github.com/tbaur/homebridge-myalarmcom/commit/d648c6b52d6c0197ad0499ae987b5fde38b70c2f))
+
 ## [2.2.14](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.13...v2.2.14) (2026-12-29)
 
 
