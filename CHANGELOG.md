@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.16](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.15...v2.2.16) (2026-12-29)
+
+
+### Documentation
+
+* show the Certified by Homebridge badge ([#197](https://github.com/tbaur/homebridge-myalarmcom/issues/197)) ([1996562](https://github.com/tbaur/homebridge-myalarmcom/commit/1996562d33f278f6c5cef5a86112866fb43a27f5))
+
 ## [2.2.15](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.14...v2.2.15) (2026-12-29)
 
 
