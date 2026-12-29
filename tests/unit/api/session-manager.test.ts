@@ -533,14 +533,20 @@ describe('SessionManager', () => {
     }
   })
 
-  it('logs a sign-in failure that needs a person as itself, without promising a retry', async () => {
+  it('logs a sign-in failure that needs a person as itself, and when it is tried again', async () => {
     const manager = createManager()
     const error = new AuthenticationError('Signed in but Alarm.com did not return the "afg" cookie needed to call its API.')
     mockedAuthenticate.mockRejectedValue(error)
 
     await expect(manager.getSession()).rejects.toBe(error)
 
-    expect(messagesAt(log, 'error')).toEqual([error.message])
+    jest.advanceTimersByTime(10 * 60_000 + 1)
+    await expect(manager.getSession()).rejects.toBe(error)
+
+    expect(messagesAt(log, 'error')).toEqual([
+      `${error.message} Trying again in 10 minutes, or when Homebridge restarts.`,
+      `${error.message} Trying again in 20 minutes, or when Homebridge restarts.`,
+    ])
   })
 
   it('keeps refusing after the client discards the session', async () => {

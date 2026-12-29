@@ -301,11 +301,11 @@ class SessionManager {
         return Math.max(backoffMs, Math.min(requestedMs, MAX_REQUESTED_LOGIN_WAIT_MS));
     }
     #recordPermanentFailure(error) {
-        this.#loginNotBefore = Date.now()
-            + Math.min(LOGIN_FLOOR_MS * 2 ** this.#unclearSignIns, MAX_UNCLEAR_LOGIN_GAP_MS);
+        const waitMs = Math.min(LOGIN_FLOOR_MS * 2 ** this.#unclearSignIns, MAX_UNCLEAR_LOGIN_GAP_MS);
+        this.#loginNotBefore = Date.now() + waitMs;
         this.#unclearSignIns++;
         this.#permanentFailure = error;
-        this.#log.error(error.message);
+        this.#log.error(`${error.message} Trying again in ${waitMs / settings_1.MS_PER_MINUTE} minutes, or when Homebridge restarts.`);
     }
     /**
      * Refresh the session without a full login.

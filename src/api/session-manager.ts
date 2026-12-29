@@ -384,11 +384,11 @@ export class SessionManager {
   }
 
   #recordPermanentFailure(error: AuthenticationError): void {
-    this.#loginNotBefore = Date.now()
-      + Math.min(LOGIN_FLOOR_MS * 2 ** this.#unclearSignIns, MAX_UNCLEAR_LOGIN_GAP_MS)
+    const waitMs = Math.min(LOGIN_FLOOR_MS * 2 ** this.#unclearSignIns, MAX_UNCLEAR_LOGIN_GAP_MS)
+    this.#loginNotBefore = Date.now() + waitMs
     this.#unclearSignIns++
     this.#permanentFailure = error
-    this.#log.error(error.message)
+    this.#log.error(`${error.message} Trying again in ${waitMs / MS_PER_MINUTE} minutes, or when Homebridge restarts.`)
   }
 
   /**

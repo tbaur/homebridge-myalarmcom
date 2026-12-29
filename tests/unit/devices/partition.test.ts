@@ -1465,6 +1465,39 @@ describe('PartitionAccessory', () => {
       await outcomes
 
       await expectNoResponse()
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3 }))
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.AWAY_ARM)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    /**
+     * Alarm.com accepts an arm before the panel has carried it out, and the read
+     * that follows is faster than the panel. Its "Disarmed" was taken as news.
+     */
+    it('does not take the reading right after an accepted arm as the state after it', async () => {
+      bed.commandPartition.mockResolvedValue(livePartition)
+      await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      accessory.update(controllable)
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.AWAY_ARM)
+
+      bed.commandPartition.mockRejectedValue(new CommandNotSentError(new Error('Circuit breaker is open')))
+      await requestTarget(HomeKitSecurityTarget.DISARM).catch(() => undefined)
+      await expectNoResponse()
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+
+      // The panel has had its time, so a reading that still says so is the truth.
+      await jest.advanceTimersByTimeAsync(PARTITION_TARGET_SETTLE_MS)
+      accessory.update(controllable)
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.DISARMED)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    it('believes the first reading after an arm and a disarm that both went through', async () => {
+      bed.commandPartition.mockResolvedValue(livePartition)
+      await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      await requestTarget(HomeKitSecurityTarget.DISARM)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+
       accessory.update(controllable)
       await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.DISARMED)
       expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)

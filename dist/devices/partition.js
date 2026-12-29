@@ -50,6 +50,16 @@ class PartitionAccessory {
      * left "Disarmed" from before both on an armed panel.
      */
     #mayHaveChanged = false;
+    /**
+     * The newest command that was accepted and that no reading has shown yet: the
+     * mode before it, the one it asked for, and when it was sent.
+     *
+     * Alarm.com accepts an arm before the panel has carried it out. Measured
+     * live, an arm was accepted at 18.4 s and reported at 20.0 s, and the read
+     * after a command goes out within a second. Taken as news, that reading
+     * brought "Disarmed" back just before the panel armed.
+     */
+    #accepted = null;
     /** When {@link #targetState} was set, so a never-confirmed target can expire. */
     #targetSetAt = 0;
     /**
@@ -347,8 +357,11 @@ class PartitionAccessory {
     update(resource) {
         const attributes = resource.attributes;
         this.#attributes = attributes;
-        this.#mayHaveChanged = false;
         this.#lastReportedMode = (0, mappers_1.toHomeKitSecurityState)(attributes.state) ?? this.#lastReportedMode;
+        if (!this.#isFromBeforeCommand(this.#lastReportedMode)) {
+            this.#accepted = null;
+            this.#mayHaveChanged = false;
+        }
         this.#syncTargetStateProps(attributes);
         const { Characteristic } = this.#platform;
         const displayedState = this.#displayedState();
@@ -374,6 +387,13 @@ class PartitionAccessory {
         this.#syncTargetStateProps(attributes);
         this.#applyFault();
         this.#logChange.report(this.#name, (0, mappers_1.toSecurityStateLabel)(displayedState));
+    }
+    /** Whether a reading can still be from before the panel carried out an accepted command. */
+    #isFromBeforeCommand(mode) {
+        return this.#accepted !== null
+            && mode === this.#accepted.from
+            && mode !== this.#accepted.target
+            && Date.now() - this.#accepted.sentAt < settings_1.PARTITION_TARGET_SETTLE_MS;
     }
     /** Write the target to show into HomeKit, when there is one. */
     #publishTarget(displayedState) {
@@ -782,14 +802,28 @@ class PartitionAccessory {
             this.#waits.delete(endWait);
         }
     }
+    /** Remember that a command may have moved the panel, so the last reading may no longer be true. */
+    #notePossibleChange(attempt, isAccepted) {
+        if (attempt.target !== this.#lastReportedMode) {
+            this.#mayHaveChanged = true;
+        }
+        if (isAccepted && this.#mayHaveChanged) {
+            this.#accepted = {
+                from: this.#accepted === null ? this.#lastReportedMode : this.#accepted.from,
+                target: attempt.target,
+                sentAt: attempt.startedAt,
+            };
+        }
+        this.#applyFault();
+    }
     /** Log a finished command and reconcile the pending target against it. */
     #recordOutcome(outcome, attempt) {
         const elapsedMs = Date.now() - attempt.startedAt;
         const label = (0, mappers_1.toSecurityStateLabel)(attempt.target);
         const failure = outcome.isOk ? null : describeCommandFailure(outcome.error, elapsedMs);
         // Before the check below, because a replaced command moves the panel too.
-        if ((failure === null || failure.isOutcomeUnknown) && attempt.target !== this.#lastReportedMode) {
-            this.#mayHaveChanged = true;
+        if (failure === null || failure.isOutcomeUnknown) {
+            this.#notePossibleChange(attempt, failure === null);
         }
         // A command the user has already replaced must not speak for the one that
         // replaced it. Tapping Away and then Disarm a few seconds later left the

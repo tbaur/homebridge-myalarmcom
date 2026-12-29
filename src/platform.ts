@@ -198,6 +198,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * See {@link #holdRemoval}. `null` when nothing is held.
    */
   #heldRemoval: { signature: string, firstSeenAt: number } | null = null
+  /** Ids of the devices that removal is held for. */
+  #heldIds: ReadonlySet<string> = new Set()
 
   #eventStream: EventStream | null = null
   #pollTimer: NodeJS.Timeout | null = null
@@ -617,6 +619,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
         && !this.#config.ignoredDeviceIds.has(context.deviceId)
       ))
 
+    this.#heldIds = new Set()
     if (leaving.length === 0) {
       this.#heldRemoval = null
       return devices
@@ -637,6 +640,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       )
     }
 
+    this.#heldIds = new Set(leaving.map((context) => context.deviceId))
     return {
       partitionIds: [
         ...devices.partitionIds,
@@ -646,6 +650,34 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
         ...devices.sensorIds,
         ...leaving.filter((context) => context.kind !== 'partition').map((context) => context.deviceId),
       ],
+    }
+  }
+
+  /**
+   * Read devices, those that removal is held for in a request of their own.
+   *
+   * They are probably gone. If Alarm.com refuses a request that names a device
+   * it no longer has, one deleted sensor would otherwise leave every other one,
+   * and the panel, without a reading.
+   */
+  async #readApart<T>(
+    ids: readonly string[],
+    read: (ids: readonly string[]) => Promise<Resource<T>[]>,
+    signal?: AbortSignal,
+  ): Promise<Resource<T>[]> {
+    const resources = await read(ids.filter((id) => !this.#heldIds.has(id)))
+    const heldIds = ids.filter((id) => this.#heldIds.has(id))
+    if (heldIds.length === 0) {
+      return resources
+    }
+    try {
+      return [...resources, ...await read(heldIds)]
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error
+      }
+      this.#log.debug(`Could not read ${heldIds.length} device(s) that Alarm.com no longer lists: ${sanitizeError(error)}`)
+      return resources
     }
   }
 
@@ -689,12 +721,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const { sent, onSend } = this.#startRead()
 
     try {
-      for (const partition of await this.client.getPartitions(partitionIds, signal, onSend)) {
+      for (const partition of await this.#readApart(partitionIds, (ids) => this.client.getPartitions(ids, signal, onSend), signal)) {
         readPartitions.add(partition.id)
         this.#applyRead(partition.id, sent, () => this.#syncPartition(partition))
       }
       reached = partitionIds.length > 0
-      for (const sensor of await this.client.getSensors(sensorIds, signal, onSend)) {
+      for (const sensor of await this.#readApart(sensorIds, (ids) => this.client.getSensors(ids, signal, onSend), signal)) {
         if (!hasDeviceType(sensor) || this.#isCachedWithUnknownType(sensor)) {
           continue
         }
@@ -1219,12 +1251,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     let reached = false
     const { sent, onSend } = this.#startRead()
     try {
-      for (const resource of await this.client.getPartitions(partitionIds, signal, onSend)) {
+      for (const resource of await this.#readApart(partitionIds, (ids) => this.client.getPartitions(ids, signal, onSend), signal)) {
         readPartitions.add(resource.id)
         this.#applyRead(resource.id, sent, () => this.#partitions.get(resource.id)?.update(resource))
       }
       reached = partitionIds.length > 0
-      for (const resource of await this.client.getSensors(sensorIds, signal, onSend)) {
+      for (const resource of await this.#readApart(sensorIds, (ids) => this.client.getSensors(ids, signal, onSend), signal)) {
         if (!hasDeviceType(resource)) {
           continue
         }

@@ -131,6 +131,8 @@ class MyAlarmComPlatform {
      * See {@link #holdRemoval}. `null` when nothing is held.
      */
     #heldRemoval = null;
+    /** Ids of the devices that removal is held for. */
+    #heldIds = new Set();
     #eventStream = null;
     #pollTimer = null;
     #keepAliveTimer = null;
@@ -495,6 +497,7 @@ class MyAlarmComPlatform {
             .filter((context) => (context.deviceId !== undefined
             && !listed.has(context.deviceId)
             && !this.#config.ignoredDeviceIds.has(context.deviceId)));
+        this.#heldIds = new Set();
         if (leaving.length === 0) {
             this.#heldRemoval = null;
             return devices;
@@ -511,6 +514,7 @@ class MyAlarmComPlatform {
             this.#log.warn(`Alarm.com no longer lists ${leaving.length} device(s) in HomeKit: ${names}. `
                 + `Keeping their accessories until a check at least ${Math.round(settings_1.REMOVAL_CONFIRM_MS / settings_1.MS_PER_MINUTE)} minutes later agrees.`);
         }
+        this.#heldIds = new Set(leaving.map((context) => context.deviceId));
         return {
             partitionIds: [
                 ...devices.partitionIds,
@@ -521,6 +525,30 @@ class MyAlarmComPlatform {
                 ...leaving.filter((context) => context.kind !== 'partition').map((context) => context.deviceId),
             ],
         };
+    }
+    /**
+     * Read devices, those that removal is held for in a request of their own.
+     *
+     * They are probably gone. If Alarm.com refuses a request that names a device
+     * it no longer has, one deleted sensor would otherwise leave every other one,
+     * and the panel, without a reading.
+     */
+    async #readApart(ids, read, signal) {
+        const resources = await read(ids.filter((id) => !this.#heldIds.has(id)));
+        const heldIds = ids.filter((id) => this.#heldIds.has(id));
+        if (heldIds.length === 0) {
+            return resources;
+        }
+        try {
+            return [...resources, ...await read(heldIds)];
+        }
+        catch (error) {
+            if (signal?.aborted) {
+                throw error;
+            }
+            this.#log.debug(`Could not read ${heldIds.length} device(s) that Alarm.com no longer lists: ${(0, sanitizers_1.sanitizeError)(error)}`);
+            return resources;
+        }
     }
     #withoutIgnored(deviceIds) {
         return deviceIds.filter((id) => !this.#config.ignoredDeviceIds.has(id));
@@ -552,12 +580,12 @@ class MyAlarmComPlatform {
         let reached = false;
         const { sent, onSend } = this.#startRead();
         try {
-            for (const partition of await this.client.getPartitions(partitionIds, signal, onSend)) {
+            for (const partition of await this.#readApart(partitionIds, (ids) => this.client.getPartitions(ids, signal, onSend), signal)) {
                 readPartitions.add(partition.id);
                 this.#applyRead(partition.id, sent, () => this.#syncPartition(partition));
             }
             reached = partitionIds.length > 0;
-            for (const sensor of await this.client.getSensors(sensorIds, signal, onSend)) {
+            for (const sensor of await this.#readApart(sensorIds, (ids) => this.client.getSensors(ids, signal, onSend), signal)) {
                 if (!hasDeviceType(sensor) || this.#isCachedWithUnknownType(sensor)) {
                     continue;
                 }
@@ -1010,12 +1038,12 @@ class MyAlarmComPlatform {
         let reached = false;
         const { sent, onSend } = this.#startRead();
         try {
-            for (const resource of await this.client.getPartitions(partitionIds, signal, onSend)) {
+            for (const resource of await this.#readApart(partitionIds, (ids) => this.client.getPartitions(ids, signal, onSend), signal)) {
                 readPartitions.add(resource.id);
                 this.#applyRead(resource.id, sent, () => this.#partitions.get(resource.id)?.update(resource));
             }
             reached = partitionIds.length > 0;
-            for (const resource of await this.client.getSensors(sensorIds, signal, onSend)) {
+            for (const resource of await this.#readApart(sensorIds, (ids) => this.client.getSensors(ids, signal, onSend), signal)) {
                 if (!hasDeviceType(resource)) {
                     continue;
                 }

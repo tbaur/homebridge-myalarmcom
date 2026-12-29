@@ -296,6 +296,31 @@ describe('discovering an Alarm.com account', () => {
     expect(log.warnings.join('\n')).toMatch(/no longer lists 1 device\(s\) in HomeKit: "Old Garage Door"/)
   })
 
+  // Nobody has seen what Alarm.com answers for a device that it no longer has.
+  it('reads every other device when Alarm.com refuses the one that is waiting for removal', async () => {
+    nock.cleanAll()
+    interceptSignIn()
+    nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
+    nock(BASE_URL).get('/web/api/systems/systems/7654321').reply(200, SYSTEM_WITH_EVERY_SENSOR)
+    nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(partitionsFixture.data))
+    nock(BASE_URL).persist().get('/web/api/devices/sensors')
+      .query((query) => [query['ids[]'], query.ids].flat(2).includes('1234567-3'))
+      .reply(404)
+    nock(BASE_URL).persist().get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(sensorsFixture.data))
+
+    const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    const stale = new api.platformAccessory('Old Garage Door', api.hap.uuid.generate('myalarmcom-1234567-3'))
+    stale.context = { deviceId: '1234567-3', kind: 'contact', displayName: 'Old Garage Door' }
+    platform.configureAccessory(stale as never)
+    api.emit('didFinishLaunching')
+    await waitForDiscovery()
+
+    expect(log.errors).toEqual([])
+    expect(log.warnings.join('\n')).not.toMatch(/Initial discovery failed/)
+    expect(api.registeredNames).toContain('Front Door')
+    expect(api.unregistered).toEqual([])
+  })
+
   it('unregisters a cached accessory that is now ignored in config', async () => {
     const platform = new MyAlarmComPlatform(log, {
       ...CONFIG,
