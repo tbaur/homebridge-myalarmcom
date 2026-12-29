@@ -679,11 +679,16 @@ export class AlarmComClient {
     return { partitionIds, sensorIds }
   }
 
-  /** Fetch a collection in batches the API will accept. */
+  /**
+   * Fetch a collection in batches the API will accept.
+   *
+   * @param onSend Called each time a request goes out, a retry included.
+   */
   async #getBatched<T>(
     baseUrl: string,
     ids: readonly string[],
     signal?: AbortSignal,
+    onSend?: () => void,
   ): Promise<Resource<T>[]> {
     if (ids.length === 0) {
       return []
@@ -695,7 +700,10 @@ export class AlarmComClient {
     // prevent, and discovery is not latency-sensitive.
     for (const chunk of chunkIds(ids)) {
       const url = buildBatchUrl(baseUrl, chunk)
-      const response = await this.#request<unknown>(url, signal ? { signal } : {})
+      const response = await this.#request<unknown>(url, {
+        ...(signal ? { signal } : {}),
+        ...(onSend ? { onSend } : {}),
+      })
       results.push(...readCollection<T>(response, url))
     }
 
@@ -706,16 +714,18 @@ export class AlarmComClient {
   async getSensors(
     ids: readonly string[],
     signal?: AbortSignal,
+    onSend?: () => void,
   ): Promise<Resource<SensorAttributes>[]> {
-    return this.#getBatched<SensorAttributes>(SENSORS_URL, ids, signal)
+    return this.#getBatched<SensorAttributes>(SENSORS_URL, ids, signal, onSend)
   }
 
   /** Read the current state of the given partitions. */
   async getPartitions(
     ids: readonly string[],
     signal?: AbortSignal,
+    onSend?: () => void,
   ): Promise<Resource<PartitionAttributes>[]> {
-    return this.#getBatched<PartitionAttributes>(PARTITIONS_URL, ids, signal)
+    return this.#getBatched<PartitionAttributes>(PARTITIONS_URL, ids, signal, onSend)
   }
 
   /**
@@ -785,9 +795,10 @@ export class AlarmComClient {
         `during command [${tag}]`,
         isRejectedOutright,
       )
-      // A 200 that is not a document cannot say whether the panel acted. It is
-      // reported as unknown, like a reply that is not JSON at all.
-      if (!isRecord(response)) {
+      // A 200 that is not a document, or one that lists errors, cannot say
+      // whether the panel acted. It is reported as unknown, like a reply that
+      // is not JSON at all.
+      if (!isRecord(response) || (Array.isArray(response.errors) && response.errors.length > 0)) {
         throw new ApiParseError(`Alarm.com accepted the command [${tag}], but its reply could not be read`)
       }
       return isResource<PartitionAttributes>(response.data) ? response.data : undefined

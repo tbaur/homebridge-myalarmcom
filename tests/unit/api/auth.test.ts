@@ -220,6 +220,35 @@ describe('authenticate', () => {
     expect(error.message).toMatch(/lock the account/)
   })
 
+  /**
+   * A refused password re-renders the sign-in form. A maintenance page or an
+   * interstitial also comes with a 200, and reading it as a refused password
+   * stopped the plugin for good, with a password that was right.
+   */
+  it.each([
+    ['a maintenance page', '<html><body>We are down for maintenance</body></html>'],
+    ['an empty body', ''],
+  ])('does not take %s on the sign-in post for a rejected password', async (_label, body) => {
+    interceptLoginPage()
+    nock(BASE_URL).post('/web/Default.aspx').reply(200, body)
+
+    const error = await captureRejection(authenticate(CREDENTIALS, log))
+
+    expect(error).not.toBeInstanceOf(CredentialsRejectedError)
+    // Tried again only after the full sign-in floor, because a password was sent.
+    expect(error).toBeInstanceOf(AuthenticationError)
+    expect(error.message).toMatch(/neither accepted nor refused/)
+  })
+
+  // One hidden field may be renamed. The password box alone still says it is the form.
+  it('still takes a re-rendered form with a changed hidden field for a rejected password', async () => {
+    interceptLoginPage()
+    nock(BASE_URL).post('/web/Default.aspx')
+      .reply(200, loginPageHtml().replace(/<input[^>]*name="__PREVIOUSPAGE"[^>]*>/, ''))
+
+    await expect(authenticate(CREDENTIALS, log)).rejects.toBeInstanceOf(CredentialsRejectedError)
+  })
+
   // The session manager backs off for at least this long, so it has to arrive.
   it('carries a Retry-After from a throttled sign-in page', async () => {
     nock(BASE_URL).get('/login').reply(429, 'slow down', { 'Retry-After': '30' })

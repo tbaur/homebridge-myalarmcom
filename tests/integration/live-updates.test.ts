@@ -148,6 +148,8 @@ describe('staying up to date after discovery', () => {
   let sensorReads: string[][]
   /** Attributes Alarm.com's API reports instead of the fixture's, by sensor id. */
   let sensorOverrides: Record<string, Record<string, unknown>>
+  /** Answers for the next partition reads, in the order the reads are sent. */
+  let partitionAnswers: { state: number, delayMs: number }[]
 
   function requestedIds(request: Request): string[] {
     return new URL(request.url).searchParams.getAll('ids[]')
@@ -169,9 +171,20 @@ describe('staying up to date after discovery', () => {
       .persist()
       .get('/web/api/devices/partitions')
       .query(true)
-      .reply(200, (request: Request) => ({
-        data: partitionsFixture.data.filter((partition) => requestedIds(request).includes(partition.id)),
-      }))
+      .reply(200, async (request: Request) => {
+        const answer = partitionAnswers.shift()
+        if (answer) {
+          await new Promise((resolve) => setTimeout(resolve, answer.delayMs))
+        }
+        return {
+          data: partitionsFixture.data
+            .filter((partition) => requestedIds(request).includes(partition.id))
+            .map((partition) => ({
+              ...partition,
+              attributes: { ...partition.attributes, ...(answer ? { state: answer.state } : {}) },
+            })),
+        }
+      })
 
     nock(BASE_URL)
       .persist()
@@ -234,6 +247,7 @@ describe('staying up to date after discovery', () => {
     log = createHomebridgeLogging()
     sensorReads = []
     sensorOverrides = {}
+    partitionAnswers = []
     mockPushWindowMs = 60_000
     mockFollowUpDelaysMs = [60_000]
     mockSettleGraceMs = 15_000
@@ -528,6 +542,33 @@ describe('staying up to date after discovery', () => {
 
     await waitFor(() => sensorReads.length > 0, { description: 'the poll to issue a read' })
     expect(sensorReads[0]).toEqual([FRONT_DOOR, KITCHEN_WINDOW, '1234567-15', '1234567-16'])
+  })
+
+  /**
+   * A poll and the read after a push run side by side. When the poll's answer
+   * was the slower one, it put the panel back to "armed" after the newer read
+   * had shown it disarmed, and that stood until the next poll.
+   */
+  it('drops a slow answer when a read sent after it has already been shown', async () => {
+    useOnlyPollTimer()
+    await launch()
+    const shown: unknown[] = []
+    const panel = api.registered.find((accessory) => accessory.getService(api.hap.Service.SecuritySystem))
+      ?.getService(api.hap.Service.SecuritySystem)
+      ?.getCharacteristic(api.hap.Characteristic.SecuritySystemCurrentState)
+    panel?.on('change', ({ newValue }) => shown.push(newValue))
+    partitionAnswers = [{ state: 3, delayMs: 2_000 }, { state: 1, delayMs: 0 }]
+
+    sensorReads.length = 0
+    jest.advanceTimersByTime(60_000)
+    await waitFor(() => partitionAnswers.length === 1, { description: 'the poll to be sent' })
+    pushEvent({ ...DOOR_OPENED, DeviceId: 127, EventType: 8 })
+    await waitFor(() => partitionAnswers.length === 0, { description: 'the read after the push' })
+    // The poll reads the sensors once its slow partition answer is in.
+    await waitFor(() => sensorReads.length > 0, { description: 'the poll to go on' })
+
+    expect(panel?.value).toBe(api.hap.Characteristic.SecuritySystemCurrentState.DISARMED)
+    expect(shown).not.toContain(api.hap.Characteristic.SecuritySystemCurrentState.AWAY_ARM)
   })
 
   it('stops polling once Homebridge shuts down', async () => {

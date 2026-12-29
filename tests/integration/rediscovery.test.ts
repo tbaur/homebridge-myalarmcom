@@ -312,6 +312,35 @@ describe('re-enumerating the account while running', () => {
   })
 
   /**
+   * An ordinary poll shows a device type it does not know as "No Response". The
+   * hourly check removed the accessory over the same reading, and with it the
+   * room, name and automations.
+   */
+  it('keeps a published sensor that comes back with a type it does not support', async () => {
+    await launch()
+    const frontDoor = api.registered.find((accessory) => accessory.displayName === 'Front Door')
+
+    sensorAttributeOverrides[FRONT_DOOR] = { deviceType: 0 }
+    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, systemFixture)
+    await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('unsupported device type 0'))
+        || api.unregistered.length > 0,
+      'the reading to be handled',
+    )
+    // Long enough for the pass that saw it to finish, and for another.
+    await waitOutRediscoveryInterval()
+    sensorReads.length = 0
+    await pollUntil(() => sensorReads.length > 1, 'a later pass')
+
+    expect(api.unregistered).toEqual([])
+    expect(sensorReads[0]).toContain(FRONT_DOOR)
+    await expect(frontDoor?.getService(api.hap.Service.ContactSensor)
+      ?.getCharacteristic(api.hap.Characteristic.ContactSensorState).handleGetRequest())
+      .rejects.toBe(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+  })
+
+  /**
    * Regression. The due-time was stamped only when rediscovery succeeded, so a
    * failing one stayed due and ran again on every single poll instead of once
    * an interval. Alarm.com locks accounts for exactly that traffic pattern, and

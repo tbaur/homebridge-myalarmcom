@@ -40,6 +40,17 @@ function nameOrFallback(description, fallback) {
     return typeof description === 'string' && description.trim() !== '' ? description : fallback;
 }
 /**
+ * The saved context of a cached accessory, or an empty one when it cannot be read.
+ *
+ * Homebridge hands back whatever the cache file holds, and for an entry
+ * without a context that is `undefined`. Reading a field of it threw, which
+ * stopped startup for good.
+ */
+function contextOf(accessory) {
+    const context = accessory.context;
+    return typeof context === 'object' && context !== null ? context : {};
+}
+/**
  * Stand-in used when the configuration is unusable.
  *
  * The platform still constructs its logger and diagnostics so it can explain
@@ -157,6 +168,17 @@ class MyAlarmComPlatform {
      * two intervals after the last good one finds that reading old enough.
      */
     #readAt = new Map();
+    /**
+     * Which sent read each device's shown reading came from, counted in the
+     * order the reads went out.
+     *
+     * A poll and the read after a push or a command run side by side, and the
+     * older one can be answered last. Shown then, it put a panel that had just
+     * been disarmed back to armed until the next poll.
+     */
+    #readOrder = new Map();
+    /** Reads sent so far, for {@link #readOrder}. */
+    #sentReads = 0;
     /** Whether any published device is being shown to HomeKit as stale. */
     #isStateStale = false;
     /** Whether every published device went stale, so the log said connectivity was lost. */
@@ -469,7 +491,7 @@ class MyAlarmComPlatform {
     #holdBulkRemoval(devices) {
         const listed = new Set([...devices.partitionIds, ...devices.sensorIds]);
         const leaving = [...this.#cachedAccessories.values()]
-            .map((accessory) => accessory.context)
+            .map(contextOf)
             .filter((context) => (context.deviceId !== undefined
             && !listed.has(context.deviceId)
             && !this.#config.ignoredDeviceIds.has(context.deviceId)));
@@ -528,23 +550,26 @@ class MyAlarmComPlatform {
         /** Read successfully but deliberately not published, by policy. */
         const skipped = new Set();
         let reached = false;
-        const sentAt = Date.now();
+        const sent = { startedAt: Date.now(), order: 0 };
+        const onSend = () => {
+            sent.order = ++this.#sentReads;
+        };
         try {
-            for (const partition of await this.client.getPartitions(partitionIds, signal)) {
-                this.#readAt.set(partition.id, sentAt);
-                this.#syncPartition(partition);
+            for (const partition of await this.client.getPartitions(partitionIds, signal, onSend)) {
                 readPartitions.add(partition.id);
+                this.#applyRead(partition.id, sent, () => this.#syncPartition(partition));
             }
             reached = partitionIds.length > 0;
-            for (const sensor of await this.client.getSensors(sensorIds, signal)) {
+            for (const sensor of await this.client.getSensors(sensorIds, signal, onSend)) {
                 if (!hasDeviceType(sensor)) {
                     continue;
                 }
-                this.#readAt.set(sensor.id, sentAt);
-                if (!this.#syncSensor(sensor, reason)) {
-                    skipped.add(sensor.id);
-                }
                 readSensors.add(sensor.id);
+                this.#applyRead(sensor.id, sent, () => {
+                    if (!this.#syncSensor(sensor, reason)) {
+                        skipped.add(sensor.id);
+                    }
+                });
             }
             reached ||= sensorIds.length > 0;
         }
@@ -571,6 +596,16 @@ class MyAlarmComPlatform {
         // simply declined to publish.
         this.#removeStaleAccessories(new Set([...this.#partitions.keys(), ...this.#sensors.keys(), ...unreadable]), skipped);
     }
+    /** Show what a read found for a device, unless a read sent later has already been shown. */
+    #applyRead(deviceId, read, show) {
+        if (read.order < (this.#readOrder.get(deviceId) ?? 0)) {
+            this.#log.debug(`Dropping an answer for ${deviceId} that a newer read has overtaken`);
+            return;
+        }
+        this.#readOrder.set(deviceId, read.order);
+        this.#readAt.set(deviceId, read.startedAt);
+        show();
+    }
     /** Write back every cached accessory this discovery changed, in one call. */
     #flushCacheWrites() {
         if (this.#pendingCacheWrites.size === 0) {
@@ -580,12 +615,16 @@ class MyAlarmComPlatform {
         this.#pendingCacheWrites.clear();
         this.api.updatePlatformAccessories(accessories);
     }
+    /** The accessory UUID for a device, which never changes for the same device. */
+    #uuidOf(deviceId) {
+        return this.api.hap.uuid.generate(`${settings_1.UUID_PREFIX}${deviceId}`);
+    }
     /** Find or create the accessory for a device, restoring from cache if present. */
     #resolveAccessory(deviceId, displayName, context) {
-        const uuid = this.api.hap.uuid.generate(`${settings_1.UUID_PREFIX}${deviceId}`);
+        const uuid = this.#uuidOf(deviceId);
         const cached = this.#cachedAccessories.get(uuid);
         if (cached) {
-            cached.context = { ...cached.context, ...context };
+            cached.context = { ...contextOf(cached), ...context };
             this.#pendingCacheWrites.add(cached);
             return { accessory: cached, isNew: false };
         }
@@ -651,15 +690,22 @@ class MyAlarmComPlatform {
                 this.#log.debug(message);
             }
         };
+        // A device already in HomeKit keeps its tile, which shows "No Response"
+        // while the type is unknown, just as an ordinary poll leaves it. Removing it
+        // over one odd reading would lose its room, name and automations.
+        const published = this.#sensors.get(deviceId);
+        if (!kind && published) {
+            published.update(resource);
+            return true;
+        }
         if (!kind) {
             announce(`Skipping "${displayName}" (${deviceId}): Alarm.com device type ${String(attributes.deviceType)} is not supported yet.`);
-            // Drop a previously published handler so post-sync stale removal can
-            // unregister the HomeKit accessory on a live rediscovery.
-            this.#forgetSensor(deviceId);
             return false;
         }
         if (attributes.isMonitoringEnabled === false && !this.#config.includeUnmonitoredSensors) {
             announce(`Skipping "${displayName}" (${deviceId}): Alarm.com reports monitoring is disabled. Set "includeUnmonitoredSensors" to expose it anyway.`);
+            // Drop a previously published handler so post-sync stale removal can
+            // unregister the HomeKit accessory on a live rediscovery.
             this.#forgetSensor(deviceId);
             return false;
         }
@@ -723,13 +769,17 @@ class MyAlarmComPlatform {
      * @param skippedIds Devices still on the account that this plugin declined to
      *   publish. They are removed too, but saying "no longer on the account" about
      *   them would be untrue and would send the user looking at their panel.
+     *
+     * An accessory is matched by its UUID, which is made from the device id. One
+     * whose saved context had lost that id was removed as if its device had left.
      */
     #removeStaleAccessories(liveIds, skippedIds = new Set()) {
+        const liveUuids = new Set([...liveIds].map((id) => this.#uuidOf(id)));
         for (const [uuid, accessory] of this.#cachedAccessories) {
-            const deviceId = accessory.context.deviceId;
-            if (deviceId !== undefined && liveIds.has(deviceId)) {
+            if (liveUuids.has(uuid)) {
                 continue;
             }
+            const deviceId = contextOf(accessory).deviceId;
             const reason = deviceId !== undefined && skippedIds.has(deviceId)
                 ? 'which this plugin is not publishing'
                 : 'which is no longer on the account';
@@ -938,21 +988,22 @@ class MyAlarmComPlatform {
         const readPartitions = new Set();
         const readSensors = new Set();
         let reached = false;
-        const sentAt = Date.now();
+        const sent = { startedAt: Date.now(), order: 0 };
+        const onSend = () => {
+            sent.order = ++this.#sentReads;
+        };
         try {
-            for (const resource of await this.client.getPartitions(partitionIds, signal)) {
-                this.#readAt.set(resource.id, sentAt);
-                this.#partitions.get(resource.id)?.update(resource);
+            for (const resource of await this.client.getPartitions(partitionIds, signal, onSend)) {
                 readPartitions.add(resource.id);
+                this.#applyRead(resource.id, sent, () => this.#partitions.get(resource.id)?.update(resource));
             }
             reached = partitionIds.length > 0;
-            for (const resource of await this.client.getSensors(sensorIds, signal)) {
+            for (const resource of await this.client.getSensors(sensorIds, signal, onSend)) {
                 if (!hasDeviceType(resource)) {
                     continue;
                 }
-                this.#readAt.set(resource.id, sentAt);
-                this.#sensors.get(resource.id)?.update(resource);
                 readSensors.add(resource.id);
+                this.#applyRead(resource.id, sent, () => this.#sensors.get(resource.id)?.update(resource));
             }
             reached ||= sensorIds.length > 0;
         }

@@ -84,7 +84,8 @@ function buildLoginBody(username, password, hiddenFields) {
  * @throws {LoginFormError} The login page could not be parsed.
  * @throws {TwoFactorRequiredError} Alarm.com demanded two-factor verification.
  * @throws {CredentialsRejectedError} The username or password was rejected.
- * @throws {AuthenticationError} Signed in, but without the cookie the API needs.
+ * @throws {AuthenticationError} The answer was neither a session nor a refusal,
+ *   or it was a session without the cookie the API needs.
  */
 async function authenticate(credentials, log, signal) {
     const pageResponse = await (0, http_1.httpRequest)(settings_1.LOGIN_PAGE_URL, {
@@ -115,7 +116,7 @@ async function authenticate(credentials, log, signal) {
         // Cookie *names* only — never values, fingerprints, or length bands.
         log.debug(`login responded ${loginResponse.status} with cookies [${jar.names.join(', ')}]`);
     }
-    assertLoginSucceeded(loginResponse.status, loginResponse.headers);
+    assertLoginSucceeded(loginResponse);
     const ajaxKey = jar.get(settings_1.CSRF_COOKIE_NAME);
     if (!ajaxKey) {
         throw new errors_1.AuthenticationError(`Signed in but Alarm.com did not return the "${settings_1.CSRF_COOKIE_NAME}" cookie needed to call its API.`);
@@ -139,17 +140,35 @@ function buildLoginHeaders(credentials) {
     return headers;
 }
 /**
- * Turn a login status into the right error, or return for success.
+ * Whether a page is the sign-in form.
+ *
+ * Either sign is enough. A page wrongly taken for the form stops the plugin
+ * until a restart, and one wrongly taken for something else sends a refused
+ * password again, which can lock the account.
+ */
+function isLoginForm(html) {
+    return html.includes(`name="${settings_1.PASSWORD_FIELD}"`) || scrapeHiddenFields(html).missing.length === 0;
+}
+/**
+ * Turn the answer to a sign-in into the right error, or return for success.
  *
  * A WebForms login reports failure by re-rendering the form with a 200 rather
- * than redirecting, so success is the redirect and 200 is the error case.
+ * than redirecting, so success is the redirect and 200 is the error case. The
+ * form has to be there: a maintenance page is a 200 as well, and calling that a
+ * rejected password stopped the plugin for good with the right one configured.
  */
-function assertLoginSucceeded(status, headers) {
+function assertLoginSucceeded({ status, headers, text }) {
     if (status === 409) {
         throw new errors_1.TwoFactorRequiredError();
     }
     if (status === 200) {
-        throw new errors_1.CredentialsRejectedError('Alarm.com rejected the username or password. Repeated failures can lock the account.');
+        if (isLoginForm(text)) {
+            throw new errors_1.CredentialsRejectedError('Alarm.com rejected the username or password. Repeated failures can lock the account.');
+        }
+        // Not retried in seconds like an outage: a password was sent, so the next
+        // attempt waits for the full sign-in floor.
+        throw new errors_1.AuthenticationError('Alarm.com neither accepted nor refused the sign-in: it answered with a page this plugin does not know. '
+            + 'It may be down for maintenance.');
     }
     // Success is a redirect. Any other status is the service answering with
     // something other than a rejected password, and must not be reported as one.

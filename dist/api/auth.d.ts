@@ -61,7 +61,8 @@ export declare function buildLoginBody(username: string, password: string, hidde
  * @throws {LoginFormError} The login page could not be parsed.
  * @throws {TwoFactorRequiredError} Alarm.com demanded two-factor verification.
  * @throws {CredentialsRejectedError} The username or password was rejected.
- * @throws {AuthenticationError} Signed in, but without the cookie the API needs.
+ * @throws {AuthenticationError} The answer was neither a session nor a refusal,
+ *   or it was a session without the cookie the API needs.
  */
 export declare function authenticate(credentials: Credentials, log: Logger, signal?: AbortSignal): Promise<Session>;
 /**

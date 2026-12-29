@@ -480,8 +480,12 @@ class AlarmComClient {
         }
         return { partitionIds, sensorIds };
     }
-    /** Fetch a collection in batches the API will accept. */
-    async #getBatched(baseUrl, ids, signal) {
+    /**
+     * Fetch a collection in batches the API will accept.
+     *
+     * @param onSend Called each time a request goes out, a retry included.
+     */
+    async #getBatched(baseUrl, ids, signal, onSend) {
         if (ids.length === 0) {
             return [];
         }
@@ -490,18 +494,21 @@ class AlarmComClient {
         // prevent, and discovery is not latency-sensitive.
         for (const chunk of chunkIds(ids)) {
             const url = buildBatchUrl(baseUrl, chunk);
-            const response = await this.#request(url, signal ? { signal } : {});
+            const response = await this.#request(url, {
+                ...(signal ? { signal } : {}),
+                ...(onSend ? { onSend } : {}),
+            });
             results.push(...readCollection(response, url));
         }
         return results;
     }
     /** Read the current state of the given sensors. */
-    async getSensors(ids, signal) {
-        return this.#getBatched(settings_1.SENSORS_URL, ids, signal);
+    async getSensors(ids, signal, onSend) {
+        return this.#getBatched(settings_1.SENSORS_URL, ids, signal, onSend);
     }
     /** Read the current state of the given partitions. */
-    async getPartitions(ids, signal) {
-        return this.#getBatched(settings_1.PARTITIONS_URL, ids, signal);
+    async getPartitions(ids, signal, onSend) {
+        return this.#getBatched(settings_1.PARTITIONS_URL, ids, signal, onSend);
     }
     /**
      * Send an arming command to a partition.
@@ -557,9 +564,10 @@ class AlarmComClient {
                 isSent = false;
                 return attempt();
             }, `during command [${tag}]`, isRejectedOutright);
-            // A 200 that is not a document cannot say whether the panel acted. It is
-            // reported as unknown, like a reply that is not JSON at all.
-            if (!isRecord(response)) {
+            // A 200 that is not a document, or one that lists errors, cannot say
+            // whether the panel acted. It is reported as unknown, like a reply that
+            // is not JSON at all.
+            if (!isRecord(response) || (Array.isArray(response.errors) && response.errors.length > 0)) {
                 throw new errors_1.ApiParseError(`Alarm.com accepted the command [${tag}], but its reply could not be read`);
             }
             return isResource(response.data) ? response.data : undefined;

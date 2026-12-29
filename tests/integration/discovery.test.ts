@@ -256,6 +256,29 @@ describe('discovering an Alarm.com account', () => {
     expect(api.updated.map((accessory) => accessory.displayName).sort()).toEqual(['Front Door', 'Kitchen Window'])
   })
 
+  /**
+   * The saved context names the device. Without one the accessory was taken for
+   * a device that had left the account, and was removed and added again, which
+   * loses its room, name and automations. Its UUID still says which device it is.
+   */
+  it.each([
+    ['empty', {}],
+    ['missing', undefined],
+  ])('keeps a cached accessory whose saved context is %s', async (_label, context) => {
+    const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
+    const cached = new api.platformAccessory('Front Door', api.hap.uuid.generate('myalarmcom-1234567-1'))
+    Object.assign(cached, { context })
+    platform.configureAccessory(cached as never)
+
+    api.emit('didFinishLaunching')
+    await waitForDiscovery()
+
+    expect(log.errors).toEqual([])
+    expect(api.unregistered).toEqual([])
+    expect(api.registeredNames).not.toContain('Front Door')
+    expect(cached.context).toMatchObject({ deviceId: '1234567-1', kind: 'contact' })
+  })
+
   it('unregisters an accessory for a device that is no longer on the account', async () => {
     const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
     const stale = new api.platformAccessory('Old Garage Door', api.hap.uuid.generate('myalarmcom-1234567-3'))

@@ -82,6 +82,26 @@ function nameOrFallback(description: unknown, fallback: string): string {
 /** What the platform stores on any accessory it publishes. */
 type AccessoryContext = PartitionAccessoryContext | SensorAccessoryContext
 
+/**
+ * The saved context of a cached accessory, or an empty one when it cannot be read.
+ *
+ * Homebridge hands back whatever the cache file holds, and for an entry
+ * without a context that is `undefined`. Reading a field of it threw, which
+ * stopped startup for good.
+ */
+function contextOf(accessory: PlatformAccessory): Partial<AccessoryContext> {
+  const context: unknown = accessory.context
+  return typeof context === 'object' && context !== null ? context : {}
+}
+
+/** A read of Alarm.com, for telling an old answer from a newer one. */
+interface SentRead {
+  /** When the read was started, for how old its answer is. */
+  readonly startedAt: number
+  /** Where its request stands among all reads sent, a retry included. */
+  order: number
+}
+
 /** A contact standing open, as the arming check sees it. */
 export interface OpenContact {
   name: string
@@ -213,6 +233,17 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * two intervals after the last good one finds that reading old enough.
    */
   readonly #readAt = new Map<string, number>()
+  /**
+   * Which sent read each device's shown reading came from, counted in the
+   * order the reads went out.
+   *
+   * A poll and the read after a push or a command run side by side, and the
+   * older one can be answered last. Shown then, it put a panel that had just
+   * been disarmed back to armed until the next poll.
+   */
+  readonly #readOrder = new Map<string, number>()
+  /** Reads sent so far, for {@link #readOrder}. */
+  #sentReads = 0
   /** Whether any published device is being shown to HomeKit as stale. */
   #isStateStale = false
   /** Whether every published device went stale, so the log said connectivity was lost. */
@@ -576,7 +607,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   #holdBulkRemoval(devices: SystemDevices): SystemDevices {
     const listed = new Set([...devices.partitionIds, ...devices.sensorIds])
     const leaving = [...this.#cachedAccessories.values()]
-      .map((accessory) => accessory.context as Partial<AccessoryContext>)
+      .map(contextOf)
       .filter((context): context is Partial<AccessoryContext> & { deviceId: string } => (
         context.deviceId !== undefined
         && !listed.has(context.deviceId)
@@ -652,24 +683,27 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     /** Read successfully but deliberately not published, by policy. */
     const skipped = new Set<string>()
     let reached = false
-    const sentAt = Date.now()
+    const sent: SentRead = { startedAt: Date.now(), order: 0 }
+    const onSend = (): void => {
+      sent.order = ++this.#sentReads
+    }
 
     try {
-      for (const partition of await this.client.getPartitions(partitionIds, signal)) {
-        this.#readAt.set(partition.id, sentAt)
-        this.#syncPartition(partition)
+      for (const partition of await this.client.getPartitions(partitionIds, signal, onSend)) {
         readPartitions.add(partition.id)
+        this.#applyRead(partition.id, sent, () => this.#syncPartition(partition))
       }
       reached = partitionIds.length > 0
-      for (const sensor of await this.client.getSensors(sensorIds, signal)) {
+      for (const sensor of await this.client.getSensors(sensorIds, signal, onSend)) {
         if (!hasDeviceType(sensor)) {
           continue
         }
-        this.#readAt.set(sensor.id, sentAt)
-        if (!this.#syncSensor(sensor, reason)) {
-          skipped.add(sensor.id)
-        }
         readSensors.add(sensor.id)
+        this.#applyRead(sensor.id, sent, () => {
+          if (!this.#syncSensor(sensor, reason)) {
+            skipped.add(sensor.id)
+          }
+        })
       }
       reached ||= sensorIds.length > 0
     } finally {
@@ -704,6 +738,17 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     )
   }
 
+  /** Show what a read found for a device, unless a read sent later has already been shown. */
+  #applyRead(deviceId: string, read: SentRead, show: () => void): void {
+    if (read.order < (this.#readOrder.get(deviceId) ?? 0)) {
+      this.#log.debug(`Dropping an answer for ${deviceId} that a newer read has overtaken`)
+      return
+    }
+    this.#readOrder.set(deviceId, read.order)
+    this.#readAt.set(deviceId, read.startedAt)
+    show()
+  }
+
   /** Write back every cached accessory this discovery changed, in one call. */
   #flushCacheWrites(): void {
     if (this.#pendingCacheWrites.size === 0) {
@@ -714,17 +759,22 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     this.api.updatePlatformAccessories(accessories)
   }
 
+  /** The accessory UUID for a device, which never changes for the same device. */
+  #uuidOf(deviceId: string): string {
+    return this.api.hap.uuid.generate(`${UUID_PREFIX}${deviceId}`)
+  }
+
   /** Find or create the accessory for a device, restoring from cache if present. */
   #resolveAccessory(
     deviceId: string,
     displayName: string,
     context: AccessoryContext,
   ): { accessory: PlatformAccessory, isNew: boolean } {
-    const uuid = this.api.hap.uuid.generate(`${UUID_PREFIX}${deviceId}`)
+    const uuid = this.#uuidOf(deviceId)
     const cached = this.#cachedAccessories.get(uuid)
 
     if (cached) {
-      cached.context = { ...cached.context, ...context }
+      cached.context = { ...contextOf(cached), ...context }
       this.#pendingCacheWrites.add(cached)
       return { accessory: cached, isNew: false }
     }
@@ -804,13 +854,19 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
     }
 
+    // A device already in HomeKit keeps its tile, which shows "No Response"
+    // while the type is unknown, just as an ordinary poll leaves it. Removing it
+    // over one odd reading would lose its room, name and automations.
+    const published = this.#sensors.get(deviceId)
+    if (!kind && published) {
+      published.update(resource)
+      return true
+    }
+
     if (!kind) {
       announce(
         `Skipping "${displayName}" (${deviceId}): Alarm.com device type ${String(attributes.deviceType)} is not supported yet.`,
       )
-      // Drop a previously published handler so post-sync stale removal can
-      // unregister the HomeKit accessory on a live rediscovery.
-      this.#forgetSensor(deviceId)
       return false
     }
 
@@ -818,6 +874,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       announce(
         `Skipping "${displayName}" (${deviceId}): Alarm.com reports monitoring is disabled. Set "includeUnmonitoredSensors" to expose it anyway.`,
       )
+      // Drop a previously published handler so post-sync stale removal can
+      // unregister the HomeKit accessory on a live rediscovery.
       this.#forgetSensor(deviceId)
       return false
     }
@@ -892,17 +950,21 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * @param skippedIds Devices still on the account that this plugin declined to
    *   publish. They are removed too, but saying "no longer on the account" about
    *   them would be untrue and would send the user looking at their panel.
+   *
+   * An accessory is matched by its UUID, which is made from the device id. One
+   * whose saved context had lost that id was removed as if its device had left.
    */
   #removeStaleAccessories(
     liveIds: ReadonlySet<string>,
     skippedIds: ReadonlySet<string> = new Set(),
   ): void {
-    for (const [uuid, accessory] of this.#cachedAccessories) {
-      const deviceId = (accessory.context as Partial<AccessoryContext>).deviceId
+    const liveUuids = new Set([...liveIds].map((id) => this.#uuidOf(id)))
 
-      if (deviceId !== undefined && liveIds.has(deviceId)) {
+    for (const [uuid, accessory] of this.#cachedAccessories) {
+      if (liveUuids.has(uuid)) {
         continue
       }
+      const deviceId = contextOf(accessory).deviceId
 
       const reason = deviceId !== undefined && skippedIds.has(deviceId)
         ? 'which this plugin is not publishing'
@@ -1130,21 +1192,22 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const readPartitions = new Set<string>()
     const readSensors = new Set<string>()
     let reached = false
-    const sentAt = Date.now()
+    const sent: SentRead = { startedAt: Date.now(), order: 0 }
+    const onSend = (): void => {
+      sent.order = ++this.#sentReads
+    }
     try {
-      for (const resource of await this.client.getPartitions(partitionIds, signal)) {
-        this.#readAt.set(resource.id, sentAt)
-        this.#partitions.get(resource.id)?.update(resource)
+      for (const resource of await this.client.getPartitions(partitionIds, signal, onSend)) {
         readPartitions.add(resource.id)
+        this.#applyRead(resource.id, sent, () => this.#partitions.get(resource.id)?.update(resource))
       }
       reached = partitionIds.length > 0
-      for (const resource of await this.client.getSensors(sensorIds, signal)) {
+      for (const resource of await this.client.getSensors(sensorIds, signal, onSend)) {
         if (!hasDeviceType(resource)) {
           continue
         }
-        this.#readAt.set(resource.id, sentAt)
-        this.#sensors.get(resource.id)?.update(resource)
         readSensors.add(resource.id)
+        this.#applyRead(resource.id, sent, () => this.#sensors.get(resource.id)?.update(resource))
       }
       reached ||= sensorIds.length > 0
     } finally {
