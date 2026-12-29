@@ -79,9 +79,9 @@ export declare class AlarmComClient {
     /** List the partition and sensor IDs belonging to a system. */
     getSystemDevices(systemId: string, signal?: AbortSignal): Promise<SystemDevices>;
     /** Read the current state of the given sensors. */
-    getSensors(ids: readonly string[], signal?: AbortSignal): Promise<Resource<SensorAttributes>[]>;
+    getSensors(ids: readonly string[], signal?: AbortSignal, onSend?: (ids: readonly string[]) => void): Promise<Resource<SensorAttributes>[]>;
     /** Read the current state of the given partitions. */
-    getPartitions(ids: readonly string[], signal?: AbortSignal): Promise<Resource<PartitionAttributes>[]>;
+    getPartitions(ids: readonly string[], signal?: AbortSignal, onSend?: (ids: readonly string[]) => void): Promise<Resource<PartitionAttributes>[]>;
     /**
      * Send an arming command to a partition.
      *

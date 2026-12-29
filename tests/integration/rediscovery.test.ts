@@ -207,7 +207,13 @@ describe('re-enumerating the account while running', () => {
     // The system id is cached, so only the device list is fetched again.
     nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
     await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('no longer lists 1 device(s)')),
+      'the removal to be held',
+    )
+    expect(api.unregistered).toEqual([])
 
+    await waitOutRediscoveryInterval()
     await pollUntil(() => api.unregistered.length > 0, 'the device to be dropped')
     expect(api.unregistered.map((accessory) => accessory.displayName)).toEqual(['Front Door'])
   })
@@ -234,7 +240,7 @@ describe('re-enumerating the account while running', () => {
 
     await waitOutRediscoveryInterval()
     await pollUntil(
-      () => log.warnings.some((message) => message.includes('no longer lists 2 devices')),
+      () => log.warnings.some((message) => message.includes('no longer lists 2 device(s)')),
       'the removal to be held',
     )
     expect(api.unregistered).toEqual([])
@@ -246,13 +252,14 @@ describe('re-enumerating the account while running', () => {
 
   it('stops polling a device it has dropped', async () => {
     await launch()
-    nock(BASE_URL).get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
+    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
+    await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('no longer lists 1 device(s)')),
+      'the removal to be held',
+    )
     await waitOutRediscoveryInterval()
     await pollUntil(() => api.unregistered.length > 0, 'the device to be dropped')
-
-    // Further polls may also be rediscoveries (short interval + waitFor latency);
-    // keep the reduced system list available so they do not hang on a missing nock.
-    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
 
     sensorReads.length = 0
     await pollUntil(() => sensorReads.length > 0, 'the next ordinary poll')
@@ -309,6 +316,35 @@ describe('re-enumerating the account while running', () => {
     await pollUntil(() => api.unregistered.length > 0, 'the unmonitored sensor to be dropped')
     expect(api.unregistered.map((accessory) => accessory.displayName)).toEqual(['Front Door'])
     expect(log.infoMessages.join('\n')).toMatch(/monitoring is disabled/)
+  })
+
+  /**
+   * An ordinary poll shows a device type it does not know as "No Response". The
+   * hourly check removed the accessory over the same reading, and with it the
+   * room, name and automations.
+   */
+  it('keeps a published sensor that comes back with a type it does not support', async () => {
+    await launch()
+    const frontDoor = api.registered.find((accessory) => accessory.displayName === 'Front Door')
+
+    sensorAttributeOverrides[FRONT_DOOR] = { deviceType: 0 }
+    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, systemFixture)
+    await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('unsupported device type 0'))
+        || api.unregistered.length > 0,
+      'the reading to be handled',
+    )
+    // Long enough for the pass that saw it to finish, and for another.
+    await waitOutRediscoveryInterval()
+    sensorReads.length = 0
+    await pollUntil(() => sensorReads.length > 1, 'a later pass')
+
+    expect(api.unregistered).toEqual([])
+    expect(sensorReads[0]).toContain(FRONT_DOOR)
+    await expect(frontDoor?.getService(api.hap.Service.ContactSensor)
+      ?.getCharacteristic(api.hap.Characteristic.ContactSensorState).handleGetRequest())
+      .rejects.toBe(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
   })
 
   /**

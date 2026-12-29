@@ -11,6 +11,7 @@
 import { SessionManager } from '../../../src/api/session-manager'
 import { authenticate, keepAlive, type Session } from '../../../src/api/auth'
 import {
+  AccountLockedError,
   ApiResponseError,
   AuthenticationError,
   CredentialsRejectedError,
@@ -162,6 +163,14 @@ describe('SessionManager', () => {
     expect(messagesAt(log, 'error').join('\n')).toMatch(/Fix them, then restart Homebridge/)
   })
 
+  it('says that the account is locked, not that the password is wrong', async () => {
+    const manager = createManager()
+    mockedAuthenticate.mockRejectedValue(new AccountLockedError())
+
+    await expect(manager.getSession()).rejects.toThrow(AccountLockedError)
+    expect(messagesAt(log, 'error').join('\n')).toMatch(/has locked the account\. Unlock it/)
+  })
+
   it('says plainly what to do about a two-factor challenge', async () => {
     const manager = createManager()
     mockedAuthenticate.mockRejectedValue(new TwoFactorRequiredError())
@@ -177,6 +186,7 @@ describe('SessionManager', () => {
    */
   describe.each([
     ['password', () => new CredentialsRejectedError()],
+    ['sign-in because the account is locked', () => new AccountLockedError()],
     ['two-factor cookie', () => new TwoFactorRequiredError()],
   ])('after Alarm.com refuses the %s', (_label, refusal) => {
     it('never signs in again, however long it waits', async () => {
@@ -492,14 +502,51 @@ describe('SessionManager', () => {
     expect(mockedAuthenticate).toHaveBeenCalledTimes(2)
   })
 
-  it('logs a sign-in failure that needs a person as itself, without promising a retry', async () => {
+  /**
+   * Each of these sent the password, and Alarm.com locks an account for a run
+   * of failed sign-ins. A flat ten minutes was over a hundred a day.
+   */
+  it('signs in ever less often while the answers say neither yes nor no', async () => {
+    const manager = createManager()
+    mockedAuthenticate.mockRejectedValue(new AuthenticationError())
+
+    for (let minute = 0; minute < 24 * 60; minute += 1) {
+      await expect(manager.getSession()).rejects.toThrow(AuthenticationError)
+      jest.advanceTimersByTime(60_000)
+    }
+
+    expect(mockedAuthenticate.mock.calls.length).toBeLessThanOrEqual(9)
+  })
+
+  it('goes back to ten minutes after a sign-in that worked', async () => {
+    const manager = createManager(10)
+    mockedAuthenticate
+      .mockRejectedValueOnce(new AuthenticationError())
+      .mockResolvedValueOnce(aSession())
+      .mockRejectedValueOnce(new AuthenticationError())
+      .mockResolvedValue(aSession())
+
+    for (const isRefused of [true, false, true, false]) {
+      const session = manager.getSession()
+      await (isRefused ? expect(session).rejects.toThrow(AuthenticationError) : expect(session).resolves.toBeDefined())
+      jest.advanceTimersByTime(10 * 60_000 + 1)
+    }
+  })
+
+  it('logs a sign-in failure that needs a person as itself, and when it is tried again', async () => {
     const manager = createManager()
     const error = new AuthenticationError('Signed in but Alarm.com did not return the "afg" cookie needed to call its API.')
     mockedAuthenticate.mockRejectedValue(error)
 
     await expect(manager.getSession()).rejects.toBe(error)
 
-    expect(messagesAt(log, 'error')).toEqual([error.message])
+    jest.advanceTimersByTime(10 * 60_000 + 1)
+    await expect(manager.getSession()).rejects.toBe(error)
+
+    expect(messagesAt(log, 'error')).toEqual([
+      `${error.message} Trying again in 10 minutes, or when Homebridge restarts.`,
+      `${error.message} Trying again in 20 minutes, or when Homebridge restarts.`,
+    ])
   })
 
   it('keeps refusing after the client discards the session', async () => {

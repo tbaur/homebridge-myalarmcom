@@ -62,10 +62,12 @@ export declare function lengthBand(length: number): string;
  */
 export declare function previewSecret(secret: string | undefined | null): string;
 /**
- * Strip the query string from a URL for logging.
+ * Strip the query string, and the account's system id, from a URL for logging.
  *
  * Alarm.com puts identifiers and the event-stream token in query parameters,
- * so a bare path is the safe thing to log.
+ * so a bare path is the safe thing to log. The system id is in the path. It
+ * names the account, no setting takes it, and a failed startup logs this URL at
+ * warn. Device ids stay: `ignoredDeviceIds` takes them.
  */
 export declare function sanitizeUrl(url: string): string;
 //# sourceMappingURL=sanitizers.d.ts.map

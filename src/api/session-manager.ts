@@ -24,6 +24,7 @@
  */
 
 import {
+  AccountLockedError,
   ApiResponseError,
   AuthenticationError,
   CredentialsRejectedError,
@@ -86,6 +87,15 @@ const FAILED_LOGIN_FLOOR_MS = 3 * MS_PER_SECOND
  */
 const LOGIN_FLOOR_MS = MIN_AUTH_INTERVAL_MIN * MS_PER_MINUTE
 
+/**
+ * Longest gap after a sign-in that ended in neither a session nor a refusal.
+ *
+ * The password was sent, so each of these can count as a failed sign-in. The
+ * gap starts at {@link LOGIN_FLOOR_MS} and doubles, because a flat ten minutes
+ * was 120 of them a day, and Alarm.com locks accounts for far fewer.
+ */
+const MAX_UNCLEAR_LOGIN_GAP_MS = 6 * 60 * MS_PER_MINUTE
+
 /** Longest the growing gap after failures gets on its own: the same floor. */
 const MAX_FAILED_LOGIN_FLOOR_MS = LOGIN_FLOOR_MS
 
@@ -102,6 +112,8 @@ const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a 
   + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.'
 
 const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.'
+
+const LOCKED_GUIDANCE = 'Alarm.com has locked the account. Unlock it, check the configured username and password, then restart Homebridge.'
 
 /** How {@link SessionManager.touch} reads the keep-alive's answer. */
 export interface TouchOptions {
@@ -139,6 +151,8 @@ export class SessionManager {
   #sessionVerifiedAt = 0
   /** Earliest time another sign-in may be attempted, in epoch ms. */
   #loginNotBefore = 0
+  /** Sign-ins since the last success that ended in neither a session nor a refusal. */
+  #unclearSignIns = 0
   /** Failed sign-ins since the last success, for the growing gap. */
   #failedSignIns = 0
   /** Whether a keep-alive has confirmed the current session at least once. */
@@ -286,6 +300,7 @@ export class SessionManager {
       this.#isSessionConfirmed = false
       this.#loginNotBefore = Date.now() + this.#successfulLoginGapMs()
       this.#failedSignIns = 0
+      this.#unclearSignIns = 0
       this.#lastSignInError = undefined
       this.#sessionVerifiedAt = Date.now()
       this.#keepAliveFailures = 0
@@ -307,11 +322,13 @@ export class SessionManager {
 
       if (error instanceof TwoFactorRequiredError) {
         this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
+      } else if (error instanceof AccountLockedError) {
+        this.#recordRejection(error, LOCKED_GUIDANCE)
       } else if (error instanceof CredentialsRejectedError) {
         this.#recordRejection(error, PASSWORD_GUIDANCE)
       } else if (error instanceof AuthenticationError) {
-        // Not a refusal of the credentials, so it is tried again after the
-        // full floor rather than stopping for good.
+        // Not a refusal of the credentials, so it is tried again, ever more
+        // slowly, rather than stopping for good.
         this.#recordPermanentFailure(error)
       }
 
@@ -367,9 +384,11 @@ export class SessionManager {
   }
 
   #recordPermanentFailure(error: AuthenticationError): void {
-    this.#loginNotBefore = Date.now() + LOGIN_FLOOR_MS
+    const waitMs = Math.min(LOGIN_FLOOR_MS * 2 ** this.#unclearSignIns, MAX_UNCLEAR_LOGIN_GAP_MS)
+    this.#loginNotBefore = Date.now() + waitMs
+    this.#unclearSignIns++
     this.#permanentFailure = error
-    this.#log.error(error.message)
+    this.#log.error(`${error.message} Trying again in ${waitMs / MS_PER_MINUTE} minutes, or when Homebridge restarts.`)
   }
 
   /**

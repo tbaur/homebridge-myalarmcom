@@ -82,6 +82,29 @@ function nameOrFallback(description: unknown, fallback: string): string {
 /** What the platform stores on any accessory it publishes. */
 type AccessoryContext = PartitionAccessoryContext | SensorAccessoryContext
 
+/**
+ * The saved context of a cached accessory, or an empty one when it cannot be read.
+ *
+ * Homebridge hands back whatever the cache file holds, and for an entry
+ * without a context that is `undefined`. Reading a field of it threw, which
+ * stopped startup for good.
+ */
+function contextOf(accessory: PlatformAccessory): Partial<AccessoryContext> {
+  const context: unknown = accessory.context
+  return typeof context === 'object' && context !== null ? context : {}
+}
+
+/** A read of Alarm.com, for telling an old answer from a newer one. */
+interface SentRead {
+  /** When the read was started, for how old its answer is. */
+  readonly startedAt: number
+  /**
+   * Where the request for each device stands among all reads sent, a retry
+   * included. Per device, because a read of many goes out in batches.
+   */
+  readonly orders: Map<string, number>
+}
+
 /** A contact standing open, as the arming check sees it. */
 export interface OpenContact {
   name: string
@@ -170,11 +193,13 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   #unreadPartitionIds = new Set<string>()
   #unreadSensorIds = new Set<string>()
   /**
-   * A removal of several devices at once, waiting for a later check to agree.
+   * A removal waiting for a later check to agree.
    *
-   * See {@link #holdBulkRemoval}. `null` when nothing is held.
+   * See {@link #holdRemoval}. `null` when nothing is held.
    */
   #heldRemoval: { signature: string, firstSeenAt: number } | null = null
+  /** Ids of the devices that removal is held for. */
+  #heldIds: ReadonlySet<string> = new Set()
 
   #eventStream: EventStream | null = null
   #pollTimer: NodeJS.Timeout | null = null
@@ -213,6 +238,17 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * two intervals after the last good one finds that reading old enough.
    */
   readonly #readAt = new Map<string, number>()
+  /**
+   * Which sent read each device's shown reading came from, counted in the
+   * order the reads went out.
+   *
+   * A poll and the read after a push or a command run side by side, and the
+   * older one can be answered last. Shown then, it put a panel that had just
+   * been disarmed back to armed until the next poll.
+   */
+  readonly #readOrder = new Map<string, number>()
+  /** Reads sent so far, for {@link #readOrder}. */
+  #sentReads = 0
   /** Whether any published device is being shown to HomeKit as stale. */
   #isStateStale = false
   /** Whether every published device went stale, so the log said connectivity was lost. */
@@ -527,7 +563,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     this.#systemId ??= await this.client.getSystemId(signal)
     const listed = await this.client.getSystemDevices(this.#systemId, signal)
     this.#logInventory(listed, reason)
-    const devices = this.#holdBulkRemoval(listed)
+    const devices = this.#holdRemoval(listed)
     this.#listedPartitionCount = devices.partitionIds.length
 
     // Pruned as soon as the authoritative list is in hand, before the detail
@@ -561,29 +597,30 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * Keep devices that several at once have gone missing from Alarm.com's list,
-   * until a check at least {@link REMOVAL_CONFIRM_MS} later agrees.
+   * Keep devices that have gone missing from Alarm.com's list, until a check at
+   * least {@link REMOVAL_CONFIRM_MS} later agrees.
    *
-   * One device leaving is removed at once, and should be. Several leaving at
-   * once is more often a partial answer than a panel stripped of them, and
-   * removing them loses every room, name and automation bound to them. Held
+   * A list that leaves a device out can be a partial answer, and removing the
+   * device loses every room, name and automation bound to it. That is as true
+   * of one device as of several, and the one can be the panel itself. Held
    * devices are treated as still listed: they keep being read, so if they are
    * really gone they show "No Response" once their last reading is too old,
    * and the alarm and smoke signals are not cleared on their behalf.
    *
    * @returns The list to act on: Alarm.com's, plus any devices being held.
    */
-  #holdBulkRemoval(devices: SystemDevices): SystemDevices {
+  #holdRemoval(devices: SystemDevices): SystemDevices {
     const listed = new Set([...devices.partitionIds, ...devices.sensorIds])
     const leaving = [...this.#cachedAccessories.values()]
-      .map((accessory) => accessory.context as Partial<AccessoryContext>)
+      .map(contextOf)
       .filter((context): context is Partial<AccessoryContext> & { deviceId: string } => (
         context.deviceId !== undefined
         && !listed.has(context.deviceId)
         && !this.#config.ignoredDeviceIds.has(context.deviceId)
       ))
 
-    if (leaving.length <= 1) {
+    this.#heldIds = new Set()
+    if (leaving.length === 0) {
       this.#heldRemoval = null
       return devices
     }
@@ -598,11 +635,12 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       this.#heldRemoval = { signature, firstSeenAt: now }
       const names = leaving.map((context) => `"${context.displayName ?? context.deviceId}"`).sort().join(', ')
       this.#log.warn(
-        `Alarm.com no longer lists ${leaving.length} devices that are in HomeKit: ${names}. `
-        + `Keeping them until a check at least ${Math.round(REMOVAL_CONFIRM_MS / MS_PER_MINUTE)} minutes later agrees.`,
+        `Alarm.com no longer lists ${leaving.length} device(s) in HomeKit: ${names}. `
+        + `Keeping their accessories until a check at least ${Math.round(REMOVAL_CONFIRM_MS / MS_PER_MINUTE)} minutes later agrees.`,
       )
     }
 
+    this.#heldIds = new Set(leaving.map((context) => context.deviceId))
     return {
       partitionIds: [
         ...devices.partitionIds,
@@ -612,6 +650,34 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
         ...devices.sensorIds,
         ...leaving.filter((context) => context.kind !== 'partition').map((context) => context.deviceId),
       ],
+    }
+  }
+
+  /**
+   * Read devices, those that removal is held for in a request of their own.
+   *
+   * They are probably gone. If Alarm.com refuses a request that names a device
+   * it no longer has, one deleted sensor would otherwise leave every other one,
+   * and the panel, without a reading.
+   */
+  async #readApart<T>(
+    ids: readonly string[],
+    read: (ids: readonly string[]) => Promise<Resource<T>[]>,
+    signal?: AbortSignal,
+  ): Promise<Resource<T>[]> {
+    const resources = await read(ids.filter((id) => !this.#heldIds.has(id)))
+    const heldIds = ids.filter((id) => this.#heldIds.has(id))
+    if (heldIds.length === 0) {
+      return resources
+    }
+    try {
+      return [...resources, ...await read(heldIds)]
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error
+      }
+      this.#log.debug(`Could not read ${heldIds.length} device(s) that Alarm.com no longer lists: ${sanitizeError(error)}`)
+      return resources
     }
   }
 
@@ -652,24 +718,24 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     /** Read successfully but deliberately not published, by policy. */
     const skipped = new Set<string>()
     let reached = false
-    const sentAt = Date.now()
+    const { sent, onSend } = this.#startRead()
 
     try {
-      for (const partition of await this.client.getPartitions(partitionIds, signal)) {
-        this.#readAt.set(partition.id, sentAt)
-        this.#syncPartition(partition)
+      for (const partition of await this.#readApart(partitionIds, (ids) => this.client.getPartitions(ids, signal, onSend), signal)) {
         readPartitions.add(partition.id)
+        this.#applyRead(partition.id, sent, () => this.#syncPartition(partition))
       }
       reached = partitionIds.length > 0
-      for (const sensor of await this.client.getSensors(sensorIds, signal)) {
-        if (!hasDeviceType(sensor)) {
+      for (const sensor of await this.#readApart(sensorIds, (ids) => this.client.getSensors(ids, signal, onSend), signal)) {
+        if (!hasDeviceType(sensor) || this.#isCachedWithUnknownType(sensor)) {
           continue
         }
-        this.#readAt.set(sensor.id, sentAt)
-        if (!this.#syncSensor(sensor, reason)) {
-          skipped.add(sensor.id)
-        }
         readSensors.add(sensor.id)
+        this.#applyRead(sensor.id, sent, () => {
+          if (!this.#syncSensor(sensor, reason)) {
+            skipped.add(sensor.id)
+          }
+        })
       }
       reached ||= sensorIds.length > 0
     } finally {
@@ -704,6 +770,42 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     )
   }
 
+  /** A read about to be sent, and what to call with the ids of each request. */
+  #startRead(): { sent: SentRead, onSend: (ids: readonly string[]) => void } {
+    const sent: SentRead = { startedAt: Date.now(), orders: new Map() }
+    const onSend = (ids: readonly string[]): void => {
+      const order = ++this.#sentReads
+      for (const id of ids) {
+        sent.orders.set(id, order)
+      }
+    }
+    return { sent, onSend }
+  }
+
+  /** Show what a read found for a device, unless a read sent later has already been shown. */
+  #applyRead(deviceId: string, read: SentRead, show: () => void): void {
+    const order = read.orders.get(deviceId) ?? 0
+    if (order < (this.#readOrder.get(deviceId) ?? 0)) {
+      this.#log.debug(`Dropping an answer for ${deviceId} that a newer read has overtaken`)
+      return
+    }
+    this.#readOrder.set(deviceId, order)
+    this.#readAt.set(deviceId, read.startedAt)
+    show()
+  }
+
+  /**
+   * Whether a sensor from the cache came back with a type this plugin does not
+   * know, before it was read once in this run. Its accessory is kept like one
+   * without any detail, because one odd reading after a restart would otherwise
+   * cost it its room, name and automations.
+   */
+  #isCachedWithUnknownType(sensor: Resource<SensorAttributes>): boolean {
+    return toSensorServiceKind(sensor.attributes.deviceType) === undefined
+      && !this.#sensors.has(sensor.id)
+      && this.#cachedAccessories.has(this.#uuidOf(sensor.id))
+  }
+
   /** Write back every cached accessory this discovery changed, in one call. */
   #flushCacheWrites(): void {
     if (this.#pendingCacheWrites.size === 0) {
@@ -714,17 +816,22 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     this.api.updatePlatformAccessories(accessories)
   }
 
+  /** The accessory UUID for a device, which never changes for the same device. */
+  #uuidOf(deviceId: string): string {
+    return this.api.hap.uuid.generate(`${UUID_PREFIX}${deviceId}`)
+  }
+
   /** Find or create the accessory for a device, restoring from cache if present. */
   #resolveAccessory(
     deviceId: string,
     displayName: string,
     context: AccessoryContext,
   ): { accessory: PlatformAccessory, isNew: boolean } {
-    const uuid = this.api.hap.uuid.generate(`${UUID_PREFIX}${deviceId}`)
+    const uuid = this.#uuidOf(deviceId)
     const cached = this.#cachedAccessories.get(uuid)
 
     if (cached) {
-      cached.context = { ...cached.context, ...context }
+      cached.context = { ...contextOf(cached), ...context }
       this.#pendingCacheWrites.add(cached)
       return { accessory: cached, isNew: false }
     }
@@ -804,13 +911,19 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
     }
 
+    // A device already in HomeKit keeps its tile, which shows "No Response"
+    // while the type is unknown, just as an ordinary poll leaves it. Removing it
+    // over one odd reading would lose its room, name and automations.
+    const published = this.#sensors.get(deviceId)
+    if (!kind && published) {
+      published.update(resource)
+      return true
+    }
+
     if (!kind) {
       announce(
         `Skipping "${displayName}" (${deviceId}): Alarm.com device type ${String(attributes.deviceType)} is not supported yet.`,
       )
-      // Drop a previously published handler so post-sync stale removal can
-      // unregister the HomeKit accessory on a live rediscovery.
-      this.#forgetSensor(deviceId)
       return false
     }
 
@@ -818,6 +931,8 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       announce(
         `Skipping "${displayName}" (${deviceId}): Alarm.com reports monitoring is disabled. Set "includeUnmonitoredSensors" to expose it anyway.`,
       )
+      // Drop a previously published handler so post-sync stale removal can
+      // unregister the HomeKit accessory on a live rediscovery.
       this.#forgetSensor(deviceId)
       return false
     }
@@ -892,17 +1007,21 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
    * @param skippedIds Devices still on the account that this plugin declined to
    *   publish. They are removed too, but saying "no longer on the account" about
    *   them would be untrue and would send the user looking at their panel.
+   *
+   * An accessory is matched by its UUID, which is made from the device id. One
+   * whose saved context had lost that id was removed as if its device had left.
    */
   #removeStaleAccessories(
     liveIds: ReadonlySet<string>,
     skippedIds: ReadonlySet<string> = new Set(),
   ): void {
-    for (const [uuid, accessory] of this.#cachedAccessories) {
-      const deviceId = (accessory.context as Partial<AccessoryContext>).deviceId
+    const liveUuids = new Set([...liveIds].map((id) => this.#uuidOf(id)))
 
-      if (deviceId !== undefined && liveIds.has(deviceId)) {
+    for (const [uuid, accessory] of this.#cachedAccessories) {
+      if (liveUuids.has(uuid)) {
         continue
       }
+      const deviceId = contextOf(accessory).deviceId
 
       const reason = deviceId !== undefined && skippedIds.has(deviceId)
         ? 'which this plugin is not publishing'
@@ -1130,21 +1249,19 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const readPartitions = new Set<string>()
     const readSensors = new Set<string>()
     let reached = false
-    const sentAt = Date.now()
+    const { sent, onSend } = this.#startRead()
     try {
-      for (const resource of await this.client.getPartitions(partitionIds, signal)) {
-        this.#readAt.set(resource.id, sentAt)
-        this.#partitions.get(resource.id)?.update(resource)
+      for (const resource of await this.#readApart(partitionIds, (ids) => this.client.getPartitions(ids, signal, onSend), signal)) {
         readPartitions.add(resource.id)
+        this.#applyRead(resource.id, sent, () => this.#partitions.get(resource.id)?.update(resource))
       }
       reached = partitionIds.length > 0
-      for (const resource of await this.client.getSensors(sensorIds, signal)) {
+      for (const resource of await this.#readApart(sensorIds, (ids) => this.client.getSensors(ids, signal, onSend), signal)) {
         if (!hasDeviceType(resource)) {
           continue
         }
-        this.#readAt.set(resource.id, sentAt)
-        this.#sensors.get(resource.id)?.update(resource)
         readSensors.add(resource.id)
+        this.#applyRead(resource.id, sent, () => this.#sensors.get(resource.id)?.update(resource))
       }
       reached ||= sensorIds.length > 0
     } finally {

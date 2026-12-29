@@ -42,7 +42,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 - Hold one session open with a keep-alive instead of signing in again. A successful keep-alive counts as verifying the session.
 - Never sign in sooner than `MIN_AUTH_INTERVAL_MIN` after a successful sign-in. The gap grows toward `authIntervalMinutes` only while sessions keep dying before a keep-alive confirms them.
 - Back off after a failed sign-in, doubling from a few seconds up to the same floor, and honour `Retry-After`. Sign-in bypasses the rate limiter and the breaker, so this is its only pacing. Neither the client's retry nor its session recovery tries a failed sign-in again within a request.
-- Stop for good once Alarm.com refuses the password or the two-factor cookie, whether at sign-in or on an API request. Only a restart signs in again.
+- Stop for good once Alarm.com refuses the password or the two-factor cookie, whether at sign-in or on an API request. Only a restart signs in again. A refused password is a `200` with the sign-in form in it. A `200` with any other page is tried again after `MIN_AUTH_INTERVAL_MIN`.
 - Never wait out the sign-in floor inside a request for more than `MAX_LOGIN_FLOOR_WAIT_MS`. Refuse a longer wait with `LoginThrottledError` and let the caller retry on its own schedule.
 - When a request fails on an old session, discard only that session. A newer one may already have replaced it.
 
@@ -51,6 +51,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 - The event stream is the main source; polling is the safety net. The stream is refreshed before its token expires. A refresh's token request gets `WEBSOCKET_REFRESH_TOKEN_TIMEOUT_MS` and one attempt, so a slow answer leaves time for another try. A failed refresh is retried with backoff, and a socket that outlives its token is treated as dropped. A dropped stream reconnects with backoff, and is retried on a long interval if it keeps failing. Failures are forgotten once a connection lasts `WEBSOCKET_STABLE_AFTER_MS`, not when it opens, so a socket that Alarm.com accepts and closes at once still leads to a give-up. Each connection gets `WEBSOCKET_CONNECT_TIMEOUT_MS` to be answered (`src/api/websocket-connect.ts`). A connection no server answered is retried after `WEBSOCKET_NO_ANSWER_RETRY_MS` with the same, never-presented token, while it is younger than `WEBSOCKET_TOKEN_REUSE_MS`; everything a server answered keeps the usual backoff. The first unanswered try of a run logs a warning, and the last quick try before the backoff logs an error. `start()` waits through a run of quick retries, so the platform logs Ready after the stream's result, not between two tries. DNS chooses the server every time. When it gave up because the stream token request failed, the first successful read retries it at once, once per outage.
 - Alarm.com's API lags its event stream. A contact state from a push event stands against reads that disagree for up to `PUSH_CONFIRM_WINDOW_MS`, and the contact is read again until one agrees. After that, the API's reading wins.
 - Every request has a deadline that covers the body as well as the headers, and a poll cycle has its own deadline that cancels its work. A hung read once stopped polling for good.
+- Reads can overlap, and the older one can be answered last. An answer is dropped when a read sent after it has already been shown for that device.
 - Each device's last read time decides whether HomeKit may show its value. The check is per device and keyed on time, so it covers failures the breaker never sees.
 - A lapsed session (a 401, a redirect, or an HTML page where JSON was expected) gets one recovery, not the retry loop. A redirect counts only once the keep-alive confirms the session has ended.
 - Retries use jittered exponential backoff, capped, and only for failures that can clear on their own.
@@ -59,6 +60,8 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 
 - Permission is checked before sending. Anything but a literal `hasPermissionToChangeState: true`, or `allowHomeKitArming` off, makes the tile display-only.
 - An arm over an open contact is refused before sending, unless the arm will bypass it (`allowSensorBypass` on and the panel offers bypass for that mode). A bypass is logged as a warning that names the contacts. The check runs only when the account has exactly one partition, ignored ones included. A contact that Alarm.com flags as bypassed, or whose `state` and `openClosedStatus` disagree, does not cause a refusal, but is still named in the warning.
+- HAP stores a written value when its `onSet` handler returns, and tells the other phones. So earlier writes are answered before a newer one is held, and every write waits for its own outcome up to the deadline. A held request that is replaced before it was sent is answered as failed. After a command that was accepted, or whose outcome is not known, the last reading is not shown as the state on its own until a new one arrives.
+- A target that was asked for is not a reading. It is put back to the last reading as soon as its command fails, and it never becomes the target shown during an alarm.
 - Commands are sent one at a time. A command never replays except after a plain 401, because a replay can arm twice. A redirected command is reported as having an unknown outcome.
 - A slow command is not a failed one. HomeKit is answered at `PARTITION_COMMAND_DEADLINE_MS`, the command keeps running up to `PARTITION_COMMAND_TIMEOUT_MS`, and the outcome is reconciled from a read.
 - A lost or unreadable reply is reported as unknown, never as done or as failed.
@@ -66,7 +69,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 
 **Changing HomeKit**
 
-- Unregistering an accessory loses its room, name and automations. One device leaving is removed at once; several leaving at once wait for a later check (`REMOVAL_CONFIRM_MS`). A device Alarm.com lists but does not describe is kept.
+- Unregistering an accessory loses its room, name and automations. A device that leaves the list is removed only when a later check agrees (`REMOVAL_CONFIRM_MS`). A device Alarm.com lists but does not describe is kept, and so is a published one whose type the plugin does not know. A cached accessory is matched to its device by UUID, so a lost or unreadable saved context does not remove it.
 
 ## Commands
 

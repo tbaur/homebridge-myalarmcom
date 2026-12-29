@@ -510,6 +510,18 @@ describe('AlarmComClient', () => {
       expect(error).toBeInstanceOf(ApiParseError)
     })
 
+    // JSON:API puts what went wrong in `errors`. Such a reply was reported as "accepted".
+    it('does not call a 200 that carries errors accepted', async () => {
+      const { client } = createClient()
+      nock(BASE_URL)
+        .post(`/web/api/devices/partitions/${partitionId}/armAway`)
+        .reply(200, { errors: [{ status: '422', code: 422 }] })
+
+      const error = await captureRejection(client.commandPartition(partitionId, 'armAway'))
+
+      expect(error).toBeInstanceOf(ApiParseError)
+    })
+
     it('accepts a 200 document without the partition, which nothing reads', async () => {
       const { client } = createClient()
       nock(BASE_URL).post(`/web/api/devices/partitions/${partitionId}/armAway`).reply(200, {})

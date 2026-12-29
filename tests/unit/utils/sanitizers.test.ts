@@ -439,6 +439,12 @@ describe('sanitizeUrl', () => {
       .toBe('https://www.alarm.com/web/api/devices/sensors')
   })
 
+  // A failed startup logs this URL at warn, and no setting needs the account's system id.
+  it('leaves the system id out of the path', () => {
+    expect(sanitizeUrl('https://www.alarm.com/web/api/systems/systems/7654321'))
+      .toBe('https://www.alarm.com/web/api/systems/systems/***')
+  })
+
   it('falls back to plain redaction for something that is not a URL', () => {
     expect(sanitizeUrl(`not a url afg=${CSRF}`)).toBe('not a url afg=***')
   })

@@ -8,7 +8,7 @@
  * codes the Home app would see are what these tests assert on.
  */
 
-import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
+import { Accessory, Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { PartitionAccessory, type PartitionAccessoryContext } from '../../../src/devices/partition'
 import {
   ApiParseError,
@@ -77,6 +77,16 @@ describe('PartitionAccessory', () => {
 
   function targetCharacteristic(): Characteristic {
     return service().getCharacteristic(Characteristic.SecuritySystemTargetState)
+  }
+
+  function currentCharacteristic(): Characteristic {
+    return service().getCharacteristic(Characteristic.SecuritySystemCurrentState)
+  }
+
+  async function expectNoResponse(): Promise<void> {
+    for (const characteristic of [currentCharacteristic(), targetCharacteristic()]) {
+      await expect(characteristic.handleGetRequest()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    }
   }
 
   /** Write a target state the way HAP does when the Home app asks. */
@@ -149,15 +159,25 @@ describe('PartitionAccessory', () => {
 
     /**
      * The alarm is sounding and no target has ever been published, because the
-     * very first reading arrived mid-alarm and `update` rightly withheld the
-     * write. There is genuinely no honest answer, and the fallback used to
-     * supply "Disarm" — telling the Home app and any automation reading it that
-     * a house with its alarm going off was unarmed.
+     * very first reading arrived mid-alarm. The fallback once supplied "Disarm",
+     * telling the Home app and any automation reading it that a house with its
+     * alarm going off was unarmed. Refusing instead turned the whole tile to
+     * "No Response" for as long as the alarm lasted, although Alarm.com keeps
+     * reporting the arming mode underneath.
      */
-    it('refuses the arming mode read when an alarm arrives before any target', async () => {
+    it('answers with the panel\'s own arming mode when an alarm arrives before any target', async () => {
       accessory.update(withAttributes({ state: 2, hasActiveAlarm: true }))
 
-      await expect(targetCharacteristic().handleGetRequest()).rejects.toBeDefined()
+      await expect(targetCharacteristic().handleGetRequest())
+        .resolves.toBe(HomeKitSecurityTarget.STAY_ARM)
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.STAY_ARM)
+    })
+
+    // With no arming mode to go on there is genuinely no honest answer.
+    it('refuses the arming mode read when that first alarm comes with a mode it does not know', async () => {
+      accessory.update(withAttributes({ state: 0, hasActiveAlarm: true }))
+
+      await expect(targetCharacteristic().handleGetRequest()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     })
 
     it('answers an arming mode read from the last known attributes', async () => {
@@ -228,6 +248,48 @@ describe('PartitionAccessory', () => {
         .toBe(HomeKitSecurityState.ALARM_TRIGGERED)
       expect(characteristicValue(service(), Characteristic.SecuritySystemTargetState))
         .toBe(HomeKitSecurityTarget.AWAY_ARM)
+    })
+
+    /**
+     * The target a user asked for is not a reading. A poll during the disarm
+     * recorded "Disarm" as the last mode shown, so when the disarm then failed
+     * the tile went on saying "Disarm" while the panel was armed and sounding.
+     */
+    it('goes back to the armed target when a disarm fails during an alarm', async () => {
+      const alarm = withAttributes({ hasPermissionToChangeState: true, state: 3, hasActiveAlarm: true })
+      accessory.update(alarm)
+      let fail: (error: Error) => void = () => undefined
+      bed.commandPartition.mockReturnValue(new Promise((_resolve, reject) => {
+        fail = reject
+      }))
+
+      const disarm = requestTarget(HomeKitSecurityTarget.DISARM)
+      accessory.update(alarm)
+      fail(new ApiResponseError(500, 'Alarm.com returned 500'))
+      await expect(disarm).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+      accessory.update(alarm)
+
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.AWAY_ARM)
+      await expect(targetCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityTarget.AWAY_ARM)
+    })
+
+    // The alarm flag can outlast the disarm, and hid that the panel had obeyed.
+    it('accepts a disarm as reached while the alarm flag is still up', async () => {
+      jest.useFakeTimers()
+      try {
+        accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3, hasActiveAlarm: true }))
+        await requestTarget(HomeKitSecurityTarget.DISARM)
+
+        const disarmed = withAttributes({ hasPermissionToChangeState: true, state: 1, hasActiveAlarm: true })
+        accessory.update(disarmed)
+        jest.advanceTimersByTime(PARTITION_TARGET_SETTLE_MS)
+        accessory.update(disarmed)
+
+        expect(messagesAt(log, 'info')).not.toContainEqual(expect.stringContaining('did not reach'))
+        expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.DISARM)
+      } finally {
+        jest.useRealTimers()
+      }
     })
 
     /** The alarm-cleared edge must survive a reading the plugin cannot map. */
@@ -1299,6 +1361,192 @@ describe('PartitionAccessory', () => {
       // The running command owns the tile again, so its result is reported and read back.
       expect(messagesAt(log, 'info')).toContainEqual(expect.stringMatching(/^Home: Armed Away \(HomeKit \| /))
       expect(bed.requestDeviceRefresh).toHaveBeenCalledWith('1234567-127')
+    })
+
+    /**
+     * HAP stores a written value when its handler returns, and tells the other
+     * phones. The Away handler was still waiting when Disarm was tapped, and it
+     * returned after the Disarm one, so every other phone went back to Away.
+     */
+    it('leaves the newest target in HomeKit when an earlier write is still waiting', async () => {
+      deferCommand()
+      const away = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      await jest.advanceTimersByTimeAsync(3_000)
+      const disarm = requestTarget(HomeKitSecurityTarget.DISARM)
+
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await Promise.all([away, disarm])
+
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    it('reports a repeated request as failed when the command it joined fails', async () => {
+      const command = deferCommand()
+      const first = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      const again = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      const outcomes = Promise.allSettled([first, again])
+      await jest.advanceTimersByTimeAsync(1_000)
+
+      command.reject(new ApiResponseError(500, 'Alarm.com returned 500'))
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+
+      expect(await outcomes).toEqual([
+        { status: 'rejected', reason: HAPStatus.SERVICE_COMMUNICATION_FAILURE },
+        { status: 'rejected', reason: HAPStatus.SERVICE_COMMUNICATION_FAILURE },
+      ])
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    it('reports a held request as failed when it is sent and fails', async () => {
+      const away = deferCommand()
+      const first = requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      const held = requestTarget(HomeKitSecurityTarget.STAY_ARM)
+      const outcomes = Promise.allSettled([first, held])
+      await jest.advanceTimersByTimeAsync(1_000)
+
+      bed.commandPartition.mockRejectedValue(new CommandNotSentError(new Error('Circuit breaker is open')))
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+
+      expect(await outcomes).toEqual([
+        { status: 'fulfilled', value: undefined },
+        { status: 'rejected', reason: HAPStatus.SERVICE_COMMUNICATION_FAILURE },
+      ])
+    })
+
+    // It was never sent, so it must not be answered as done.
+    it('reports a held request as failed when a newer one replaces it', async () => {
+      deferCommand()
+      const outcomes = Promise.allSettled([
+        requestTarget(HomeKitSecurityTarget.AWAY_ARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+        requestTarget(HomeKitSecurityTarget.STAY_ARM),
+      ])
+
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+
+      expect(await outcomes).toEqual([
+        { status: 'fulfilled', value: undefined },
+        { status: 'rejected', reason: HAPStatus.SERVICE_COMMUNICATION_FAILURE },
+        { status: 'fulfilled', value: undefined },
+      ])
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.STAY_ARM)
+    })
+
+    /**
+     * HomeKit was told the arm was accepted and has stored it. The read that
+     * should correct it can fail too, and in an outage it usually does, so the
+     * tile said "Arming..." until Alarm.com was back.
+     */
+    it('puts the target back as soon as a slow command fails, without waiting for a read', async () => {
+      const command = deferCommand()
+      await armPastTheDeadline()
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.AWAY_ARM)
+
+      command.reject(new ApiResponseError(500, 'Alarm.com returned 500'))
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    /**
+     * The arm went through and the disarm after it did not. With no reading in
+     * between, the last one still says "Disarmed" about an armed panel.
+     */
+    it('does not show the reading from before an accepted arm when the disarm after it fails', async () => {
+      const away = deferCommand()
+      const outcomes = Promise.allSettled([
+        requestTarget(HomeKitSecurityTarget.AWAY_ARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+      ])
+      bed.commandPartition.mockRejectedValue(new CommandNotSentError(new Error('Circuit breaker is open')))
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await outcomes
+
+      await expectNoResponse()
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3 }))
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.AWAY_ARM)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    /**
+     * Alarm.com accepts an arm before the panel has carried it out, and the read
+     * that follows is faster than the panel. Its "Disarmed" was taken as news.
+     */
+    it('does not take the reading right after an accepted arm as the state after it', async () => {
+      bed.commandPartition.mockResolvedValue(livePartition)
+      await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      accessory.update(controllable)
+      expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.AWAY_ARM)
+
+      bed.commandPartition.mockRejectedValue(new CommandNotSentError(new Error('Circuit breaker is open')))
+      await requestTarget(HomeKitSecurityTarget.DISARM).catch(() => undefined)
+      await expectNoResponse()
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+
+      // The panel has had its time, so a reading that still says so is the truth.
+      await jest.advanceTimersByTimeAsync(PARTITION_TARGET_SETTLE_MS)
+      accessory.update(controllable)
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.DISARMED)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    it('believes the first reading after an arm and a disarm that both went through', async () => {
+      bed.commandPartition.mockResolvedValue(livePartition)
+      await requestTarget(HomeKitSecurityTarget.AWAY_ARM)
+      await requestTarget(HomeKitSecurityTarget.DISARM)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+
+      accessory.update(controllable)
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.DISARMED)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    it('shows neither the old state nor the old target when the panel may have acted', async () => {
+      const command = deferCommand()
+      await armPastTheDeadline()
+      const pushed: unknown[] = []
+      targetCharacteristic().on('change', ({ newValue }) => pushed.push(newValue))
+
+      command.reject(new TimeoutError('Request timed out after 60000ms'))
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(pushed).toEqual([])
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+      await expectNoResponse()
+    })
+
+    it('keeps an alarm on show when the outcome of a disarm is not known', async () => {
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3, hasActiveAlarm: true }))
+      bed.commandPartition.mockRejectedValue(new TimeoutError('Request timed out after 60000ms'))
+
+      await requestTarget(HomeKitSecurityTarget.DISARM).catch(() => undefined)
+
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.ALARM_TRIGGERED)
+    })
+
+    it('answers two requests for the same held target with its one outcome', async () => {
+      const away = deferCommand()
+      const outcomes = Promise.allSettled([
+        requestTarget(HomeKitSecurityTarget.AWAY_ARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+      ])
+      bed.commandPartition.mockResolvedValue(livePartition)
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+
+      expect((await outcomes).map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled'])
+      expect(bed.commandPartition.mock.calls.map(([, action]) => action)).toEqual(['armAway', 'disarm'])
+    })
+
+    it('answers HomeKit well before HAP gives up on the write', () => {
+      // Read from HAP itself, so an update that shortens its limit fails here.
+      const hapLimitMs = Number(Reflect.get(Accessory, 'TIMEOUT_WARNING'))
+        + Number(Reflect.get(Accessory, 'TIMEOUT_AFTER_WARNING'))
+
+      expect(PARTITION_COMMAND_DEADLINE_MS).toBeLessThanOrEqual(hapLimitMs - 1_000)
     })
 
     it('still sends the held command when the running one fails', async () => {

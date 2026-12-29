@@ -34,8 +34,32 @@ class PartitionAccessory {
     #attributes = null;
     /** What HomeKit last asked for, held until Alarm.com confirms the change. */
     #targetState = null;
-    /** Last target published, so an alarm does not have to invent one. */
-    #lastShownTarget = undefined;
+    /**
+     * The last arming mode Alarm.com reported, for the target during an alarm.
+     *
+     * Only ever from a reading. It once held the last target shown, a request
+     * included, so a disarm that failed during an alarm left "Disarm" standing on
+     * a panel that was armed and sounding.
+     */
+    #lastReportedMode = undefined;
+    /**
+     * Whether a command may have changed the panel since the last reading: it was
+     * accepted, or its outcome is not known.
+     *
+     * An arm that went through, followed by a disarm that failed in an outage,
+     * left "Disarmed" from before both on an armed panel.
+     */
+    #mayHaveChanged = false;
+    /**
+     * The newest command that was accepted and that no reading has shown yet: the
+     * mode before it, the one it asked for, and when it was sent.
+     *
+     * Alarm.com accepts an arm before the panel has carried it out. Measured
+     * live, an arm was accepted at 18.4 s and reported at 20.0 s, and the read
+     * after a command goes out within a second. Taken as news, that reading
+     * brought "Disarmed" back just before the panel armed.
+     */
+    #accepted = null;
     /** When {@link #targetState} was set, so a never-confirmed target can expire. */
     #targetSetAt = 0;
     /**
@@ -64,11 +88,13 @@ class PartitionAccessory {
      * The newest target requested while something was already running.
      *
      * One slot, latest wins. Nobody wants the third of four taps replayed; they
-     * want the last one. Holding it costs nothing visible because HomeKit has
-     * already been answered at the HAP deadline and the pending target keeps the
-     * tile on the requested state either way.
+     * want the last one. The write that asked waits for the outcome like any
+     * other, up to the HAP deadline, and one that is replaced before it was sent
+     * is answered as failed, because nothing was done about it.
      */
     #queued = null;
+    /** Ends the wait of each HomeKit write that has not been answered yet. */
+    #waits = new Set();
     /** Reports a state at info only when it differs from the previous one. */
     #logChange;
     /** Whether an active alarm was already reported, so it is warned about once. */
@@ -160,15 +186,15 @@ class PartitionAccessory {
      * `ALARM_TRIGGERED` (4) is a legal current state and an illegal target. Writing
      * it made HAP clamp silently to 3 — so during an alarm the tile read
      * "Triggered" while its control read "Disarm", and a characteristic warning was
-     * emitted on every poll for the duration. During an alarm the panel is still
-     * armed in whatever mode it was, so the last shown target is the honest answer.
+     * emitted on every poll for the duration. During an alarm Alarm.com keeps
+     * reporting the arming mode underneath, so that mode is the honest answer.
      */
     #targetToShow(displayedState) {
         if (this.#targetState !== null) {
             return this.#targetState;
         }
         if (displayedState === mappers_1.HomeKitSecurityState.ALARM_TRIGGERED) {
-            return this.#lastShownTarget;
+            return this.#lastReportedMode;
         }
         return displayedState;
     }
@@ -180,8 +206,8 @@ class PartitionAccessory {
      * Answer a HomeKit read of the arming mode, or refuse to answer at all.
      *
      * The undefined case is reachable and used to answer `DISARM`. It happens
-     * when the very first reading has an alarm sounding: {@link update} rightly
-     * withholds the target write, so no target has ever been published, and
+     * when the very first reading has an alarm sounding and an arming mode this
+     * plugin does not know: {@link update} rightly withholds the target write, and
      * {@link #targetToShow} has nothing to fall back on. Substituting "disarmed"
      * there told HomeKit a house with its alarm going off was unarmed — the exact
      * false-safety signal {@link #requireDisplayedState} exists to prevent, so it
@@ -197,12 +223,13 @@ class PartitionAccessory {
     /**
      * The state to answer a read with, or a refusal to answer.
      *
-     * Two situations leave the panel's real state unknown: no reading has arrived
-     * yet; and a reading whose state Alarm.com describes in terms this plugin
-     * cannot map, which {@link update} has already flagged as a fault. The first
-     * is mostly covered before this handler exists: a cached accessory refuses
-     * reads from startup until discovery reads it (see `refuseUntilFirstRead`). Answering "disarmed" for
-     * either is a false-safety signal on a physical alarm, because neither the
+     * Three situations leave the panel's real state unknown: no reading has
+     * arrived yet; a reading whose state Alarm.com describes in terms this plugin
+     * cannot map, which {@link update} has already flagged as a fault; and a
+     * reading that a later command may have overtaken. The first is mostly
+     * covered before this handler exists: a cached accessory refuses reads from
+     * startup until discovery reads it (see `refuseUntilFirstRead`). Answering
+     * "disarmed" for any of them is a false-safety signal on a physical alarm, because neither the
      * Home app nor an automation can tell it apart from a panel that genuinely is
      * disarmed. HomeKit is told the accessory cannot be reached instead, and
      * shows "No Response".
@@ -213,14 +240,23 @@ class PartitionAccessory {
      * that cached value by HAP, undoing it.
      */
     #requireDisplayedState() {
-        if (this.#isStale) {
-            throw new this.#platform.api.hap.HapStatusError(this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
-        }
         const displayedState = this.#displayedState();
-        if (displayedState === undefined) {
+        if (displayedState === undefined || this.#isStale || this.#isOvertaken(displayedState)) {
             throw new this.#platform.api.hap.HapStatusError(this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
         }
         return displayedState;
+    }
+    /**
+     * Whether the last reading can no longer be shown, because of a command since.
+     *
+     * It still can while the tile shows the way to a different state, as in
+     * "Arming...". On its own, or as proof that the request was met, it cannot.
+     * An alarm stays on show until a reading says that it is over.
+     */
+    #isOvertaken(displayedState) {
+        return this.#mayHaveChanged
+            && displayedState !== mappers_1.HomeKitSecurityState.ALARM_TRIGGERED
+            && (this.#targetState === null || this.#targetState === displayedState);
     }
     /**
      * Restrict the modes HomeKit offers to those the panel actually accepts.
@@ -321,6 +357,11 @@ class PartitionAccessory {
     update(resource) {
         const attributes = resource.attributes;
         this.#attributes = attributes;
+        this.#lastReportedMode = (0, mappers_1.toHomeKitSecurityState)(attributes.state) ?? this.#lastReportedMode;
+        if (!this.#isFromBeforeCommand(this.#lastReportedMode)) {
+            this.#accepted = null;
+            this.#mayHaveChanged = false;
+        }
         this.#syncTargetStateProps(attributes);
         const { Characteristic } = this.#platform;
         const displayedState = this.#displayedState();
@@ -340,16 +381,26 @@ class PartitionAccessory {
             return;
         }
         this.#service.updateCharacteristic(Characteristic.SecuritySystemCurrentState, displayedState);
-        this.#resolveTargetState(displayedState);
-        const targetToShow = this.#targetToShow(displayedState);
-        if (targetToShow !== undefined) {
-            this.#lastShownTarget = targetToShow;
-            this.#service.updateCharacteristic(Characteristic.SecuritySystemTargetState, targetToShow);
-        }
+        this.#resolveTargetState(attributes, displayedState);
+        this.#publishTarget(displayedState);
         // Narrows the valid values now that the target they were held for is replaced.
         this.#syncTargetStateProps(attributes);
         this.#applyFault();
         this.#logChange.report(this.#name, (0, mappers_1.toSecurityStateLabel)(displayedState));
+    }
+    /** Whether a reading can still be from before the panel carried out an accepted command. */
+    #isFromBeforeCommand(mode) {
+        return this.#accepted !== null
+            && mode === this.#accepted.from
+            && mode !== this.#accepted.target
+            && Date.now() - this.#accepted.sentAt < settings_1.PARTITION_TARGET_SETTLE_MS;
+    }
+    /** Write the target to show into HomeKit, when there is one. */
+    #publishTarget(displayedState) {
+        const target = this.#targetToShow(displayedState);
+        if (target !== undefined) {
+            this.#service.updateCharacteristic(this.#platform.Characteristic.SecuritySystemTargetState, target);
+        }
     }
     /**
      * Mark the last reading as too old to show, or current again.
@@ -366,10 +417,11 @@ class PartitionAccessory {
         this.#isStale = isStale;
         this.#applyFault();
     }
-    /** StatusFault from what is known: stale, unrecognised, or Alarm.com's own flag. */
+    /** StatusFault from what is known: stale, overtaken, unrecognised, or Alarm.com's own flag. */
     #applyFault() {
         const { Characteristic } = this.#platform;
-        if (this.#isStale || this.#displayedState() === undefined) {
+        const displayedState = this.#displayedState();
+        if (displayedState === undefined || this.#isStale || this.#isOvertaken(displayedState)) {
             this.#service.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
             return;
         }
@@ -382,8 +434,11 @@ class PartitionAccessory {
      * sent as a stay command, so the panel lands on a state that never equals the
      * requested target, and an arm the user aborts at the keypad never arrives at
      * all. Without it the Home app shows "Arming…" indefinitely.
+     *
+     * Compared with the arming mode rather than the state shown, because the
+     * alarm flag can still be up after a disarm and hides that the panel obeyed.
      */
-    #resolveTargetState(currentState) {
+    #resolveTargetState(attributes, displayedState) {
         if (this.#targetState === null) {
             return;
         }
@@ -394,11 +449,11 @@ class PartitionAccessory {
         if (this.#queued !== null && this.#queued.target === this.#targetState) {
             return;
         }
-        if (this.#targetState === currentState) {
+        if (this.#targetState === (0, mappers_1.toHomeKitSecurityState)(attributes.state)) {
             this.#targetState = null;
             return;
         }
-        this.#expireUnconfirmedTarget(currentState);
+        this.#expireUnconfirmedTarget(displayedState);
     }
     /** Drop a pending target the panel has had long enough to confirm. */
     #expireUnconfirmedTarget(currentState) {
@@ -545,37 +600,55 @@ class PartitionAccessory {
      *
      * Alarm.com holds the command request open until the panel acknowledges,
      * measured at 17-19 seconds for a real state change against 1.4 seconds for a
-     * no-op. HAP abandons a set handler at 10 seconds, so waiting for the answer
+     * no-op. HAP abandons a set handler at 9 seconds, so waiting for the answer
      * reported a failure for every arm that was about to succeed. The deadline
      * therefore ends the *wait*, not the command: HomeKit is told the request was
      * accepted, the pending target keeps the Home app on the requested state, and
      * the real outcome is logged and reconciled whenever it arrives.
+     *
+     * A write that joins the running command, or is held behind it, waits the
+     * same way, so one that fails inside the window is reported as failed.
      */
     async #sendCommand(action, target, options) {
-        if (this.#inFlightAttempt !== null && this.#inFlightAttempt.target === target) {
+        if (this.#inFlight !== null && this.#inFlightAttempt?.target === target) {
             // Already being sent. A second arm can restart the exit delay. Asking for
             // it again also cancels any different request held behind it, because
             // the latest tap is what the panel should end on. Holding that request
             // had taken the tile from the running command, so the running command
             // owns the tile again, and its target is timed from when it was sent.
             // No later attempt exists to own it.
-            this.#queued = null;
+            this.#dropQueued();
             this.#commandSequence = this.#inFlightAttempt.token;
             this.#targetSetAt = this.#inFlightAttempt.startedAt;
             this.#log.info(`${this.#name}: ${(0, mappers_1.toSecurityStateLabel)(target)} is already being requested`);
+            this.#throwIfFailed(await this.#awaitWithinHapWindow(this.#inFlight));
+            return;
+        }
+        if (this.#inFlight !== null && this.#queued?.target === target) {
+            // Already held, from another phone or a second tap. One command goes out
+            // for both. Replacing the first with the second told the first phone that
+            // a disarm had failed that was about to be sent.
+            this.#log.info(`${this.#name}: ${(0, mappers_1.toSecurityStateLabel)(target)} is already waiting to be sent`);
+            this.#throwIfFailed(await this.#awaitWithinHapWindow(this.#queued.outcome));
             return;
         }
         if (this.#inFlight !== null) {
             // Held rather than sent. Sending both is what let the panel finish on the
             // countermanded one; sending them in order makes the panel land on what
             // was asked for last, which is the only ordering that matches intent.
-            this.#queued = { action, target, options };
+            this.#answerEarlierWrites();
+            let settle = () => undefined;
+            const outcome = new Promise((resolve) => {
+                settle = resolve;
+            });
+            this.#queued = { action, target, options, outcome, settle };
             // Claiming a token here retires the running command's ownership of the
             // tile, so it cannot report "confirmed" for a state the user has since
             // changed their mind about.
             this.#commandSequence++;
             this.#log.info(`${this.#name}: holding ${(0, mappers_1.toSecurityStateLabel)(target)} until the command already `
                 + 'running finishes, so the panel ends where you last asked');
+            this.#throwIfFailed(await this.#awaitWithinHapWindow(outcome));
             return;
         }
         // The token is claimed before anything is sent. Answering HomeKit at the
@@ -601,7 +674,7 @@ class PartitionAccessory {
         this.#inFlightAttempt = attempt;
         const settled = await this.#awaitWithinHapWindow(outcome);
         if (settled === null) {
-            this.#log.debug(`${this.#name}: ${action} still in flight at the HAP deadline, answering HomeKit without it`);
+            this.#log.debug(`${this.#name}: ${action} still in flight, answering HomeKit without it`);
             // Both the command's rejection and the handler's are owned. The handler
             // logs, refreshes and records, any of which can throw; an unhandled
             // rejection from here has no caller left to catch it and takes the
@@ -619,11 +692,39 @@ class PartitionAccessory {
             return;
         }
         this.#settle(settled, attempt);
-        if (!settled.isOk) {
-            throw new this.#platform.api.hap.HapStatusError(settled.error instanceof errors_1.TimeoutError
-                ? this.#platform.api.hap.HAPStatus.OPERATION_TIMED_OUT
-                : this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        this.#throwIfFailed(settled);
+    }
+    /** Fail the HomeKit write when its command is known to have failed. */
+    #throwIfFailed(outcome) {
+        if (outcome === null || outcome.isOk) {
+            return;
         }
+        throw new this.#platform.api.hap.HapStatusError(outcome.error instanceof errors_1.TimeoutError
+            ? this.#platform.api.hap.HAPStatus.OPERATION_TIMED_OUT
+            : this.#platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+    /**
+     * Answer every write still waiting, before a newer one takes the tile.
+     *
+     * HAP stores a written value when its handler returns, and tells every other
+     * phone. An Away handler that returned after the one for a later Disarm put
+     * them all back to Away. So the earlier writes are answered now, as they
+     * would be at the deadline, and the newer one, which waits, is stored last.
+     */
+    #answerEarlierWrites() {
+        this.#dropQueued();
+        for (const endWait of [...this.#waits]) {
+            endWait();
+        }
+    }
+    /** Forget the held request, and tell the write that asked that it was not sent. */
+    #dropQueued() {
+        const dropped = this.#queued;
+        this.#queued = null;
+        dropped?.settle({
+            isOk: false,
+            error: new errors_1.CommandNotSentError(new Error('a newer request replaced it')),
+        });
     }
     /**
      * Report an outcome, then let whatever was waiting behind it go.
@@ -649,9 +750,9 @@ class PartitionAccessory {
             return;
         }
         this.#queued = null;
-        // HomeKit stopped waiting for this long ago, so there is nobody to throw
-        // to; #recordOutcome has already put the outcome in the log either way.
-        void this.#sendCommand(next.action, next.target, next.options).catch(() => { });
+        // #recordOutcome puts the outcome in the log either way. The write that
+        // asked is told too, if HomeKit has not stopped waiting for it by then.
+        void this.#sendCommand(next.action, next.target, next.options).then(() => next.settle({ isOk: true }), (error) => next.settle({ isOk: false, error }));
     }
     /**
      * Start the command and give it a handler, once, here.
@@ -679,27 +780,51 @@ class PartitionAccessory {
         }
     }
     /**
-     * Wait for a command, or stop waiting before HAP cuts the handler off.
+     * Wait for a command, or stop waiting before HAP cuts the handler off or
+     * when a newer request takes over (see {@link #answerEarlierWrites}).
      *
-     * @returns The outcome, or `null` when the deadline came first.
+     * @returns The outcome, or `null` when the wait ended first.
      */
     async #awaitWithinHapWindow(outcome) {
         let timer;
-        const deadline = new Promise((resolve) => {
-            timer = setTimeout(() => resolve(null), settings_1.PARTITION_COMMAND_DEADLINE_MS);
+        let endWait = () => undefined;
+        const waitOver = new Promise((resolve) => {
+            endWait = () => resolve(null);
+            timer = setTimeout(endWait, settings_1.PARTITION_COMMAND_DEADLINE_MS);
             timer.unref?.();
         });
+        this.#waits.add(endWait);
         try {
-            return await Promise.race([outcome, deadline]);
+            return await Promise.race([outcome, waitOver]);
         }
         finally {
             clearTimeout(timer);
+            this.#waits.delete(endWait);
         }
+    }
+    /** Remember that a command may have moved the panel, so the last reading may no longer be true. */
+    #notePossibleChange(attempt, isAccepted) {
+        if (attempt.target !== this.#lastReportedMode) {
+            this.#mayHaveChanged = true;
+        }
+        if (isAccepted && this.#mayHaveChanged) {
+            this.#accepted = {
+                from: this.#accepted === null ? this.#lastReportedMode : this.#accepted.from,
+                target: attempt.target,
+                sentAt: attempt.startedAt,
+            };
+        }
+        this.#applyFault();
     }
     /** Log a finished command and reconcile the pending target against it. */
     #recordOutcome(outcome, attempt) {
         const elapsedMs = Date.now() - attempt.startedAt;
         const label = (0, mappers_1.toSecurityStateLabel)(attempt.target);
+        const failure = outcome.isOk ? null : describeCommandFailure(outcome.error, elapsedMs);
+        // Before the check below, because a replaced command moves the panel too.
+        if (failure === null || failure.isOutcomeUnknown) {
+            this.#notePossibleChange(attempt, failure === null);
+        }
         // A command the user has already replaced must not speak for the one that
         // replaced it. Tapping Away and then Disarm a few seconds later left the
         // Away command still running; when it finished it cleared the pending
@@ -719,12 +844,21 @@ class PartitionAccessory {
             // command is still running.
             return;
         }
-        if (!outcome.isOk) {
-            const failure = describeCommandFailure(outcome.error, elapsedMs);
+        if (failure !== null) {
             this.#targetState = null;
             this.#log.error(failure.isOutcomeUnknown
                 ? `${this.#name}: no confirmation for ${label} — ${failure.detail}`
                 : `${this.#name}: could not reach ${label} — ${failure.detail}`);
+            // HomeKit may have stored the requested target already, and the read
+            // below can fail as well. Left to the read, an outage kept the tile on
+            // "Arming..." for as long as it lasted. The old target goes back only when
+            // the panel is known not to have moved. Otherwise a read answers "No
+            // Response" until the next reading.
+            const displayedState = this.#displayedState();
+            if (displayedState !== undefined && !this.#isOvertaken(displayedState)) {
+                this.#publishTarget(displayedState);
+            }
+            this.#applyFault();
             // Read back even on failure. HomeKit may already have been told the
             // request was accepted, so the panel's real state is the only thing that
             // corrects the tile before the next poll comes round. Nothing can be

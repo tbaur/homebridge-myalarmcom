@@ -391,16 +391,21 @@ export function previewSecret(secret: string | undefined | null): string {
   return `(${lengthBand(secret.length)} chars, scrypt:${fingerprint})`
 }
 
+/** The account's system id, where the system request carries it in the path. */
+const SYSTEM_ID_PATH = /(\/systems\/systems\/)[^/]+/
+
 /**
- * Strip the query string from a URL for logging.
+ * Strip the query string, and the account's system id, from a URL for logging.
  *
  * Alarm.com puts identifiers and the event-stream token in query parameters,
- * so a bare path is the safe thing to log.
+ * so a bare path is the safe thing to log. The system id is in the path. It
+ * names the account, no setting takes it, and a failed startup logs this URL at
+ * warn. Device ids stay: `ignoredDeviceIds` takes them.
  */
 export function sanitizeUrl(url: string): string {
   try {
     const parsed = new URL(url)
-    return `${parsed.origin}${parsed.pathname}`
+    return `${parsed.origin}${parsed.pathname.replace(SYSTEM_ID_PATH, '$1***')}`
   } catch {
     return sanitizeString(url)
   }

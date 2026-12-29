@@ -41,7 +41,7 @@ export declare class ConfigurationError extends AlarmComError {
 /**
  * Sign-in failed in a way that needs a person to look.
  *
- * The two refusals, {@link CredentialsRejectedError} and
+ * The refusals, {@link CredentialsRejectedError} and
  * {@link TwoFactorRequiredError}, stop sign-in for good. Used directly, as for a
  * sign-in that returned no anti-CSRF cookie, it is tried again after the floor.
  */
@@ -60,6 +60,10 @@ export declare class AuthenticationError extends AlarmComError {
  * for some other reason.
  */
 export declare class CredentialsRejectedError extends AuthenticationError {
+}
+/** Alarm.com has locked the account, so the username and password may be right. */
+export declare class AccountLockedError extends CredentialsRejectedError {
+    constructor(message?: string);
 }
 /**
  * Alarm.com demanded two-factor verification for this session.

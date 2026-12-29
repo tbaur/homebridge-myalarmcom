@@ -38,10 +38,16 @@ let mockFollowUpDelaysMs: number[] = [60_000]
 /** How long past the window a held read waits for the last follow-up read, per test. */
 let mockSettleGraceMs = 15_000
 
+/** Sensors per read, per test. The real limit by default. */
+let mockMaxIdsPerRequest = 50
+
 jest.mock('../../src/settings', () => {
   const actual = jest.requireActual<typeof import('../../src/settings')>('../../src/settings')
   return {
     ...actual,
+    get MAX_IDS_PER_REQUEST() {
+      return mockMaxIdsPerRequest
+    },
     get PUSH_CONFIRM_WINDOW_MS() {
       return mockPushWindowMs
     },
@@ -148,6 +154,10 @@ describe('staying up to date after discovery', () => {
   let sensorReads: string[][]
   /** Attributes Alarm.com's API reports instead of the fixture's, by sensor id. */
   let sensorOverrides: Record<string, Record<string, unknown>>
+  /** Holds back the answers of the next sensor reads, in the order the reads are sent. */
+  let sensorHolds: Promise<void>[]
+  /** Answers for the next partition reads, in the order the reads are sent. */
+  let partitionAnswers: { state: number, delayMs: number }[]
 
   function requestedIds(request: Request): string[] {
     return new URL(request.url).searchParams.getAll('ids[]')
@@ -169,22 +179,33 @@ describe('staying up to date after discovery', () => {
       .persist()
       .get('/web/api/devices/partitions')
       .query(true)
-      .reply(200, (request: Request) => ({
-        data: partitionsFixture.data.filter((partition) => requestedIds(request).includes(partition.id)),
-      }))
+      .reply(200, async (request: Request) => {
+        const answer = partitionAnswers.shift()
+        if (answer) {
+          await new Promise((resolve) => setTimeout(resolve, answer.delayMs))
+        }
+        return {
+          data: partitionsFixture.data
+            .filter((partition) => requestedIds(request).includes(partition.id))
+            .map((partition) => ({
+              ...partition,
+              attributes: { ...partition.attributes, ...(answer ? { state: answer.state } : {}) },
+            })),
+        }
+      })
 
     nock(BASE_URL)
       .persist()
       .get('/web/api/devices/sensors')
       .query(true)
-      .reply(200, (request: Request) => {
+      .reply(200, async (request: Request) => {
         const ids = requestedIds(request)
         sensorReads.push(ids)
-        return {
-          data: sensorsFixture.data
-            .filter((sensor) => ids.includes(sensor.id))
-            .map((sensor) => ({ ...sensor, attributes: { ...sensor.attributes, ...sensorOverrides[sensor.id] } })),
-        }
+        const data = sensorsFixture.data
+          .filter((sensor) => ids.includes(sensor.id))
+          .map((sensor) => ({ ...sensor, attributes: { ...sensor.attributes, ...sensorOverrides[sensor.id] } }))
+        await sensorHolds.shift()
+        return { data }
       })
   }
 
@@ -234,6 +255,9 @@ describe('staying up to date after discovery', () => {
     log = createHomebridgeLogging()
     sensorReads = []
     sensorOverrides = {}
+    partitionAnswers = []
+    sensorHolds = []
+    mockMaxIdsPerRequest = 50
     mockPushWindowMs = 60_000
     mockFollowUpDelaysMs = [60_000]
     mockSettleGraceMs = 15_000
@@ -528,6 +552,71 @@ describe('staying up to date after discovery', () => {
 
     await waitFor(() => sensorReads.length > 0, { description: 'the poll to issue a read' })
     expect(sensorReads[0]).toEqual([FRONT_DOOR, KITCHEN_WINDOW, '1234567-15', '1234567-16'])
+  })
+
+  /**
+   * A poll and the read after a push run side by side. When the poll's answer
+   * was the slower one, it put the panel back to "armed" after the newer read
+   * had shown it disarmed, and that stood until the next poll.
+   */
+  it('drops a slow answer when a read sent after it has already been shown', async () => {
+    useOnlyPollTimer()
+    await launch()
+    const shown: unknown[] = []
+    const panel = api.registered.find((accessory) => accessory.getService(api.hap.Service.SecuritySystem))
+      ?.getService(api.hap.Service.SecuritySystem)
+      ?.getCharacteristic(api.hap.Characteristic.SecuritySystemCurrentState)
+    panel?.on('change', ({ newValue }) => shown.push(newValue))
+    partitionAnswers = [{ state: 3, delayMs: 2_000 }, { state: 1, delayMs: 0 }]
+
+    sensorReads.length = 0
+    jest.advanceTimersByTime(60_000)
+    await waitFor(() => partitionAnswers.length === 1, { description: 'the poll to be sent' })
+    pushEvent({ ...DOOR_OPENED, DeviceId: 127, EventType: 8 })
+    await waitFor(() => partitionAnswers.length === 0, { description: 'the read after the push' })
+    // The poll reads the sensors once its slow partition answer is in.
+    await waitFor(() => sensorReads.length > 0, { description: 'the poll to go on' })
+
+    expect(panel?.value).toBe(api.hap.Characteristic.SecuritySystemCurrentState.DISARMED)
+    expect(shown).not.toContain(api.hap.Characteristic.SecuritySystemCurrentState.AWAY_ARM)
+  })
+
+  /**
+   * A large account is read in batches. The last batch goes out after the read
+   * that overtook the first one, and its place among all reads was then given
+   * to the whole poll.
+   */
+  it('drops a slow batch that a newer read has overtaken, however late the next batch goes out', async () => {
+    useOnlyPollTimer()
+    await launch()
+    const door = api.registered.find((accessory) => accessory.displayName === 'Front Door')
+      ?.getService(api.hap.Service.ContactSensor)
+      ?.getCharacteristic(api.hap.Characteristic.ContactSensorState)
+    const shown: unknown[] = []
+    door?.on('change', ({ newValue }) => shown.push(newValue))
+
+    mockMaxIdsPerRequest = 3
+    let release: () => void = () => undefined
+    sensorHolds = [new Promise((resolve) => {
+      release = resolve
+    })]
+    sensorOverrides[FRONT_DOOR] = { state: 2, openClosedStatus: 3 }
+    sensorReads.length = 0
+    jest.advanceTimersByTime(60_000)
+    await waitFor(() => sensorReads.length === 1, { description: 'the first batch of the poll' })
+    expect(sensorReads[0]).toContain(FRONT_DOOR)
+
+    delete sensorOverrides[FRONT_DOOR]
+    pushEvent({ ...DOOR_OPENED, EventType: 8 })
+    await waitFor(() => sensorReads.length === 2, { description: 'the read after the push' })
+    await settle()
+    release()
+    await waitFor(() => sensorReads.length === 3, { description: 'the last batch' })
+    expect(sensorReads[2]).not.toContain(FRONT_DOOR)
+    await settle()
+
+    expect(door?.value).toBe(api.hap.Characteristic.ContactSensorState.CONTACT_DETECTED)
+    expect(shown).not.toContain(api.hap.Characteristic.ContactSensorState.CONTACT_NOT_DETECTED)
   })
 
   it('stops polling once Homebridge shuts down', async () => {

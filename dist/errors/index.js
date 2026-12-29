@@ -8,7 +8,7 @@
  * @fileoverview Structured error hierarchy for predictable error handling.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.ConnectionNoAnswerError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionRedirectedError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
+exports.CircuitBreakerError = exports.ApiParseError = exports.ApiResponseError = exports.RateLimitError = exports.TimeoutError = exports.ConnectionNoAnswerError = exports.NetworkError = exports.SystemUnavailableError = exports.ReadOnlyPartitionError = exports.ForbiddenError = exports.CommandNotSentError = exports.OperationAbortedError = exports.RequestPacingError = exports.LoginThrottledError = exports.SessionRedirectedError = exports.SessionExpiredError = exports.LoginFormError = exports.TwoFactorRequiredError = exports.AccountLockedError = exports.CredentialsRejectedError = exports.AuthenticationError = exports.ConfigurationError = exports.AlarmComError = void 0;
 exports.parseRetryAfterMs = parseRetryAfterMs;
 exports.createApiError = createApiError;
 const settings_1 = require("../settings");
@@ -43,7 +43,7 @@ exports.ConfigurationError = ConfigurationError;
 /**
  * Sign-in failed in a way that needs a person to look.
  *
- * The two refusals, {@link CredentialsRejectedError} and
+ * The refusals, {@link CredentialsRejectedError} and
  * {@link TwoFactorRequiredError}, stop sign-in for good. Used directly, as for a
  * sign-in that returned no anti-CSRF cookie, it is tried again after the floor.
  */
@@ -65,6 +65,13 @@ exports.AuthenticationError = AuthenticationError;
 class CredentialsRejectedError extends AuthenticationError {
 }
 exports.CredentialsRejectedError = CredentialsRejectedError;
+/** Alarm.com has locked the account, so the username and password may be right. */
+class AccountLockedError extends CredentialsRejectedError {
+    constructor(message = 'Alarm.com has locked the account after too many failed sign-ins') {
+        super(message);
+    }
+}
+exports.AccountLockedError = AccountLockedError;
 /**
  * Alarm.com demanded two-factor verification for this session.
  *
