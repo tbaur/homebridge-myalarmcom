@@ -69,7 +69,7 @@ Alarm.com locks accounts that sign in or poll too often, and a locked account al
 
 **Changing HomeKit**
 
-- Unregistering an accessory loses its room, name and automations. One device leaving is removed at once; several leaving at once wait for a later check (`REMOVAL_CONFIRM_MS`). A device Alarm.com lists but does not describe is kept, and so is a published one whose type the plugin does not know. A cached accessory is matched to its device by UUID, so a lost or unreadable saved context does not remove it.
+- Unregistering an accessory loses its room, name and automations. A device that leaves the list is removed only when a later check agrees (`REMOVAL_CONFIRM_MS`). A device Alarm.com lists but does not describe is kept, and so is a published one whose type the plugin does not know. A cached accessory is matched to its device by UUID, so a lost or unreadable saved context does not remove it.
 
 ## Commands
 

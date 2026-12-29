@@ -24,6 +24,7 @@
  */
 
 import {
+  AccountLockedError,
   ApiResponseError,
   AuthenticationError,
   CredentialsRejectedError,
@@ -102,6 +103,8 @@ const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a 
   + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.'
 
 const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.'
+
+const LOCKED_GUIDANCE = 'Alarm.com has locked the account. Unlock it, check the configured username and password, then restart Homebridge.'
 
 /** How {@link SessionManager.touch} reads the keep-alive's answer. */
 export interface TouchOptions {
@@ -307,6 +310,8 @@ export class SessionManager {
 
       if (error instanceof TwoFactorRequiredError) {
         this.#recordRejection(error, TWO_FACTOR_GUIDANCE)
+      } else if (error instanceof AccountLockedError) {
+        this.#recordRejection(error, LOCKED_GUIDANCE)
       } else if (error instanceof CredentialsRejectedError) {
         this.#recordRejection(error, PASSWORD_GUIDANCE)
       } else if (error instanceof AuthenticationError) {

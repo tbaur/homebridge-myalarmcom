@@ -13,6 +13,7 @@
  */
 
 import {
+  AccountLockedError,
   AuthenticationError,
   createApiError,
   CredentialsRejectedError,
@@ -216,6 +217,8 @@ function buildLoginHeaders(credentials: Credentials): Record<string, string> {
   return headers
 }
 
+const REJECTED_MESSAGE = 'Alarm.com rejected the username or password. Repeated failures can lock the account.'
+
 /**
  * Whether a page is the sign-in form.
  *
@@ -228,12 +231,31 @@ function isLoginForm(html: string): boolean {
 }
 
 /**
+ * The refusal that a sign-in redirect carries, if it carries one.
+ *
+ * Alarm.com also reports a refused sign-in by redirecting to its public login
+ * page, with the reason in the query. Without this check that looked like a
+ * sign-in without its cookie, which is tried again every ten minutes, and a
+ * wrong password sent that often locks the account.
+ */
+function refusalIn(location: string | null): CredentialsRejectedError | undefined {
+  if (/\blockedout\b/i.test(location ?? '')) {
+    return new AccountLockedError()
+  }
+  if (/\blogin_fail\b/i.test(location ?? '')) {
+    return new CredentialsRejectedError(REJECTED_MESSAGE)
+  }
+  return undefined
+}
+
+/**
  * Turn the answer to a sign-in into the right error, or return for success.
  *
- * A WebForms login reports failure by re-rendering the form with a 200 rather
- * than redirecting, so success is the redirect and 200 is the error case. The
- * form has to be there: a maintenance page is a 200 as well, and calling that a
- * rejected password stopped the plugin for good with the right one configured.
+ * A refused password comes back in one of two ways: the form again with a 200,
+ * or a redirect that names the refusal. Any other redirect is success. With a
+ * 200 the form has to be there: a maintenance page is a 200 as well, and calling
+ * that a rejected password stopped the plugin for good with the right one
+ * configured.
  */
 function assertLoginSucceeded({ status, headers, text }: HttpResponse): void {
   if (status === 409) {
@@ -241,9 +263,7 @@ function assertLoginSucceeded({ status, headers, text }: HttpResponse): void {
   }
   if (status === 200) {
     if (isLoginForm(text)) {
-      throw new CredentialsRejectedError(
-        'Alarm.com rejected the username or password. Repeated failures can lock the account.',
-      )
+      throw new CredentialsRejectedError(REJECTED_MESSAGE)
     }
     // Not retried in seconds like an outage: a password was sent, so the next
     // attempt waits for the full sign-in floor.
@@ -256,6 +276,10 @@ function assertLoginSucceeded({ status, headers, text }: HttpResponse): void {
   // something other than a rejected password, and must not be reported as one.
   if (status < 300 || status >= 400) {
     throw createApiError(status, `Alarm.com returned ${status} when signing in`, retryAfterOf(headers))
+  }
+  const refusal = refusalIn(headers.get('location'))
+  if (refusal) {
+    throw refusal
   }
 }
 

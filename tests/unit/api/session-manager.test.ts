@@ -11,6 +11,7 @@
 import { SessionManager } from '../../../src/api/session-manager'
 import { authenticate, keepAlive, type Session } from '../../../src/api/auth'
 import {
+  AccountLockedError,
   ApiResponseError,
   AuthenticationError,
   CredentialsRejectedError,
@@ -162,6 +163,14 @@ describe('SessionManager', () => {
     expect(messagesAt(log, 'error').join('\n')).toMatch(/Fix them, then restart Homebridge/)
   })
 
+  it('says that the account is locked, not that the password is wrong', async () => {
+    const manager = createManager()
+    mockedAuthenticate.mockRejectedValue(new AccountLockedError())
+
+    await expect(manager.getSession()).rejects.toThrow(AccountLockedError)
+    expect(messagesAt(log, 'error').join('\n')).toMatch(/has locked the account\. Unlock it/)
+  })
+
   it('says plainly what to do about a two-factor challenge', async () => {
     const manager = createManager()
     mockedAuthenticate.mockRejectedValue(new TwoFactorRequiredError())
@@ -177,6 +186,7 @@ describe('SessionManager', () => {
    */
   describe.each([
     ['password', () => new CredentialsRejectedError()],
+    ['sign-in because the account is locked', () => new AccountLockedError()],
     ['two-factor cookie', () => new TwoFactorRequiredError()],
   ])('after Alarm.com refuses the %s', (_label, refusal) => {
     it('never signs in again, however long it waits', async () => {

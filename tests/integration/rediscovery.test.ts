@@ -207,7 +207,13 @@ describe('re-enumerating the account while running', () => {
     // The system id is cached, so only the device list is fetched again.
     nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
     await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('no longer lists 1 device(s)')),
+      'the removal to be held',
+    )
+    expect(api.unregistered).toEqual([])
 
+    await waitOutRediscoveryInterval()
     await pollUntil(() => api.unregistered.length > 0, 'the device to be dropped')
     expect(api.unregistered.map((accessory) => accessory.displayName)).toEqual(['Front Door'])
   })
@@ -234,7 +240,7 @@ describe('re-enumerating the account while running', () => {
 
     await waitOutRediscoveryInterval()
     await pollUntil(
-      () => log.warnings.some((message) => message.includes('no longer lists 2 devices')),
+      () => log.warnings.some((message) => message.includes('no longer lists 2 device(s)')),
       'the removal to be held',
     )
     expect(api.unregistered).toEqual([])
@@ -246,13 +252,14 @@ describe('re-enumerating the account while running', () => {
 
   it('stops polling a device it has dropped', async () => {
     await launch()
-    nock(BASE_URL).get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
+    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
+    await waitOutRediscoveryInterval()
+    await pollUntil(
+      () => log.warnings.some((message) => message.includes('no longer lists 1 device(s)')),
+      'the removal to be held',
+    )
     await waitOutRediscoveryInterval()
     await pollUntil(() => api.unregistered.length > 0, 'the device to be dropped')
-
-    // Further polls may also be rediscoveries (short interval + waitFor latency);
-    // keep the reduced system list available so they do not hang on a missing nock.
-    nock(BASE_URL).persist().get(SYSTEM_PATH).reply(200, SYSTEM_WITHOUT_FRONT_DOOR)
 
     sensorReads.length = 0
     await pollUntil(() => sensorReads.length > 0, 'the next ordinary poll')

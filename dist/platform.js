@@ -126,9 +126,9 @@ class MyAlarmComPlatform {
     #unreadPartitionIds = new Set();
     #unreadSensorIds = new Set();
     /**
-     * A removal of several devices at once, waiting for a later check to agree.
+     * A removal waiting for a later check to agree.
      *
-     * See {@link #holdBulkRemoval}. `null` when nothing is held.
+     * See {@link #holdRemoval}. `null` when nothing is held.
      */
     #heldRemoval = null;
     #eventStream = null;
@@ -450,7 +450,7 @@ class MyAlarmComPlatform {
         this.#systemId ??= await this.client.getSystemId(signal);
         const listed = await this.client.getSystemDevices(this.#systemId, signal);
         this.#logInventory(listed, reason);
-        const devices = this.#holdBulkRemoval(listed);
+        const devices = this.#holdRemoval(listed);
         this.#listedPartitionCount = devices.partitionIds.length;
         // Pruned as soon as the authoritative list is in hand, before the detail
         // reads that can still fail. Leaving it to the end meant a failure part
@@ -476,26 +476,26 @@ class MyAlarmComPlatform {
         await this.#publishDevices(requestedPartitionIds, requestedSensorIds, reason, signal);
     }
     /**
-     * Keep devices that several at once have gone missing from Alarm.com's list,
-     * until a check at least {@link REMOVAL_CONFIRM_MS} later agrees.
+     * Keep devices that have gone missing from Alarm.com's list, until a check at
+     * least {@link REMOVAL_CONFIRM_MS} later agrees.
      *
-     * One device leaving is removed at once, and should be. Several leaving at
-     * once is more often a partial answer than a panel stripped of them, and
-     * removing them loses every room, name and automation bound to them. Held
+     * A list that leaves a device out can be a partial answer, and removing the
+     * device loses every room, name and automation bound to it. That is as true
+     * of one device as of several, and the one can be the panel itself. Held
      * devices are treated as still listed: they keep being read, so if they are
      * really gone they show "No Response" once their last reading is too old,
      * and the alarm and smoke signals are not cleared on their behalf.
      *
      * @returns The list to act on: Alarm.com's, plus any devices being held.
      */
-    #holdBulkRemoval(devices) {
+    #holdRemoval(devices) {
         const listed = new Set([...devices.partitionIds, ...devices.sensorIds]);
         const leaving = [...this.#cachedAccessories.values()]
             .map(contextOf)
             .filter((context) => (context.deviceId !== undefined
             && !listed.has(context.deviceId)
             && !this.#config.ignoredDeviceIds.has(context.deviceId)));
-        if (leaving.length <= 1) {
+        if (leaving.length === 0) {
             this.#heldRemoval = null;
             return devices;
         }
@@ -508,8 +508,8 @@ class MyAlarmComPlatform {
         if (this.#heldRemoval?.signature !== signature) {
             this.#heldRemoval = { signature, firstSeenAt: now };
             const names = leaving.map((context) => `"${context.displayName ?? context.deviceId}"`).sort().join(', ');
-            this.#log.warn(`Alarm.com no longer lists ${leaving.length} devices that are in HomeKit: ${names}. `
-                + `Keeping them until a check at least ${Math.round(settings_1.REMOVAL_CONFIRM_MS / settings_1.MS_PER_MINUTE)} minutes later agrees.`);
+            this.#log.warn(`Alarm.com no longer lists ${leaving.length} device(s) in HomeKit: ${names}. `
+                + `Keeping their accessories until a check at least ${Math.round(settings_1.REMOVAL_CONFIRM_MS / settings_1.MS_PER_MINUTE)} minutes later agrees.`);
         }
         return {
             partitionIds: [

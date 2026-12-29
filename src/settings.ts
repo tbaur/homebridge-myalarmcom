@@ -425,12 +425,11 @@ export const PARTITION_TARGET_SETTLE_MS = PARTITION_COMMAND_TIMEOUT_MS + 30 * MS
 export const PARTITION_COMMAND_DEADLINE_MS = 9 * MS_PER_SECOND
 
 /**
- * How long a removal of several devices at once waits for a second look.
+ * How long a removal waits for a second look.
  *
  * Unregistering an accessory loses its room, name and every automation bound
- * to it, and a list missing several devices is more often a partial answer
- * than a panel stripped of them. One device leaving is removed at once; more
- * than one waits until a check at least this much later says the same.
+ * to it, and a list with a device missing can be a partial answer. So it waits
+ * until a check at least this much later says the same.
  */
 export const REMOVAL_CONFIRM_MS = 15 * MS_PER_MINUTE
 

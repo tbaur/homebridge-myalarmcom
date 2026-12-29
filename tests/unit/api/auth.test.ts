@@ -296,6 +296,30 @@ describe('authenticate', () => {
     expect(error.message).toMatch(/this plugin needs an update/)
   })
 
+  it.each([
+    ['a refused password', '/login?m=login_fail', /rejected the username or password/],
+    ['a locked account', '/login?m=LockedOut', /locked the account/],
+    ['a locked account named beside the refusal', '/?m=login_fail&r=lockedout', /locked the account/],
+  ])('stops signing in for good when the redirect reports %s', async (_, location, message) => {
+    interceptLoginPage()
+    // The cookies are there too, so only the destination tells it from success.
+    nock(BASE_URL).post('/web/Default.aspx')
+      .reply(302, '', [...SUCCESSFUL_LOGIN_COOKIES, 'Location', `${BASE_URL}${location}`])
+
+    const error = await captureRejection(authenticate(CREDENTIALS, log))
+
+    expect(error).toBeInstanceOf(CredentialsRejectedError)
+    expect(error.message).toMatch(message)
+  })
+
+  it('takes a redirect into the site for a sign-in that worked', async () => {
+    interceptLoginPage()
+    nock(BASE_URL).post('/web/Default.aspx')
+      .reply(302, '', [...SUCCESSFUL_LOGIN_COOKIES, 'Location', `${BASE_URL}/web/system/home`])
+
+    await expect(authenticate(CREDENTIALS, log)).resolves.toMatchObject({ ajaxKey: CSRF_COOKIE })
+  })
+
   it('raises an authentication error when the redirect carries no anti-CSRF cookie', async () => {
     interceptLoginPage()
     nock(BASE_URL)

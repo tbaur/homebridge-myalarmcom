@@ -71,6 +71,7 @@ const MAX_REQUESTED_LOGIN_WAIT_MS = settings_1.MAX_AUTH_INTERVAL_MIN * settings_
 const TWO_FACTOR_GUIDANCE = 'Alarm.com requires two-factor verification. Copy a fresh "twoFactorAuthenticationId" '
     + 'cookie from a browser where you ticked "remember/trust this device", put it in the plugin config, then restart Homebridge.';
 const PASSWORD_GUIDANCE = 'Alarm.com rejected the configured username or password. Fix them, then restart Homebridge.';
+const LOCKED_GUIDANCE = 'Alarm.com has locked the account. Unlock it, check the configured username and password, then restart Homebridge.';
 /** Whether a failed keep-alive was Alarm.com answering, rather than no answer at all. */
 function isAnswerAboutSomethingElse(error) {
     return error instanceof errors_1.ApiResponseError
@@ -238,6 +239,9 @@ class SessionManager {
             }
             if (error instanceof errors_1.TwoFactorRequiredError) {
                 this.#recordRejection(error, TWO_FACTOR_GUIDANCE);
+            }
+            else if (error instanceof errors_1.AccountLockedError) {
+                this.#recordRejection(error, LOCKED_GUIDANCE);
             }
             else if (error instanceof errors_1.CredentialsRejectedError) {
                 this.#recordRejection(error, PASSWORD_GUIDANCE);

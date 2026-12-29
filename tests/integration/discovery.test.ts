@@ -279,19 +279,18 @@ describe('discovering an Alarm.com account', () => {
     expect(cached.context).toMatchObject({ deviceId: '1234567-1', kind: 'contact' })
   })
 
-  it('unregisters an accessory for a device that is no longer on the account', async () => {
+  // The list can be a partial answer. See the rediscovery suite for the removal itself.
+  it('keeps an accessory for a device the account does not list until a later check agrees', async () => {
     const platform = new MyAlarmComPlatform(log, CONFIG, api.asApi())
     const stale = new api.platformAccessory('Old Garage Door', api.hap.uuid.generate('myalarmcom-1234567-3'))
     stale.context = { deviceId: '1234567-3', kind: 'contact', displayName: 'Old Garage Door' }
     platform.configureAccessory(stale as never)
 
     api.emit('didFinishLaunching')
-    // Wait for Ready, not only unregister: stale removal runs mid-discovery, and
-    // returning early left getPartitions/getSensors in flight to steal the next
-    // test's nock interceptors (flake: next test timed out on discovery).
     await waitForDiscovery()
 
-    expect(api.unregistered).toContain(stale)
+    expect(api.unregistered).toEqual([])
+    expect(log.warnings.join('\n')).toMatch(/no longer lists 1 device\(s\) in HomeKit: "Old Garage Door"/)
   })
 
   it('unregisters a cached accessory that is now ignored in config', async () => {
@@ -405,7 +404,7 @@ describe('discovering an Alarm.com account', () => {
       api.emit('didFinishLaunching')
       await waitForDiscovery()
 
-      expect(log.warnings.join('\n')).toMatch(/no longer lists 2 devices that are in HomeKit: "Front Door", "Kitchen Window"/)
+      expect(log.warnings.join('\n')).toMatch(/no longer lists 2 device\(s\) in HomeKit: "Front Door", "Kitchen Window"/)
       expect(api.unregistered).not.toContain(frontDoor)
       expect(api.unregistered).not.toContain(kitchenWindow)
       expect(requested.sort()).toEqual(['1234567-1', '1234567-2'])
