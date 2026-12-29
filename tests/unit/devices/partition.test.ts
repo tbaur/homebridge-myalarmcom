@@ -8,7 +8,7 @@
  * codes the Home app would see are what these tests assert on.
  */
 
-import { Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
+import { Accessory, Characteristic, HAPStatus, Service } from '@homebridge/hap-nodejs'
 import { PartitionAccessory, type PartitionAccessoryContext } from '../../../src/devices/partition'
 import {
   ApiParseError,
@@ -77,6 +77,16 @@ describe('PartitionAccessory', () => {
 
   function targetCharacteristic(): Characteristic {
     return service().getCharacteristic(Characteristic.SecuritySystemTargetState)
+  }
+
+  function currentCharacteristic(): Characteristic {
+    return service().getCharacteristic(Characteristic.SecuritySystemCurrentState)
+  }
+
+  async function expectNoResponse(): Promise<void> {
+    for (const characteristic of [currentCharacteristic(), targetCharacteristic()]) {
+      await expect(characteristic.handleGetRequest()).rejects.toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+    }
   }
 
   /** Write a target state the way HAP does when the Home app asks. */
@@ -1437,6 +1447,73 @@ describe('PartitionAccessory', () => {
       await jest.advanceTimersByTimeAsync(0)
 
       expect(targetCharacteristic().value).toBe(HomeKitSecurityTarget.DISARM)
+    })
+
+    /**
+     * The arm went through and the disarm after it did not. With no reading in
+     * between, the last one still says "Disarmed" about an armed panel.
+     */
+    it('does not show the reading from before an accepted arm when the disarm after it fails', async () => {
+      const away = deferCommand()
+      const outcomes = Promise.allSettled([
+        requestTarget(HomeKitSecurityTarget.AWAY_ARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+      ])
+      bed.commandPartition.mockRejectedValue(new CommandNotSentError(new Error('Circuit breaker is open')))
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+      await outcomes
+
+      await expectNoResponse()
+      accessory.update(controllable)
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.DISARMED)
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
+    })
+
+    it('shows neither the old state nor the old target when the panel may have acted', async () => {
+      const command = deferCommand()
+      await armPastTheDeadline()
+      const pushed: unknown[] = []
+      targetCharacteristic().on('change', ({ newValue }) => pushed.push(newValue))
+
+      command.reject(new TimeoutError('Request timed out after 60000ms'))
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(pushed).toEqual([])
+      expect(characteristicValue(service(), Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
+      await expectNoResponse()
+    })
+
+    it('keeps an alarm on show when the outcome of a disarm is not known', async () => {
+      accessory.update(withAttributes({ hasPermissionToChangeState: true, state: 3, hasActiveAlarm: true }))
+      bed.commandPartition.mockRejectedValue(new TimeoutError('Request timed out after 60000ms'))
+
+      await requestTarget(HomeKitSecurityTarget.DISARM).catch(() => undefined)
+
+      await expect(currentCharacteristic().handleGetRequest()).resolves.toBe(HomeKitSecurityState.ALARM_TRIGGERED)
+    })
+
+    it('answers two requests for the same held target with its one outcome', async () => {
+      const away = deferCommand()
+      const outcomes = Promise.allSettled([
+        requestTarget(HomeKitSecurityTarget.AWAY_ARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+        requestTarget(HomeKitSecurityTarget.DISARM),
+      ])
+      bed.commandPartition.mockResolvedValue(livePartition)
+      away.resolve()
+      await jest.advanceTimersByTimeAsync(PARTITION_COMMAND_DEADLINE_MS)
+
+      expect((await outcomes).map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled'])
+      expect(bed.commandPartition.mock.calls.map(([, action]) => action)).toEqual(['armAway', 'disarm'])
+    })
+
+    it('answers HomeKit well before HAP gives up on the write', () => {
+      // Read from HAP itself, so an update that shortens its limit fails here.
+      const hapLimitMs = Number(Reflect.get(Accessory, 'TIMEOUT_WARNING'))
+        + Number(Reflect.get(Accessory, 'TIMEOUT_AFTER_WARNING'))
+
+      expect(PARTITION_COMMAND_DEADLINE_MS).toBeLessThanOrEqual(hapLimitMs - 1_000)
     })
 
     it('still sends the held command when the running one fails', async () => {

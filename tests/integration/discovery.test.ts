@@ -200,7 +200,10 @@ describe('discovering an Alarm.com account', () => {
    * A reading with no device type cannot be published or declined. Read as
    * "unsupported", it was unregistered along with its automations.
    */
-  it('keeps a sensor whose reading arrives without a device type', async () => {
+  it.each([
+    ['without a device type', undefined],
+    ['with a device type the plugin does not know', 0],
+  ])('keeps a cached sensor whose first reading arrives %s', async (_label, deviceType) => {
     nock.cleanAll()
     interceptSignIn()
     nock(BASE_URL).get('/web/api/identities').reply(200, identitiesFixture)
@@ -208,7 +211,7 @@ describe('discovering an Alarm.com account', () => {
     nock(BASE_URL).get('/web/api/devices/partitions').query(true).reply(200, replyWithRequested(partitionsFixture.data))
     nock(BASE_URL).get('/web/api/devices/sensors').query(true).reply(200, replyWithRequested(
       sensorsFixture.data.map((sensor) => (sensor.id === '1234567-1'
-        ? { ...sensor, attributes: { ...sensor.attributes, deviceType: undefined } }
+        ? { ...sensor, attributes: { ...sensor.attributes, deviceType } }
         : sensor)),
     ))
 

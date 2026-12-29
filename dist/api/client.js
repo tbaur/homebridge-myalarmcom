@@ -483,7 +483,7 @@ class AlarmComClient {
     /**
      * Fetch a collection in batches the API will accept.
      *
-     * @param onSend Called each time a request goes out, a retry included.
+     * @param onSend Called with a batch's ids each time its request goes out, a retry included.
      */
     async #getBatched(baseUrl, ids, signal, onSend) {
         if (ids.length === 0) {
@@ -496,7 +496,7 @@ class AlarmComClient {
             const url = buildBatchUrl(baseUrl, chunk);
             const response = await this.#request(url, {
                 ...(signal ? { signal } : {}),
-                ...(onSend ? { onSend } : {}),
+                ...(onSend ? { onSend: () => onSend(chunk) } : {}),
             });
             results.push(...readCollection(response, url));
         }

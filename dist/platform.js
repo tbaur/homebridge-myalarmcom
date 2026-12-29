@@ -550,10 +550,7 @@ class MyAlarmComPlatform {
         /** Read successfully but deliberately not published, by policy. */
         const skipped = new Set();
         let reached = false;
-        const sent = { startedAt: Date.now(), order: 0 };
-        const onSend = () => {
-            sent.order = ++this.#sentReads;
-        };
+        const { sent, onSend } = this.#startRead();
         try {
             for (const partition of await this.client.getPartitions(partitionIds, signal, onSend)) {
                 readPartitions.add(partition.id);
@@ -561,7 +558,7 @@ class MyAlarmComPlatform {
             }
             reached = partitionIds.length > 0;
             for (const sensor of await this.client.getSensors(sensorIds, signal, onSend)) {
-                if (!hasDeviceType(sensor)) {
+                if (!hasDeviceType(sensor) || this.#isCachedWithUnknownType(sensor)) {
                     continue;
                 }
                 readSensors.add(sensor.id);
@@ -596,15 +593,38 @@ class MyAlarmComPlatform {
         // simply declined to publish.
         this.#removeStaleAccessories(new Set([...this.#partitions.keys(), ...this.#sensors.keys(), ...unreadable]), skipped);
     }
+    /** A read about to be sent, and what to call with the ids of each request. */
+    #startRead() {
+        const sent = { startedAt: Date.now(), orders: new Map() };
+        const onSend = (ids) => {
+            const order = ++this.#sentReads;
+            for (const id of ids) {
+                sent.orders.set(id, order);
+            }
+        };
+        return { sent, onSend };
+    }
     /** Show what a read found for a device, unless a read sent later has already been shown. */
     #applyRead(deviceId, read, show) {
-        if (read.order < (this.#readOrder.get(deviceId) ?? 0)) {
+        const order = read.orders.get(deviceId) ?? 0;
+        if (order < (this.#readOrder.get(deviceId) ?? 0)) {
             this.#log.debug(`Dropping an answer for ${deviceId} that a newer read has overtaken`);
             return;
         }
-        this.#readOrder.set(deviceId, read.order);
+        this.#readOrder.set(deviceId, order);
         this.#readAt.set(deviceId, read.startedAt);
         show();
+    }
+    /**
+     * Whether a sensor from the cache came back with a type this plugin does not
+     * know, before it was read once in this run. Its accessory is kept like one
+     * without any detail, because one odd reading after a restart would otherwise
+     * cost it its room, name and automations.
+     */
+    #isCachedWithUnknownType(sensor) {
+        return (0, mappers_1.toSensorServiceKind)(sensor.attributes.deviceType) === undefined
+            && !this.#sensors.has(sensor.id)
+            && this.#cachedAccessories.has(this.#uuidOf(sensor.id));
     }
     /** Write back every cached accessory this discovery changed, in one call. */
     #flushCacheWrites() {
@@ -988,10 +1008,7 @@ class MyAlarmComPlatform {
         const readPartitions = new Set();
         const readSensors = new Set();
         let reached = false;
-        const sent = { startedAt: Date.now(), order: 0 };
-        const onSend = () => {
-            sent.order = ++this.#sentReads;
-        };
+        const { sent, onSend } = this.#startRead();
         try {
             for (const resource of await this.client.getPartitions(partitionIds, signal, onSend)) {
                 readPartitions.add(resource.id);

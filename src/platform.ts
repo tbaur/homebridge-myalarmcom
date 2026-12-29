@@ -98,8 +98,11 @@ function contextOf(accessory: PlatformAccessory): Partial<AccessoryContext> {
 interface SentRead {
   /** When the read was started, for how old its answer is. */
   readonly startedAt: number
-  /** Where its request stands among all reads sent, a retry included. */
-  order: number
+  /**
+   * Where the request for each device stands among all reads sent, a retry
+   * included. Per device, because a read of many goes out in batches.
+   */
+  readonly orders: Map<string, number>
 }
 
 /** A contact standing open, as the arming check sees it. */
@@ -683,10 +686,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     /** Read successfully but deliberately not published, by policy. */
     const skipped = new Set<string>()
     let reached = false
-    const sent: SentRead = { startedAt: Date.now(), order: 0 }
-    const onSend = (): void => {
-      sent.order = ++this.#sentReads
-    }
+    const { sent, onSend } = this.#startRead()
 
     try {
       for (const partition of await this.client.getPartitions(partitionIds, signal, onSend)) {
@@ -695,7 +695,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
       }
       reached = partitionIds.length > 0
       for (const sensor of await this.client.getSensors(sensorIds, signal, onSend)) {
-        if (!hasDeviceType(sensor)) {
+        if (!hasDeviceType(sensor) || this.#isCachedWithUnknownType(sensor)) {
           continue
         }
         readSensors.add(sensor.id)
@@ -738,15 +738,40 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     )
   }
 
+  /** A read about to be sent, and what to call with the ids of each request. */
+  #startRead(): { sent: SentRead, onSend: (ids: readonly string[]) => void } {
+    const sent: SentRead = { startedAt: Date.now(), orders: new Map() }
+    const onSend = (ids: readonly string[]): void => {
+      const order = ++this.#sentReads
+      for (const id of ids) {
+        sent.orders.set(id, order)
+      }
+    }
+    return { sent, onSend }
+  }
+
   /** Show what a read found for a device, unless a read sent later has already been shown. */
   #applyRead(deviceId: string, read: SentRead, show: () => void): void {
-    if (read.order < (this.#readOrder.get(deviceId) ?? 0)) {
+    const order = read.orders.get(deviceId) ?? 0
+    if (order < (this.#readOrder.get(deviceId) ?? 0)) {
       this.#log.debug(`Dropping an answer for ${deviceId} that a newer read has overtaken`)
       return
     }
-    this.#readOrder.set(deviceId, read.order)
+    this.#readOrder.set(deviceId, order)
     this.#readAt.set(deviceId, read.startedAt)
     show()
+  }
+
+  /**
+   * Whether a sensor from the cache came back with a type this plugin does not
+   * know, before it was read once in this run. Its accessory is kept like one
+   * without any detail, because one odd reading after a restart would otherwise
+   * cost it its room, name and automations.
+   */
+  #isCachedWithUnknownType(sensor: Resource<SensorAttributes>): boolean {
+    return toSensorServiceKind(sensor.attributes.deviceType) === undefined
+      && !this.#sensors.has(sensor.id)
+      && this.#cachedAccessories.has(this.#uuidOf(sensor.id))
   }
 
   /** Write back every cached accessory this discovery changed, in one call. */
@@ -1192,10 +1217,7 @@ export class MyAlarmComPlatform implements DynamicPlatformPlugin {
     const readPartitions = new Set<string>()
     const readSensors = new Set<string>()
     let reached = false
-    const sent: SentRead = { startedAt: Date.now(), order: 0 }
-    const onSend = (): void => {
-      sent.order = ++this.#sentReads
-    }
+    const { sent, onSend } = this.#startRead()
     try {
       for (const resource of await this.client.getPartitions(partitionIds, signal, onSend)) {
         readPartitions.add(resource.id)

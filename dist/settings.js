@@ -351,7 +351,9 @@ exports.PARTITION_TARGET_SETTLE_MS = exports.PARTITION_COMMAND_TIMEOUT_MS + 30 *
  * How long a HomeKit-initiated arming command is waited on before HomeKit is
  * answered without it.
  *
- * HAP terminates a set handler after 10 seconds, so this sits just under that.
+ * HAP answers a write as timed out after 9 seconds: 3 until it warns, and 6
+ * more. At 9 seconds here the two timers raced, and one or two in a hundred
+ * arms that went through were reported as failed.
  *
  * It bounds the wait, not the command. Alarm.com holds the command request open
  * until the panel acknowledges, for the measured durations recorded on
@@ -364,7 +366,7 @@ exports.PARTITION_TARGET_SETTLE_MS = exports.PARTITION_COMMAND_TIMEOUT_MS + 30 *
  * reported to HomeKit as accepted, the pending target holds the tile, and
  * {@link PARTITION_TARGET_SETTLE_MS} retires it if the panel never confirms.
  */
-exports.PARTITION_COMMAND_DEADLINE_MS = 9 * exports.MS_PER_SECOND;
+exports.PARTITION_COMMAND_DEADLINE_MS = 8 * exports.MS_PER_SECOND;
 /**
  * How long a removal waits for a second look.
  *

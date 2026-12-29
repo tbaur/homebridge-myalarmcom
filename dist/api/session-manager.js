@@ -58,6 +58,14 @@ const FAILED_LOGIN_FLOOR_MS = 3 * settings_1.MS_PER_SECOND;
  * keep-alive confirms them (see {@link SessionManager}'s `#unconfirmedSessions`).
  */
 const LOGIN_FLOOR_MS = settings_1.MIN_AUTH_INTERVAL_MIN * settings_1.MS_PER_MINUTE;
+/**
+ * Longest gap after a sign-in that ended in neither a session nor a refusal.
+ *
+ * The password was sent, so each of these can count as a failed sign-in. The
+ * gap starts at {@link LOGIN_FLOOR_MS} and doubles, because a flat ten minutes
+ * was 120 of them a day, and Alarm.com locks accounts for far fewer.
+ */
+const MAX_UNCLEAR_LOGIN_GAP_MS = 6 * 60 * settings_1.MS_PER_MINUTE;
 /** Longest the growing gap after failures gets on its own: the same floor. */
 const MAX_FAILED_LOGIN_FLOOR_MS = LOGIN_FLOOR_MS;
 /**
@@ -90,6 +98,8 @@ class SessionManager {
     #sessionVerifiedAt = 0;
     /** Earliest time another sign-in may be attempted, in epoch ms. */
     #loginNotBefore = 0;
+    /** Sign-ins since the last success that ended in neither a session nor a refusal. */
+    #unclearSignIns = 0;
     /** Failed sign-ins since the last success, for the growing gap. */
     #failedSignIns = 0;
     /** Whether a keep-alive has confirmed the current session at least once. */
@@ -219,6 +229,7 @@ class SessionManager {
             this.#isSessionConfirmed = false;
             this.#loginNotBefore = Date.now() + this.#successfulLoginGapMs();
             this.#failedSignIns = 0;
+            this.#unclearSignIns = 0;
             this.#lastSignInError = undefined;
             this.#sessionVerifiedAt = Date.now();
             this.#keepAliveFailures = 0;
@@ -247,8 +258,8 @@ class SessionManager {
                 this.#recordRejection(error, PASSWORD_GUIDANCE);
             }
             else if (error instanceof errors_1.AuthenticationError) {
-                // Not a refusal of the credentials, so it is tried again after the
-                // full floor rather than stopping for good.
+                // Not a refusal of the credentials, so it is tried again, ever more
+                // slowly, rather than stopping for good.
                 this.#recordPermanentFailure(error);
             }
             throw error;
@@ -290,7 +301,9 @@ class SessionManager {
         return Math.max(backoffMs, Math.min(requestedMs, MAX_REQUESTED_LOGIN_WAIT_MS));
     }
     #recordPermanentFailure(error) {
-        this.#loginNotBefore = Date.now() + LOGIN_FLOOR_MS;
+        this.#loginNotBefore = Date.now()
+            + Math.min(LOGIN_FLOOR_MS * 2 ** this.#unclearSignIns, MAX_UNCLEAR_LOGIN_GAP_MS);
+        this.#unclearSignIns++;
         this.#permanentFailure = error;
         this.#log.error(error.message);
     }

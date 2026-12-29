@@ -682,13 +682,13 @@ export class AlarmComClient {
   /**
    * Fetch a collection in batches the API will accept.
    *
-   * @param onSend Called each time a request goes out, a retry included.
+   * @param onSend Called with a batch's ids each time its request goes out, a retry included.
    */
   async #getBatched<T>(
     baseUrl: string,
     ids: readonly string[],
     signal?: AbortSignal,
-    onSend?: () => void,
+    onSend?: (ids: readonly string[]) => void,
   ): Promise<Resource<T>[]> {
     if (ids.length === 0) {
       return []
@@ -702,7 +702,7 @@ export class AlarmComClient {
       const url = buildBatchUrl(baseUrl, chunk)
       const response = await this.#request<unknown>(url, {
         ...(signal ? { signal } : {}),
-        ...(onSend ? { onSend } : {}),
+        ...(onSend ? { onSend: () => onSend(chunk) } : {}),
       })
       results.push(...readCollection<T>(response, url))
     }
@@ -714,7 +714,7 @@ export class AlarmComClient {
   async getSensors(
     ids: readonly string[],
     signal?: AbortSignal,
-    onSend?: () => void,
+    onSend?: (ids: readonly string[]) => void,
   ): Promise<Resource<SensorAttributes>[]> {
     return this.#getBatched<SensorAttributes>(SENSORS_URL, ids, signal, onSend)
   }
@@ -723,7 +723,7 @@ export class AlarmComClient {
   async getPartitions(
     ids: readonly string[],
     signal?: AbortSignal,
-    onSend?: () => void,
+    onSend?: (ids: readonly string[]) => void,
   ): Promise<Resource<PartitionAttributes>[]> {
     return this.#getBatched<PartitionAttributes>(PARTITIONS_URL, ids, signal, onSend)
   }
