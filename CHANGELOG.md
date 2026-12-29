@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.14](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.13...v2.2.14) (2026-12-29)
+
+
+### Bug Fixes
+
+* declare HomeKit (HAP) support in the package keywords ([#190](https://github.com/tbaur/homebridge-myalarmcom/issues/190)) ([aeb59fa](https://github.com/tbaur/homebridge-myalarmcom/commit/aeb59fa2a197a54fecc5d37ba659623427bd948c))
+
 ## [2.2.13](https://github.com/tbaur/homebridge-myalarmcom/compare/v2.2.12...v2.2.13) (2026-12-20)
 
 
