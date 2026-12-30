@@ -92,7 +92,7 @@ Listening is how the last gaps in the protocol notes get filled. Walk past a mot
 
 In `verify.mjs`, only `--arm` and `--arm-cycle` change anything, and both really do command the panel. Each one asks you to type an exact phrase to confirm. On a read-only account, the refusal you get is useful too, because it shows what that error looks like. Everything else only reads.
 
-`--arm-cycle` tries to disarm before it exits, even after Ctrl-C. If you press Ctrl-C again during that disarm, the script ignores it and tells you so, instead of being killed in the middle of the disarm. The handler stays installed *through* the disarm, not just up to it. It isn't acceptable to leave someone's house armed because a development script ended badly.
+`--arm-cycle` needs a panel that's *disarmed* when it starts. Afterwards it disarms the panel the same way as [`probe-command.mjs --arm`](#settling-what-a-command-has-to-look-like), also after Ctrl-C. If it can't confirm the disarm, it gives the same warning and ends with exit code 1.
 
 `--arm` on its own does *not* disarm afterwards. That's on purpose, and the script says so once the command is accepted. If you press Ctrl-C after that, the event listener stops and the panel stays armed.
 

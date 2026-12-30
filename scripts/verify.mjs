@@ -28,10 +28,11 @@
  */
 
 import { createRequire } from 'node:module'
-import { stdout } from 'node:process'
+import { stderr, stdout } from 'node:process'
 import { join } from 'node:path'
 
 import { handleHelp, hasFlag, readFlag, readNumericFlag } from './lib/cli.mjs'
+import panelGuard from './lib/panel-guard.cjs'
 import { createTerminalLogger, DIST_DIR, requireBuild } from './lib/plugin-logger.mjs'
 import { confirmPhrase, resolveCredentials } from './lib/prompt.mjs'
 import { redactFreeText } from './lib/scrub.mjs'
@@ -69,6 +70,7 @@ const { EventStream } = require(join(DIST_DIR, 'api/event-stream.js'))
 const mappers = require(join(DIST_DIR, 'utils/mappers.js'))
 const alarmTypes = require(join(DIST_DIR, 'types/alarm.js'))
 const events = require(join(DIST_DIR, 'types/events.js'))
+const settings = require(join(DIST_DIR, 'settings.js'))
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -138,12 +140,12 @@ function reportSensor(resource) {
   )
 }
 
-/** Poll a partition until it satisfies a predicate, reporting each change. */
-async function watchPartition(client, partitionId, isDone, timeoutMs) {
+/** Read a partition, and print the reading whenever it differs from the last one. */
+function createPartitionReader(client, partitionId) {
   const startedAt = Date.now()
   let lastSeen = null
 
-  while (Date.now() - startedAt < timeoutMs) {
+  return async () => {
     const [resource] = await client.getPartitions([partitionId])
     const attributes = resource?.attributes ?? {}
     const signature = `${attributes.state}/${attributes.desiredState}/${attributes.hasActiveAlarm}`
@@ -157,11 +159,20 @@ async function watchPartition(client, partitionId, isDone, timeoutMs) {
           + `  -> HomeKit ${nameOf(mappers.HomeKitSecurityState, mappers.toDisplayedSecurityState(attributes))}\n`,
       )
     }
+    return attributes
+  }
+}
 
+/** Poll a partition until it satisfies a predicate, reporting each change. */
+async function watchPartition(client, partitionId, isDone, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  const read = createPartitionReader(client, partitionId)
+
+  while (Date.now() < deadline) {
+    const attributes = await read()
     if (isDone(attributes)) {
       return attributes
     }
-
     await sleep(5000)
   }
 
@@ -213,7 +224,8 @@ async function sendCommand(client, partitionId, action, options = {}) {
   try {
     const result = await client.commandPartition(partitionId, action, options)
     stdout.write(`  ACCEPTED in ${Date.now() - startedAt}ms. Immediate response state=${result?.attributes?.state}, desired=${result?.attributes?.desiredState}\n`)
-    return true
+    // A reply without a partition in it doesn't say that the panel acted.
+    return result !== undefined
   } catch (error) {
     stdout.write(`  REFUSED after ${Date.now() - startedAt}ms: ${error?.constructor?.name ?? 'Error'}\n`)
     stdout.write(`    code       ${error?.code ?? '(none)'}\n`)
@@ -227,7 +239,9 @@ async function sendCommand(client, partitionId, action, options = {}) {
  * Arm the panel, observe it settle, then disarm it again.
  *
  * Disarming is automatic rather than prompted, and also runs if the arm times
- * out or the operator interrupts. Leaving someone's house armed because a
+ * out or the operator interrupts. A timeout or a dropped connection says
+ * nothing about whether the panel got the command: Alarm.com once logged an Arm
+ * Stay that this script had given up on. Leaving someone's house armed because a
  * development script exited badly is not an acceptable outcome, so the armed
  * window is kept as short as the panel allows.
  */
@@ -247,46 +261,34 @@ async function armCycle(client, partition, isBypassAllowed = false) {
     return
   }
 
-  // Set before the arm is sent, not after it succeeds. A timeout or a dropped
-  // connection says nothing about whether the panel got the command: Alarm.com
-  // logged an Arm Stay that this script had already given up on, and because
-  // the error looked like "not armed" the disarm below was skipped entirely.
-  // A disarm the panel does not need is a no-op; the reverse is someone's house
-  // left armed.
-  let wasArmAttempted = false
-  const disarm = async () => {
-    stdout.write('\n  Disarming...\n')
-    if (await sendCommand(client, partitionId, 'disarm')) {
-      await watchPartition(
-        client,
-        partitionId,
-        (a) => a.state === alarmTypes.PartitionState.DISARMED,
-        90_000,
-      )
-    }
+  // The disarm at the end would undo an arming that somebody did on purpose.
+  const [before] = await client.getPartitions([partitionId])
+  const { state, desiredState } = before?.attributes ?? {}
+  const { DISARMED } = alarmTypes.PartitionState
+  if (state !== DISARMED || (desiredState ?? DISARMED) !== DISARMED) {
+    throw new Error(`The panel isn't disarmed: state=${state} desired=${desiredState}. `
+      + 'This run would disarm it at the end, so disarm it yourself first. Nothing was sent.')
   }
+  // The client spaces its requests out. Wait here, where Ctrl-C still cancels
+  // everything, so that the arm leaves at once when the guard takes over.
+  await sleep(2_000)
 
-  // Deliberately re-entrant, and deliberately not `process.once`. The disarm
-  // polls for up to 90 seconds, and an operator watching a slow disarm is very
-  // likely to press Ctrl-C again — which with `once` reached Node's default
-  // handler and killed the process mid-disarm, leaving the house armed. That is
-  // exactly the outcome this whole block exists to prevent.
-  let isDisarmInFlight = false
-  const onInterrupt = () => {
-    if (isDisarmInFlight) {
-      stdout.write('\n  Disarm already in progress; waiting for it to finish.\n')
-      return
-    }
-    isDisarmInFlight = true
-    stdout.write('\n  Interrupted. Attempting disarm before exit.\n')
-    disarm().finally(() => process.exit(1))
-  }
-  process.on('SIGINT', onInterrupt)
+  // Disarms at the end, and also after an error or a Ctrl-C. See panel-guard.cjs.
+  const panel = panelGuard.guardEachArm({
+    sendDisarm: () => sendCommand(client, partitionId, 'disarm'),
+    readState: () => panelGuard.readSettledState({ read: createPartitionReader(client, partitionId) }),
+    disarmedState: DISARMED,
+    isArmAccepted: (isAccepted) => isAccepted,
+    armLandsWithinMs: settings.PARTITION_TARGET_SETTLE_MS,
+    // Not stdout, which is gone after a Ctrl-C when it was piped into tee.
+    write: (text) => { stderr.write(text) },
+    warn: panelGuard.warnOnTerminal,
+    exit: (code) => { process.exit(code) },
+  })
 
   try {
     stdout.write(`\n  Arming (stay), options ${JSON.stringify(armOptions)}...\n`)
-    wasArmAttempted = true
-    if (await sendCommand(client, partitionId, 'armStay', armOptions)) {
+    if (await panel.arm(() => sendCommand(client, partitionId, 'armStay', armOptions))) {
       const settled = await watchPartition(
         client,
         partitionId,
@@ -298,15 +300,7 @@ async function armCycle(client, partition, isBypassAllowed = false) {
       }
     }
   } finally {
-    // The listener is removed *after* the disarm, not before. Removing it first
-    // left the up-to-90-second disarm poll completely unprotected: Ctrl-C during
-    // it reached Node's default handler and killed the process mid-disarm,
-    // leaving the house armed — the exact outcome the handler above exists to
-    // prevent, reintroduced by the ordering of its own cleanup.
-    if (wasArmAttempted) {
-      await disarm()
-    }
-    process.removeListener('SIGINT', onInterrupt)
+    await panel.putBack()
   }
 }
 
