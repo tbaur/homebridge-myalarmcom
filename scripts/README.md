@@ -68,7 +68,7 @@ These need a build. `npm run verify` builds first. If you run the file directly,
 node scripts/rehearse-probe.mjs
 ```
 
-The part of this script that most needs a test is how it decides that a scenario has finished. If that's wrong, you only find out after an arm and a disarm on a real house. Three runs were lost that way. The worst of them waited for the panel to be "disarmed". The panel was disarmed already, so the wait ended at once. The run wrote its report after twelve seconds and exited while the arm was still on its way. Then the panel armed itself, with nobody left to disarm it.
+The part of `probe-accessory.mjs` that most needs a test is how it decides that a scenario has finished. If that's wrong, you only find out after an arm and a disarm on a real house. Three runs were lost that way. The worst of them waited for the panel to be "disarmed". The panel was disarmed already, so the wait ended at once. The run wrote its report after twelve seconds and exited while the arm was still on its way. Then the panel armed itself, with nobody left to disarm it.
 
 To catch this, you need a panel that starts and ends in the same state, with a different one in between. That's exactly what `--supersede` does. Wait for the readings to go *quiet*, which means that they've stopped changing. Never wait for a certain value.
 
@@ -103,7 +103,7 @@ npm run watch-arming                       # run until interrupted
 node scripts/watch-arming.mjs --minutes 5  # stop on its own after 5 minutes
 ```
 
-This one never sends a command. Start it, then arm or disarm from the Alarm.com app. It records the raw event frames with their fields decoded, and it polls and shows every partition and sensor attribute that changed. It marks the changes that no event announced. That's how you find the changes that the event stream doesn't tell you about.
+This one never sends a command. Start it, then arm or disarm from the Alarm.com app. It records the raw event frames with their fields decoded, and it polls and shows every partition and sensor attribute that changed. It marks each sensor change that no event announced. That's how you find the changes that the event stream doesn't tell you about.
 
 When it ends, it prints a timeline and writes a scrubbed JSON capture to `probe-output/`. The file name has the time in it, so a second run doesn't overwrite the first. After Ctrl-C it exits with `130` instead of `0`, so a wrapper can tell an interrupted watch from a completed one. What [docs/PROTOCOL.md](../docs/PROTOCOL.md) says about arming came from this script.
 
@@ -136,7 +136,9 @@ This script exists because `Accept` and `Content-Type` are two separate things, 
 
 It also records what a fix needs besides a `200`: whether the response has the `data.attributes.state` that the client reads, whether Alarm.com sends a new `afg` cookie with a command response, and how long the panel takes to reach the state that the response said it wanted.
 
-`--compare` sends real disarms. It's meant for a panel that's *already disarmed*, where a disarm changes nothing. On an armed panel, it refuses to run unless you add `--force`, and then it really does disarm your house. It also refuses to run on a read-only account, because there every command fails for a reason that has nothing to do with the question. Both `--compare` and `--arm` ask you to type a confirmation phrase in full. `--arm` disarms afterwards, even on Ctrl-C, and ignores a second Ctrl-C during that disarm.
+`--compare` sends real disarms. It's meant for a panel that's *already disarmed*, where a disarm changes nothing. On an armed panel, it refuses to run unless you add `--force`, and then it really does disarm your house. It also refuses to run on a read-only account, because there every command fails for a reason that has nothing to do with the question. Both `--compare` and `--arm` ask you to type a confirmation phrase in full. `--arm` disarms afterwards, even on Ctrl-C.
+
+**Don't press Ctrl-C while `probe-command.mjs` is disarming.** The script says that it ignores it, but then it exits before the disarm has finished, and your panel can stay armed. If that happens, check the panel in the Alarm.com app and disarm it there.
 
 Every attempt is a real entry in your Alarm.com history.
 

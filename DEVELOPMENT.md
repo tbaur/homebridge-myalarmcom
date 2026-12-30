@@ -58,7 +58,7 @@ Alarm.com locks accounts that sign in or poll too often, and while an account is
 - Every request has a deadline that covers the body as well as the headers. A poll cycle has its own deadline, which cancels the work of that cycle. In an earlier version, a single read that never finished stopped polling for good.
 - Reads can overlap, and the older one can be answered last. The plugin drops an answer if it has already shown one from a later read of that device.
 - The time of each device's last read decides whether HomeKit may show its value. The check is per device and goes by time, so it covers failures that the breaker never sees.
-- A session that has ended (a 401, a redirect, or an HTML page where JSON was expected) gets one recovery, not the retry loop. A redirect only counts once the keep-alive confirms that the session has ended. A 403 on a read counts too, but only if the keep-alive is refused as well.
+- A session that has ended (a 401, a redirect, or an HTML page where JSON was expected) gets one recovery, not the retry loop. A redirect only counts once the keep-alive confirms that the session has ended. A 403 on a read counts too, but only if the keep-alive finds that the session has ended or is refused with a 403 as well. After two 403s, the plugin still keeps the session while it's too soon to sign in again.
 - Retries use exponential backoff with a random part, up to a maximum, and only for failures that can clear on their own.
 
 **Changing state**

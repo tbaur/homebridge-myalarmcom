@@ -71,13 +71,13 @@ This also says something about how secure the design is: the cookie gets past tw
 
 So the plugin takes a `403` on an API read as a sign that the session may have ended, and asks the keep-alive. In this case, a `403` from the keep-alive counts as the session being gone:
 
-- If the keep-alive is refused too, the plugin signs in again once and repeats the read.
-- If it's still too soon to sign in again, the plugin keeps the session instead, so that reads work again at once if the refusal clears on its own.
+- If the keep-alive is refused too, or finds that the session is gone, the plugin signs in again once and repeats the read.
+- If the keep-alive is refused but it's still too soon to sign in again, the plugin keeps the session instead, so that reads work again at once if the refusal clears on its own.
 - In all other cases, the plugin keeps the session and the read fails, because Alarm.com also hands out `403`s that clear on their own.
 
 The plugin doesn't repeat a command that was answered with a `403`.
 
-Use the keep-alive instead of signing in again whenever you can. Alarm.com polices sign-ins for abuse, but not requests on a session that already exists. No public client seems to use this endpoint. All of them sign in from scratch on a timer instead.
+Use the keep-alive instead of signing in again whenever you can. Alarm.com polices sign-ins for abuse, but not a keep-alive on a session that already exists. No public client seems to use this endpoint. All of them sign in from scratch on a timer instead.
 
 ## Calling the API
 

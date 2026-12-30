@@ -26,9 +26,13 @@ The plugin doesn't start if this value is a six-digit authenticator code, has ch
 
 Anyone who has this cookie and your password can sign in as you, from anywhere, and never sees a two-factor prompt. Homebridge stores the cookie in plain text in `config.json`, right next to your username and password, so anyone who can read that file has everything they need. This plugin doesn't copy the cookie anywhere else and never writes it to disk.
 
-- Don't paste it into issues, logs, screenshots or chat.
+Protect the cookie even if nobody else knows your password. This plugin always sends the password together with it, but that only shows how the plugin signs in. It doesn't show what Alarm.com accepts from somebody else.
+
+The session cookies that Alarm.com sets when you sign in need the same care. After the plugin has signed in, it reads and commands the panel with those cookies, and doesn't send the password or a code again. So somebody who has them may not need either one.
+
+- Don't paste this cookie, or any other Alarm.com cookie, into issues, logs, screenshots or chat.
 - It's best to use a separate Alarm.com login for Homebridge, with only the permissions you need.
-- If it leaks, change the Alarm.com account password, because that makes the existing two-factor tokens invalid. Then copy a fresh cookie.
+- If this cookie leaks, change the Alarm.com account password, because that makes the existing two-factor tokens invalid. Then copy a fresh cookie.
 
 ## When it expires
 

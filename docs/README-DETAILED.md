@@ -172,7 +172,7 @@ Search the log for the text at the start of each entry. `N`, `…` and words in 
 
 Set `diagnosticsInterval` to `300`, turn on [`debug`](#configuration-details), restart, and make the problem happen again. Attach the `Health:` lines and the log around them.
 
-Read the log before you share it. The plugin redacts credentials, but not device names and Alarm.com IDs, so a log describes your home's layout and activity.
+Read the log before you share it, and take out passwords, cookies and anything else that's private. The plugin redacts credentials, but not device names and Alarm.com IDs, so a log describes your home's layout and activity. Paste only this plugin's lines, because Homebridge prints your HomeKit setup code when it starts.
 
 ## Reading a Health line
 

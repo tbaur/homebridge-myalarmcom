@@ -33,7 +33,7 @@ Alarm.com doesn't publish a consumer API, and it has no supported way for other 
 - **It lasts a long time.** It stays valid for an extended period, and the plugin can't see or control when it expires. Your Homebridge machine doesn't have to be a trusted device. A test confirmed that Alarm.com accepts the cookie from a machine that it reports as untrusted. What matters is the browser the cookie came from, not the machine that uses it.
 - **It's stored in plain text.** Homebridge keeps it in `config.json` on disk, unencrypted, next to your Alarm.com username and password. Anyone who can read that file, or a backup of it, or a support bundle made from it, has lasting access to your security system.
 
-Treat this cookie like a password. Don't paste it into issues, logs, screenshots or chat.
+Treat this cookie like a password, even on its own. Treat Alarm.com's session cookies the same way, because the plugin's requests after sign-in use them without the password. Don't paste any of these cookies into issues, logs, screenshots or chat.
 
 **Revoking it.** Alarm.com has no way to revoke a single token, so you have to end the trust that it came from. Sign out of your Alarm.com sessions, remove trusted devices or browsers if your account settings have that option, and change the account password. Changing the password is the step you can rely on. Any of these also stops the copy in your Homebridge config from working, so expect to get a fresh cookie and update the configuration afterwards.
 
@@ -65,7 +65,7 @@ This is what the plugin does:
 - HomeKit can arm and disarm the panel without asking for a PIN. That's how the plugin is meant to work: the tile in the Home app is the keypad. If you don't want that, turn off `allowHomeKitArming` (it's on by default), and the tile only shows the state. Either way, the Alarm.com login also needs its own permission to arm and disarm.
 - The plugin keeps session cookies in memory only. It never writes credentials or cookies to disk.
 - It never writes credentials or cookies to the log, at any level: not the value, not a part of it, and not a fingerprint. With debug on, it may list the *names* of the cookies after a login, but nothing that gives away what's in a secret.
-- **Device names and Alarm.com identifiers do go in the log.** That's on purpose, because without them you can't find a problem in a log. But it means that a log describes your home. A line such as `Zone One Window: Open` is part of a labeled floor plan, and it shows whether someone is moving around in there. Review any log before you share it, and remember that `debug: true` adds a lot more of this. The plugin leaves the account's system ID out of the request URLs in the log, because no setting needs it.
+- **Device names and Alarm.com identifiers do go in the log.** That's on purpose, because without them you can't find a problem in a log. But it means that a log describes your home. A line such as `Zone One Window: Open` is part of a labeled floor plan, and it shows whether someone is moving around in there. Review any log before you share it, and take out passwords, cookies and anything else that's private. Remember that `debug: true` adds a lot more names and identifiers. The plugin leaves the account's system ID out of the request URLs in the log, because no setting needs it.
 
 ## What Leaves Your Network
 
