@@ -1,13 +1,13 @@
 ---
 name: Bug Report
-about: Report a bug to help us improve
+about: Something doesn't work the way it should
 title: '[Bug] '
 labels: bug
 assignees: ''
 ---
 
 ## Description
-A clear description of what the bug is.
+What's going wrong?
 
 ## Environment
 
@@ -23,24 +23,24 @@ A clear description of what the bug is.
 3. 
 
 ## Expected Behavior
-What you expected to happen.
+What did you expect to see?
 
 ## Actual Behavior
-What actually happened.
+What did you see instead?
 
 ## Logs
 
-The most useful log comes from setting both of these in the plugin config, restarting, and reproducing the problem:
+To get the most useful log, set both of these in the plugin config, restart, and make the problem happen again:
 
 ```json
 { "debug": true, "diagnosticsInterval": 300 }
 ```
 
-Debug lines appear in the normal log, marked `[debug]`. Homebridge Debug Mode is not needed. Both changes need a restart.
+The debug lines are in the normal log, marked `[debug]`. You don't need Homebridge Debug Mode. Both changes only work after a restart.
 
-Then include the `Health:` lines and the surrounding output. How to read that line: [docs/README-DETAILED.md](../../docs/README-DETAILED.md#reading-a-health-line).
+Then include the `Health:` lines and the log around them. [docs/README-DETAILED.md](../../docs/README-DETAILED.md#reading-a-health-line) explains how to read a health line.
 
-**Read it before pasting.** Credentials and cookies are redacted automatically, but device names and Alarm.com identifiers are not, so a log describes your home's layout and activity.
+**Read the log before you paste it.** The plugin redacts credentials and cookies automatically, but not device names and Alarm.com identifiers, so a log describes your home's layout and activity.
 
 <details>
 <summary>Click to expand logs</summary>
@@ -52,4 +52,4 @@ Paste logs here, after redacting device names and system/device IDs if you would
 </details>
 
 ## Additional Context
-Any other context about the problem.
+Anything else that could help.

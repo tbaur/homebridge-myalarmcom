@@ -1,29 +1,35 @@
 # Development scripts
 
-User-facing options and troubleshooting: [docs/README-DETAILED.md](../docs/README-DETAILED.md). Cookie capture: [docs/AUTH.md](../docs/AUTH.md).
+[docs/README-DETAILED.md](../docs/README-DETAILED.md) explains what the plugin's options do and how to fix problems. [docs/AUTH.md](../docs/AUTH.md) explains how to copy the cookie.
 
 | Script | Purpose |
 | --- | --- |
-| `probe.mjs` | Signs in to Alarm.com once, reports what the account exposes, probes for a better authentication path, and writes scrubbed JSON:API payloads to `probe-output/` for use as test fixtures. |
-| `probe-command.mjs` | Settles what the partition command endpoint accepts and how long it takes: the same command once per candidate `Content-Type`, an optional real arm/disarm cycle, and `--force-bypass` for arming over an open zone. Writes to a live panel; read the safety notes below. |
-| `verify.mjs` | Drives the **compiled plugin's client** in `dist/` against a live account and prints how each device maps to HomeKit. |
-| `probe-accessory.mjs` | Drives the **compiled `PartitionAccessory`** on real HAP services, so the HomeKit-facing decisions — refusing an arm, sending a bypass flag, silencing a superseded command, choosing valid target values — run against a live panel. Writes to a live panel; read the safety notes below. |
-| `rehearse-probe.mjs` | Exercises `probe-accessory.mjs`'s waiting helpers against a fake panel. No account, no hardware, about a minute. **Run it before any live run after changing the probe.** |
-| `watch-arming.mjs` | Streams events while polling partition and sensor state, printing every change with a diff. Built for watching a real arm/disarm driven from the mobile app. |
-| `diagnose-stream.mjs` | Connects to the event stream four ways (two clients × raw and encoded token) and reports which combinations work. Run it when the stream stops connecting. |
-| `probe-stream-refresh.mjs` | Runs the plugin's own event stream for hours and times each step of every connection and refresh: token request, DNS, TCP, TLS, and the answer to the upgrade. When a connection is given up on, it says which step it was waiting for. |
+| `probe.mjs` | Signs in to Alarm.com once, reports what the account offers, looks for a better way to sign in, and writes scrubbed JSON:API payloads to `probe-output/` for use as test fixtures. |
+| `probe-command.mjs` | Finds out what the partition command endpoint accepts and how long it takes. It can send the same command once per candidate `Content-Type`, run one real arm and disarm, and add `--force-bypass` to arm over an open zone. It can command a live panel, so read the safety notes below. |
+| `verify.mjs` | Runs the **compiled plugin's client** in `dist/` against a live account and prints how each device maps to HomeKit. |
+| `probe-accessory.mjs` | Runs the **compiled `PartitionAccessory`** on real HAP services, to test the decisions that HomeKit users notice against a live panel: refusing an arm, sending a bypass flag, silencing a command that a newer one replaced, and choosing valid target values. It can command a live panel, so read the safety notes below. |
+| `rehearse-probe.mjs` | Tests the waiting helpers of `probe-accessory.mjs` against a fake panel. It needs no account and no hardware, and takes about a minute. **After you change the probe, run this before any live run.** |
+| `watch-arming.mjs` | Listens to the event stream while it polls the state of partitions and sensors, and prints every change with a diff. It's made for watching a real arm or disarm from the mobile app. |
+| `diagnose-stream.mjs` | Connects to the event stream in four ways (two clients × raw and encoded token) and reports which ones work. Run it when the stream stops connecting. |
+| `probe-stream-refresh.mjs` | Runs the plugin's own event stream for hours and times each step of every connection and refresh: token request, DNS, TCP, TLS, and the answer to the upgrade. If it gives up on a connection, it says which step it was waiting for. |
 | `lib/socket-timing.cjs` | The timed `ws` class and summary used by `probe-stream-refresh.mjs`. |
-| `lib/session.mjs` | Minimal Alarm.com web-session client (WebForms login, cookie jar, anti-CSRF header) used by the scripts that reimplement the protocol. |
-| `lib/prompt.mjs` | Credential prompts shared by every script. Secrets are read without echoing. |
-| `lib/scrub.mjs` | Removes account-identifying data from captured payloads. |
-| `lib/cli.mjs` | `--help`, flag reading, and numeric flag validation shared by every script. |
-| `lib/plugin-logger.mjs` | Wraps a terminal logger in the plugin's own redaction, for the scripts that drive `dist/`. |
+| `lib/session.mjs` | A small Alarm.com web-session client (WebForms login, cookie jar, anti-CSRF header), for the scripts that have their own version of the protocol. |
+| `lib/prompt.mjs` | The prompts for credentials that the scripts share. They don't show a secret while you type it. |
+| `lib/scrub.mjs` | Removes data that identifies the account from captured payloads. |
+| `lib/cli.mjs` | `--help`, reading flags, and checking numeric flags, shared by the scripts. |
+| `lib/plugin-logger.mjs` | Puts the plugin's own redaction around a terminal logger, for the scripts that run `dist/`. |
 
-Every script takes `--help`, and `--help` works before the project is built. Each script exits non-zero with an actionable message when a credential is missing, when there is no terminal to prompt at, or when a numeric flag is malformed — rather than silently skipping the phase that flag configures. Numeric flags are validated before anything spends a login.
+Every script takes `--help`, and `--help` works before you've built the project. If a credential is missing, if there's no terminal for the prompts, or if a numeric flag is malformed, the script exits with a non-zero status and a message that says what to do. It never silently skips the part that the flag is for. Numeric flags are checked before anything uses up a login.
 
-`probe --ws` needs the global `WebSocket`, which arrived in Node 22 — the same floor the package declares. On a build without it, the script says so and skips the event capture rather than failing after the login.
+`probe --ws` needs the global `WebSocket`, which arrived in Node 22. That's also the oldest version that the package supports. If your Node doesn't have it, the script says so and skips the event capture, instead of failing after the login.
 
-They answer different questions. `probe.mjs` reimplements the protocol in order to *discover* it, and is the right tool when Alarm.com changes something and you need to find out what. `verify.mjs` exercises the code that actually ships, and is the right tool for confirming a change behaves correctly against real hardware. `watch-arming.mjs` observes rather than interprets, which is what you want when the question is "what does Alarm.com actually send when I do this?" `probe-command.mjs` answers a narrower question than any of them: of several request shapes that all look reasonable, which one does the server take? `probe-accessory.mjs` is the only one that runs the accessory itself, and is the right tool when the question is what a HomeKit user would experience.
+Each script answers a different question:
+
+- `probe.mjs` has its own version of the protocol, in order to *discover* it. Use it when Alarm.com changes something and you need to find out what.
+- `verify.mjs` runs the code that users really get. Use it to confirm that a change works with real hardware.
+- `watch-arming.mjs` only watches, and doesn't interpret. Use it when the question is "what does Alarm.com actually send when I do this?"
+- `probe-command.mjs` answers the narrowest question of all: if several request shapes look reasonable, which one does the server accept?
+- `probe-accessory.mjs` is the only one that runs the accessory itself. Use it when the question is what a HomeKit user would see.
 
 ## Timing WebSocket refreshes
 
@@ -32,11 +38,13 @@ npm run probe-stream                                  # build, then record for 4
 node scripts/probe-stream-refresh.mjs --minutes 60    # stop after an hour
 ```
 
-Use it when the log shows `WebSocket token expired` or `WebSocket connection timeout` and the reason is not clear. It runs the plugin's own event stream code from `dist/`, so it makes the same connections the plugin makes and no others: one sign-in, one live socket replaced on the plugin's schedule, the plugin's retries and backoff, and the plugin's keep-alive. It does not poll devices and sends no commands. Running it beside the plugin adds one session and one socket for the account.
+Use this when the log shows `WebSocket token expired` or `WebSocket connection timeout` and you can't tell why. It runs the plugin's own event stream code from `dist/`, so it makes the same connections as the plugin and no others: one sign-in, one live socket that's replaced on the plugin's schedule, the plugin's retries and backoff, and the plugin's keep-alive. It doesn't poll devices and sends no commands. If you run it next to the plugin, that adds one session and one socket for the account.
 
-Run it on the machine that runs Homebridge, because the network path is part of what it measures. The plugin's own connector is used, so its 3-second limit on an unanswered connection applies here too; such a connection shows as failed, waiting for the TCP connection. The scripts are not in the npm package, so run it from a clone of this repository after `npm ci`. If you changed the plugin's `authIntervalMinutes`, pass the same value with `--auth-interval`. Each connection prints one line with the time each step took. A connection that was given up on says which step it was waiting for: the DNS answer, the TCP connection, the TLS handshake, or Alarm.com's answer to the upgrade. A refused upgrade is counted separately, by its HTTP status. Ctrl-C or the end of `--minutes` prints a summary.
+Run it on the machine that runs Homebridge, because the network path is part of what it measures. The scripts aren't in the npm package, so run it from a clone of this repository after `npm ci`. If you changed the plugin's `authIntervalMinutes`, pass the same value with `--auth-interval`.
 
-The timeline and summary go to `probe-output/`. They hold timings, Alarm.com's server address and the plugin's own log lines, and no tokens, cookies, device names or event contents.
+Each connection prints one line with the time that each step took. If the script gave up on a connection, the line says which step it was waiting for: the DNS answer, the TCP connection, the TLS handshake, or Alarm.com's answer to the upgrade. The script uses the plugin's own connector, so the plugin's 3-second limit on an unanswered connection applies here too. Such a connection shows as failed, waiting for the TCP connection. A refused upgrade is counted separately, by its HTTP status. The script prints a summary when you press Ctrl-C or when the time in `--minutes` is over.
+
+The timeline and the summary go to `probe-output/`. They have timings, Alarm.com's server address and the plugin's own log lines in them, and no tokens, cookies, device names or event contents.
 
 ## Verifying the plugin against real hardware
 
@@ -48,11 +56,11 @@ node scripts/verify.mjs --arm stay    # send one arming command: stay, away, or 
 node scripts/verify.mjs --arm-cycle   # arm stay, watch it settle, then disarm again
 ```
 
-These need a build. `npm run verify` builds first; running the file directly does not, and will tell you so.
+These need a build. `npm run verify` builds first. If you run the file directly, it doesn't, and it tells you when a build is missing or too old.
 
 ## Verifying the accessory, not just the client
 
-`verify.mjs` stops at the client. Every HomeKit-facing decision lives in `PartitionAccessory`, and none of it is reachable from a script that only calls `client.commandPartition` — `verify.mjs` goes as far as hand-copying `buildCommandOptions`, so it can agree with a bug in the original. Use `probe-accessory.mjs` when the question is about behaviour the user would see.
+`verify.mjs` stops at the client. Every decision that HomeKit users notice is made in `PartitionAccessory`, and a script that only calls `client.commandPartition` never gets there. `verify.mjs` even has its own copy of `buildCommandOptions`, so it can agree with a bug in the original. Use `probe-accessory.mjs` when the question is about something that the user would see.
 
 ### Rehearse before you spend a live run
 
@@ -60,9 +68,9 @@ These need a build. `npm run verify` builds first; running the file directly doe
 node scripts/rehearse-probe.mjs
 ```
 
-Deciding when a scenario has finished is the part of this script that is worth testing, because getting it wrong costs an arm/disarm cycle on a real house to discover. Three runs were spent that way. The worst of them waited for the panel to be "disarmed" and so returned instantly, the panel being disarmed already: the run wrote its report twelve seconds in and exited while the arm was still on its way, leaving the panel to arm itself with nobody left to disarm it.
+The part of this script that most needs a test is how it decides that a scenario has finished. If that's wrong, you only find out after an arm and a disarm on a real house. Three runs were lost that way. The worst of them waited for the panel to be "disarmed". The panel was disarmed already, so the wait ended at once. The run wrote its report after twelve seconds and exited while the arm was still on its way. Then the panel armed itself, with nobody left to disarm it.
 
-The shape that catches this is a panel that starts and ends in the same state with a different one in between, which is exactly what `--supersede` does. Wait for the readings to go *quiet*, never for a value.
+To catch this, you need a panel that starts and ends in the same state, with a different one in between. That's exactly what `--supersede` does. Wait for the readings to go *quiet*, which means that they've stopped changing. Never wait for a certain value.
 
 ```bash
 node scripts/probe-accessory.mjs --night-display  # read-only: sends nothing
@@ -72,21 +80,21 @@ node scripts/probe-accessory.mjs --supersede      # really arms, then disarms
 node scripts/probe-accessory.mjs --all            # all four, in that order
 ```
 
-Services and characteristics are the genuine hap-nodejs classes, so a write goes through the same validation and the same `HapStatusError` path it would in a running Homebridge. Only the Homebridge shell is faked.
+The services and characteristics are the real hap-nodejs classes, so a write goes through the same validation and the same `HapStatusError` path as in a running Homebridge. Only the Homebridge around them is fake.
 
-`--refusal` and `--bypass` need a contact sensor held open, and the script says so and stops if everything is shut. `--refusal` is the odd one: a correct run sends nothing at all, so it still asks for confirmation because an *incorrect* run arms your panel.
+`--refusal` and `--bypass` need a contact sensor that's held open. If everything is shut, the script says so and doesn't run them. `--refusal` is the unusual one. When the plugin works correctly, it sends nothing at all. The script still asks you to confirm, because when the plugin works *incorrectly*, it arms your panel.
 
-It prints each sensor's raw `state` and `openClosedStatus` alongside the HomeKit value the plugin derives, so a mapping error is visible by reading it against what you can see with your own eyes. Anything the plugin cannot resolve confidently is flagged `AMBIGUOUS`.
+`verify.mjs` prints each sensor's raw `state` and `openClosedStatus` next to the HomeKit value that the plugin derives from them. To find a mapping error, compare that with what you can see with your own eyes. If the plugin can't be sure about a reading, the line is marked `AMBIGUOUS`.
 
-Listening is how the remaining protocol gaps get closed: walk past a motion sensor while it runs and the event, the device it resolves to, and the re-read state all appear together.
+Listening is how the last gaps in the protocol notes get filled. Walk past a motion sensor while the script runs, and you see the event, the device it belongs to, and the state from the next read, all together.
 
-`--arm` and `--arm-cycle` are the only parts that write, and both really do command the panel. Each requires typing the action name to confirm. On a read-only account the resulting refusal is itself the useful output, since it pins down the error shape. Everything else is `GET` only.
+In `verify.mjs`, only `--arm` and `--arm-cycle` change anything, and both really do command the panel. Each one asks you to type an exact phrase to confirm. On a read-only account, the refusal you get is useful too, because it shows what that error looks like. Everything else only reads.
 
-`--arm-cycle` attempts a disarm on its way out, including after Ctrl-C, and a second Ctrl-C during that disarm is ignored with a message rather than killing the process mid-disarm — the handler stays installed *through* the disarm, not just up to it. Leaving someone's house armed because a development script exited badly is not an acceptable outcome.
+`--arm-cycle` tries to disarm before it exits, even after Ctrl-C. If you press Ctrl-C again during that disarm, the script ignores it and tells you so, instead of being killed in the middle of the disarm. The handler stays installed *through* the disarm, not just up to it. It isn't acceptable to leave someone's house armed because a development script ended badly.
 
-`--arm` on its own deliberately does *not* disarm afterwards, and says so once the command is accepted. Ctrl-C from there stops the event listener and leaves the panel armed.
+`--arm` on its own does *not* disarm afterwards. That's on purpose, and the script says so once the command is accepted. If you press Ctrl-C after that, the event listener stops and the panel stays armed.
 
-The output lists your device names and which doors are currently open. Treat it as sensitive.
+The output shows the names of your devices and which doors are open right now. Treat it as sensitive.
 
 ## Watching a real arm or disarm
 
@@ -95,9 +103,9 @@ npm run watch-arming                       # run until interrupted
 node scripts/watch-arming.mjs --minutes 5  # stop on its own after 5 minutes
 ```
 
-This one never writes anything. Start it, then arm or disarm from the Alarm.com app, and it records what arrives: raw event frames with their fields decoded, and a poll-driven diff of every partition and sensor attribute that changed. Attribute changes that no event announced are flagged, which is how you find the state transitions the event stream does not tell you about.
+This one never sends a command. Start it, then arm or disarm from the Alarm.com app. It records the raw event frames with their fields decoded, and it polls and shows every partition and sensor attribute that changed. It marks the changes that no event announced. That's how you find the changes that the event stream doesn't tell you about.
 
-On exit it prints a timeline and writes a scrubbed, timestamped JSON capture to `probe-output/`, so a second run does not overwrite the first. Ctrl-C exits `130` rather than `0`, so a wrapper can tell an interrupted watch from a completed one. The arming behaviour recorded in [docs/PROTOCOL.md](../docs/PROTOCOL.md) came from this script.
+When it ends, it prints a timeline and writes a scrubbed JSON capture to `probe-output/`. The file name has the time in it, so a second run doesn't overwrite the first. After Ctrl-C it exits with `130` instead of `0`, so a wrapper can tell an interrupted watch from a completed one. What [docs/PROTOCOL.md](../docs/PROTOCOL.md) says about arming came from this script.
 
 ## Running the probe
 
@@ -106,15 +114,15 @@ node scripts/probe.mjs             # prompts for credentials
 node scripts/probe.mjs --ws 60     # also listen 60s for WebSocket events
 ```
 
-The password and MFA prompts do not echo. No secret is printed to the terminal or written to disk: the run reports cookie *names* and a non-reversible scrypt fingerprint of the anti-CSRF value, so you can confirm the session worked and tell one token from another without exposing either.
+The prompts for the password and the MFA cookie don't show what you type. The script never prints a secret or writes one to disk. It reports the *names* of the cookies, and a scrypt fingerprint of the anti-CSRF value that can't be turned back into the value. With those, you can confirm that the session worked and tell one token from another, without exposing either.
 
-Credentials may be supplied as environment variables instead — needed for a non-interactive run, and the only way to run these scripts without a terminal:
+You can also set the credentials as environment variables. You need this for a run without a terminal, because these scripts can't run there in any other way:
 
 ```bash
 ADC_USERNAME='you@example.com' ADC_PASSWORD='…' ADC_MFA_TOKEN='…' node scripts/probe.mjs
 ```
 
-Prefer the prompts when a terminal is available. Inline assignments land in your shell history and are visible to other local users in `ps` output for the lifetime of the process. If you must use them, `read -rs` into a variable first, or at minimum prefix the command with a space where your shell honours `HISTCONTROL=ignorespace`.
+If you have a terminal, use the prompts. Inline assignments end up in your shell history, and other local users can see them in `ps` output for as long as the process runs. If you have to use them, read the value into a variable with `read -rs` first. At the very least, put a space in front of the command, if your shell respects `HISTCONTROL=ignorespace`.
 
 ## Settling what a command has to look like
 
@@ -124,17 +132,17 @@ node scripts/probe-command.mjs --compare   # the same no-op disarm, once per Con
 node scripts/probe-command.mjs --arm stay  # one real arm, watch it settle, disarm again
 ```
 
-This exists because `Accept` and `Content-Type` are separate negotiations and the plugin was sending one value for both. `--compare` holds the body constant and varies only the label, so the result is a measurement rather than an argument. A fourth attempt varies the body instead, sending a JSON:API document under `application/vnd.api+json`, which separates "the label is wrong" from "the label is right and demands a different body" — a distinction the status code alone does not make.
+This script exists because `Accept` and `Content-Type` are two separate things, and the plugin was sending one value for both. `--compare` keeps the body the same and only changes the label, so the result is a measurement and not an opinion. A fourth attempt changes the body instead, and sends a JSON:API document under `application/vnd.api+json`. That separates "the label is wrong" from "the label is right and needs a different body", which the status code alone can't do.
 
-It also records what a fix needs beyond a `200`: whether the response carries the `data.attributes.state` shape the client destructures, whether Alarm.com reissues the `afg` cookie on a command response, and how long the panel takes to reach the state the response claimed it wanted.
+It also records what a fix needs besides a `200`: whether the response has the `data.attributes.state` that the client reads, whether Alarm.com sends a new `afg` cookie with a command response, and how long the panel takes to reach the state that the response said it wanted.
 
-`--compare` sends real disarms. It runs them against a panel that is *already disarmed*, where a disarm is a no-op, and refuses to run against an armed one unless you add `--force`. It also refuses outright on a read-only account, because there every command fails for a reason that has nothing to do with the one being investigated. Both `--compare` and `--arm` need a confirmation phrase typed in full. `--arm` disarms afterwards, including on Ctrl-C, and ignores a second Ctrl-C during that disarm.
+`--compare` sends real disarms. It's meant for a panel that's *already disarmed*, where a disarm changes nothing. On an armed panel, it refuses to run unless you add `--force`, and then it really does disarm your house. It also refuses to run on a read-only account, because there every command fails for a reason that has nothing to do with the question. Both `--compare` and `--arm` ask you to type a confirmation phrase in full. `--arm` disarms afterwards, even on Ctrl-C, and ignores a second Ctrl-C during that disarm.
 
 Every attempt is a real entry in your Alarm.com history.
 
 ## Getting `ADC_MFA_TOKEN`
 
-If two-factor authentication is enabled, set `ADC_MFA_TOKEN` to the `twoFactorAuthenticationId` browser cookie — not a six-digit authenticator code. Capture steps and why to treat it like a password: [docs/AUTH.md](../docs/AUTH.md).
+If two-factor authentication is on, set `ADC_MFA_TOKEN` to the `twoFactorAuthenticationId` browser cookie, not to a six-digit authenticator code. [docs/AUTH.md](../docs/AUTH.md) shows you how to copy the cookie, and why you should treat it like a password.
 
 ## Diagnosing a stream that will not connect
 
@@ -143,21 +151,30 @@ npm run diagnose-stream               # build, then try each client and encoding
 node scripts/diagnose-stream.mjs --verbose
 ```
 
-It opens and immediately closes one socket per client/encoding combination and reports which ones the server accepts. Read-only. Like the plugin, it refuses to send the live stream token to an endpoint that is not `wss:` on an `alarm.com` host, falling back to the known-good default and saying so.
+It opens one socket for each combination of client and encoding, closes it at once, and reports which ones the server accepts. It sends no commands. Like the plugin, it refuses to send the live stream token to an address that isn't `wss:` on an `alarm.com` host. It uses the default address instead, which is known to be good, and says so.
 
 ## Safety
 
-Two constraints are built in, and both matter:
+These limits are built in, and they all matter:
 
-- **Alarm.com locks accounts that authenticate or poll too aggressively.** The probe uses a single login for the whole run and spaces every request 1.5 seconds apart.
-- **Capability discovery issues `GET` requests only.** This is a live security system. Probing an unknown endpoint with `POST` could arm, disarm, or unlock something, so nothing in `probe.mjs` is capable of changing state. `probe-command.mjs` is the one exception, and it is narrow by construction: it POSTs only to the partition command endpoint, only to the action you named, and only after you type a confirmation phrase.
-- **Interrupting the probe keeps what it captured.** A run spends a login, which is the operation Alarm.com polices hardest, so Ctrl-C leaves the fixtures already written in place rather than discarding the whole run.
-- **Scripts that drive `dist/` log through the plugin's own redaction.** The "every line is redacted" guarantee belongs to the plugin's logger, not to its components, so a script that supplied a plain stdout logger would opt out of it — and `ws` reports a malformed endpoint by throwing the whole URL, token included.
+- **Alarm.com locks accounts that sign in or poll too aggressively.** The probe signs in once for the whole run, and leaves 1.5 seconds between requests.
+- **To find out what an account can do, the probe only sends `GET` requests.** This is a live security system. A `POST` to an unknown endpoint could arm, disarm, or unlock something, so nothing in `probe.mjs` can change any state.
+- **Three scripts can command the panel, and all of them ask you to type a confirmation phrase first.** `probe-command.mjs` does it with `--compare` and `--arm`. Apart from its sign-in, it only sends a `POST` to the partition command endpoint: the action you named, and after `--arm` also the disarm. `probe-accessory.mjs` can do it with `--refusal`, `--bypass`, `--supersede` and `--all`, and `verify.mjs` with `--arm` and `--arm-cycle`.
+- **If you interrupt the probe, it keeps what it captured.** A run uses up a login, which is what Alarm.com polices hardest. So Ctrl-C leaves the fixtures that are already written in place, and you don't lose the whole run.
+- **Scripts that run `dist/` log through the plugin's own redaction.** The promise that every line is redacted comes from the plugin's logger, not from its other parts. A script with a plain stdout logger would lose that protection. That matters, because `ws` reports a malformed address by throwing the whole URL, with the token in it.
 
 ## Output
 
-`probe-output/` is git-ignored. Payloads are scrubbed before they are written — identifiers are pseudonymized consistently (so cross-references between documents still resolve), device names are replaced, MAC and IP addresses are zeroed, contact details are removed regardless of the key they arrive under, and redirect targets are reduced to their path because a post-login redirect query string carries account identifiers. Any other value that Alarm.com sent becomes `<redacted>` unless its field is one the plugin reads, or it is a boolean, a null or a whole number up to 999. The key stays, so you can still see which fields exist. To keep a new field's value, read what Alarm.com puts in it in the terminal output, then add the field to `PROTOCOL_KEYS` in `lib/scrub.mjs`. The scrubber is best-effort: read the files before sharing them or promoting them into `tests/fixtures/`.
+`probe-output/` is git-ignored. Payloads are scrubbed before they're written:
 
-The accessory probe's report holds log lines and quoted errors rather than documents, so it is redacted string by string. Every partition and sensor name on the account is replaced wherever it appears, and identifiers and contact details are redacted the same way as in terminal output.
+- Each identifier is replaced with a made-up one, always the same one, so references between documents still work.
+- Device names are replaced, and MAC and IP addresses are set to zeros.
+- Contact details are removed, whatever key they arrive under.
+- Redirect targets are cut down to their path, because the query string of a redirect after the login has account identifiers in it.
+- Any other value that Alarm.com sent becomes `<redacted>`, unless its field is one that the plugin reads, or it's a boolean, a null or a whole number up to 999. The key stays, so you can still see which fields exist.
 
-Terminal output is a different matter. It names your devices and shows which doors are open by design, because that is what makes it useful — so review it separately before pasting it anywhere.
+To keep the value of a new field, first read in the terminal output what Alarm.com puts in it, then add the field to `PROTOCOL_KEYS` in `lib/scrub.mjs`. The scrubber can still miss something: read the files before you share them or move them into `tests/fixtures/`.
+
+The report of the accessory probe has log lines and quoted errors in it, not documents, so it's redacted one string at a time. Every partition and sensor name on the account is replaced wherever it appears. Identifiers and contact details are redacted in the same way as in the terminal output.
+
+The terminal output is different. It names your devices and shows which doors are open. That's on purpose, because it's what makes the output useful, so review it separately before you paste it anywhere.
