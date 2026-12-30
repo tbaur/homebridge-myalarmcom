@@ -138,7 +138,9 @@ It also records what a fix needs besides a `200`: whether the response has the `
 
 `--compare` sends real disarms. It's meant for a panel that's *already disarmed*, where a disarm changes nothing. On an armed panel, it refuses to run unless you add `--force`, and then it really does disarm your house. It also refuses to run on a read-only account, because there every command fails for a reason that has nothing to do with the question. Both `--compare` and `--arm` ask you to type a confirmation phrase in full. `--arm` disarms afterwards, even on Ctrl-C.
 
-**Don't press Ctrl-C while `probe-command.mjs` is disarming.** The script says that it ignores it, but then it exits before the disarm has finished, and your panel can stay armed. If that happens, check the panel in the Alarm.com app and disarm it there.
+`--arm` needs a panel that's *disarmed* when it starts, and refuses any other. After the test it disarms the panel, reads the state until it settles, and tries up to three times. You can press Ctrl-C as often as you like, end the script with `kill`, or close the terminal: it still finishes the disarm before it ends. Only something like `kill -9`, a crash or a power cut can stop it. If the arm request isn't accepted, the script keeps checking until at least a minute after it was sent, because the request can still reach the panel late.
+
+If it can't confirm the disarm, it says `COULD NOT DISARM. THE PANEL MAY STILL BE ARMED.` and ends with exit code 1. Then disarm at the keypad or in the Alarm.com app right away. If you closed the terminal, you can't see that warning, so check the panel yourself.
 
 Every attempt is a real entry in your Alarm.com history.
 
