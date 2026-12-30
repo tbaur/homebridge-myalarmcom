@@ -1,36 +1,43 @@
 # Alarm.com protocol notes
 
-User-facing options and troubleshooting: [README-DETAILED.md](README-DETAILED.md). Cookie capture: [AUTH.md](AUTH.md).
+[README-DETAILED.md](README-DETAILED.md) explains what the options do and how to fix problems. [AUTH.md](AUTH.md) explains how to copy the cookie.
 
-Alarm.com publishes no consumer API and no documentation. Everything below was established empirically against a live account using `scripts/probe.mjs`. This document exists so the next person to touch this code — likely a future version of the current maintainer — does not have to rediscover it.
+Alarm.com doesn't publish a consumer API or any documentation. Everything below was found out by testing against a live account with `scripts/probe.mjs`. This page is here so that the next person to touch this code, probably the current maintainer some time from now, doesn't have to find it all out again.
 
-Findings are marked **verified** when a live account actually produced the behaviour, and **inferred** when they are reasoned from partial evidence. Please preserve that distinction when you add to this document. In a security integration, a confidently wrong note is worse than an acknowledged gap.
+A finding is marked **verified** when a live account really did it, and **inferred** when somebody worked it out from partial evidence. Please keep the two apart when you add to this page. In a security integration, a note that's confidently wrong is worse than a gap that says it's a gap.
 
 ## Shape of the thing
 
-There is no REST API. There is a website, and the website talks to a private JSON:API backend. Authentication is an ASP.NET WebForms postback, and the resulting session cookies plus an anti-CSRF header are what authorise subsequent API calls. Anything this plugin does, a browser could do.
+There's no REST API. There's a website, and the website talks to a private JSON:API backend. You sign in with an ASP.NET WebForms postback, and the session cookies you get back, together with an anti-CSRF header, are what authorize the API calls after that. Everything this plugin does, a browser could do too.
 
 ## Authentication
 
-**Verified.** The flow is three steps.
+**Verified.** Signing in takes three steps.
 
-First, `GET https://www.alarm.com/login` and scrape four hidden inputs from the HTML: `__VIEWSTATE`, `__VIEWSTATEGENERATOR`, `__EVENTVALIDATION`, and `__PREVIOUSPAGE`. These are the first thing that will break if Alarm.com redesigns the page, which is why the plugin reports precisely which field went missing rather than a generic failure.
+First, `GET https://www.alarm.com/login` and read four hidden inputs from the HTML: `__VIEWSTATE`, `__VIEWSTATEGENERATOR`, `__EVENTVALIDATION`, and `__PREVIOUSPAGE`. If Alarm.com redesigns the page, these are the first thing that will break. That's why the plugin says exactly which field is missing instead of reporting a general failure.
 
-Second, `POST https://www.alarm.com/web/Default.aspx` as `application/x-www-form-urlencoded`, echoing those four fields back along with the credentials. The username field is named `ctl00$ContentPlaceHolder1$loginform$txtUserName` and the password field is plain `txtPassword`. Three further fields — `__EVENTTARGET`, `__EVENTARGUMENT`, and `__VIEWSTATEENCRYPTED` — are sent as the **literal four-character string `null`**, not as an empty value and not omitted. This looks like a bug and is not; it is what the endpoint accepts. One more field, `IsFromNewSite=1`, is also posted; the web app sends it and this client matches known-working bytes.
+Second, `POST https://www.alarm.com/web/Default.aspx` as `application/x-www-form-urlencoded`, and send those four fields back along with the credentials. The username field is named `ctl00$ContentPlaceHolder1$loginform$txtUserName`, and the password field is just `txtPassword`. Three more fields, `__EVENTTARGET`, `__EVENTARGUMENT`, and `__VIEWSTATEENCRYPTED`, are sent as the **literal four-character string `null`**. Don't send them empty, and don't leave them out. This looks like a bug, but it isn't one: it's what the endpoint accepts. The plugin also posts one more field, `IsFromNewSite=1`, because the web app sends it, and this client copies the bytes that are known to work.
 
-Scrape each hidden field with a pattern bounded to a single tag (`name="X"[^>]*?value="([^"]*)"`). An unbounded `[\s\S]*?` will skip past an input that has no adjacent `value=` and capture some *other* field's value, so a layout change looks like success with the wrong bytes — which defeats the missing-field reporting above.
+Read each hidden field with a pattern that can't leave a single tag (`name="X"[^>]*?value="([^"]*)"`). An open-ended `[\s\S]*?` skips past an input that has no `value=` next to it and picks up the value of some *other* field. Then a changed page looks like success with the wrong bytes, and the plugin can't report the missing field any more.
 
-If the account has two-factor authentication enabled, this POST must carry a `Cookie: twoFactorAuthenticationId=<value>` header. See [the cookie](#the-two-factor-cookie) below.
+If the account has two-factor authentication on, this POST must have a `Cookie: twoFactorAuthenticationId=<value>` header. See [the cookie](#the-two-factor-cookie) below.
 
-Third, read the session cookies off the login **response**. Success is a redirect, and `302` is what was observed. A `200` means the form re-rendered, which is how WebForms reports a rejected credential, so the intuitive success check is exactly backwards here. A refusal can also be a redirect to the public login page, with `m=login_fail` in its query, or `LockedOut` when the account is locked. Several other Alarm.com clients rely on that; it has not been observed here. The plugin stops signing in on either one, because a wrong password that is sent again and again locks the account. The plugin reads a `200` that carries the sign-in form as a rejected credential, and `409` as a two-factor challenge. A `200` without the form, such as a maintenance page, says nothing about the password, so the plugin signs in again instead of stopping for good: after ten minutes, then after a wait that doubles up to six hours, because each try sends the password. Any other status that is not a redirect is reported as an HTTP error, not as a rejected password. A redirect without the `afg` cookie is a failed sign-in too, because the API cannot be called without it.
+Third, read the session cookies from the login **response**, and work out from its status what happened:
+
+- **A redirect is success.** The status seen in tests was `302`. A redirect without the `afg` cookie is a failed sign-in, though, because the API can't be called without it.
+- **A `200` with the sign-in form in it is a rejected credential.** WebForms answers a wrong password with a `200` that shows the form again, so the check that seems obvious gives exactly the wrong answer here.
+- **A redirect to the public login page can also be a refusal.** It has `m=login_fail` in its query, or `LockedOut` when the account is locked. Several other Alarm.com clients rely on that, but it hasn't been observed here. The plugin stops signing in on either one, because sending a wrong password again and again locks the account.
+- **A `409` is a two-factor challenge.**
+- **A `200` without the form,** such as a maintenance page, says nothing about the password. So the plugin doesn't stop for good. It signs in again after ten minutes, and then after a wait that doubles, up to six hours, because each try sends the password.
+- **Any other status that isn't a redirect** is reported as an HTTP error, not as a rejected password.
 
 ### Only replay the login response's cookies
 
-**Verified, and this is the single most important detail on this page.**
+**Verified, and this is the most important detail on this page.**
 
-Cookies accumulate at two points: the `GET` of the login page, and the `POST` that authenticates. It is tempting to merge both into one jar. Doing so does not work.
+You collect cookies at two points: from the `GET` of the login page, and from the `POST` that signs you in. It's tempting to put them all in one jar, but that doesn't work.
 
-Three strategies were tested head to head against a live account:
+Three ways were tested against each other on a live account:
 
 | Strategy                                                   | Result                                |
 | ---------------------------------------------------------- | ------------------------------------- |
@@ -38,68 +45,76 @@ Three strategies were tested head to head against a live account:
 | All cookies, including those from the login page GET       | `409 TwoFactorAuthenticationRequired` |
 | All cookies, after following the post-login redirect chain | `409 TwoFactorAuthenticationRequired` |
 
-Sending a *superset* of the correct cookies causes Alarm.com to demand two-factor verification again. Something in the pre-login cookie set contradicts the authenticated session. If you are debugging a mysterious `409` while holding what looks like a perfectly good trust cookie, this is almost certainly why.
+If you send *more* than the right cookies, Alarm.com asks for two-factor verification again. Something in the cookies from before the login contradicts the signed-in session. If you get a `409` that you can't explain, although your trust cookie looks perfectly good, this is almost certainly why.
 
 ### The two-factor cookie
 
-**Verified.** Once minted, `twoFactorAuthenticationId` replays from anywhere. It is not bound to a device, a browser, or an IP address, and a probe run confirmed `isCurrentDeviceTrusted: false` for the machine doing the replaying while the replay worked anyway. **The replaying host does not need to be trusted.** A trusted-device list that does not include your Homebridge machine is not the cause of your problem.
+**Verified.** Once `twoFactorAuthenticationId` exists, it works from anywhere. It isn't tied to a device, a browser, or an IP address. In a probe run, the machine that sent the cookie was reported as `isCurrentDeviceTrusted: false`, and the cookie worked anyway. **The machine that sends the cookie doesn't need to be trusted.** If your Homebridge machine isn't in your list of trusted devices, that isn't the cause of your problem.
 
-**Verified, and the correction to an earlier reading of the above.** Minting is a different matter from replaying. The cookie has to come from a browser session where the *remember/trust this device* option was ticked. Alarm.com sets the cookie either way, so both versions look alike, but only the trusted one carries verification off the machine that made it. Replaying an untrusted one gives `409 TwoFactorAuthenticationRequired` on every route past `identities`, with the two-factor document reporting `isCurrentDeviceTrusted: false`.
+**Verified, and this corrects an earlier reading of the paragraph above.** Creating the cookie is a different matter from using it. The cookie has to come from a browser session where the *remember/trust this device* option was ticked. Alarm.com sets the cookie either way, so both versions look alike, but only the trusted one carries the verification to another machine. If you use an untrusted one, you get `409 TwoFactorAuthenticationRequired` on every route past `identities`, and the two-factor document says `isCurrentDeviceTrusted: false`.
 
-Both halves were measured on one account, back to back, with only the trust tick differing. The earlier note here generalised the replay observation into "device trust is not required" without separating the two, which sent people looking at their trusted-device list — the one place the answer was not.
+Both of these were measured on one account, one right after the other, and the only difference was whether the box was ticked. The earlier note here only looked at using the cookie, and concluded that "device trust is not required". That sent people to their list of trusted devices, which was the one place where the answer wasn't.
 
-The corollary is a genuine security property of this design: the cookie is a durable, account-wide two-factor bypass sitting in plaintext config. Rotating the account password is what invalidates it.
+This also says something about how secure the design is: the cookie gets past two-factor authentication for the whole account, it lasts a long time, and it sits in a plain-text config. Changing the account password is what makes it invalid.
 
-**Verified.** The account's two-factor state is readable at `/web/api/engines/twoFactorAuthentication/twoFactorAuthentications/{userId}`, which also reports which second factors are enabled.
+**Verified.** You can read the two-factor state of the account at `/web/api/engines/twoFactorAuthentication/twoFactorAuthentications/{userId}`. It also says which second factors are turned on.
 
 ### Keeping the session alive
 
 **Verified.** `GET https://www.alarm.com/web/KeepAlive.aspx` returns `200` with `{"status": <number>}` and refreshes the session.
 
-**Inferred.** The plugin reads a redirect or a `401` as "the session is gone", and any other non-`200` answer, a `403` included, as saying nothing about the session. The one exception is a `403` right after an API read on the same session was refused with a `403`, described below. Only a `200` has been observed. The body of a `200` is not checked.
+**Inferred.** The plugin takes a redirect or a `401` to mean that the session is gone. Any other answer that isn't a `200`, including a `403`, says nothing about the session. There's one exception, described below: a `403` right after an API read on the same session was refused with a `403`. Only a `200` has been observed. The plugin doesn't check what's in the body of a `200`.
 
-**Observed.** An API read has also been answered with a `302`. The plugin reads a redirect on an API request as a possible end of the session, and asks the keep-alive. If the keep-alive finds the session gone, a read signs in again once and is repeated; otherwise the session is kept, because Alarm.com also redirects for reasons that have nothing to do with the session, and signing in is what it polices. A command is not repeated, because a redirect does not show that the command was refused before the panel acted on it. Where the redirect pointed is logged at debug, without its query string.
+**Observed.** An API read has also been answered with a `302`. The plugin takes a redirect on an API request as a sign that the session may have ended, and asks the keep-alive. If the keep-alive finds that the session is gone, the plugin signs in again once and repeats the read. Otherwise it keeps the session, because Alarm.com also redirects for reasons that have nothing to do with the session, and signing in is what it polices. The plugin doesn't repeat a command, because a redirect doesn't show that the command was refused before the panel acted on it. With debug on, the log says where the redirect pointed, without its query string.
 
-**Observed.** A session has also been refused with a `403` on every API read for several minutes, until the plugin signed in again, and the first read on the new session succeeded. In that time the keep-alive gave neither a `200` nor a redirect or `401`. That it answered `403` is inferred, because its answer was not logged. So the plugin reads a `403` on an API read as a possible end of the session, and asks the keep-alive, counting a `403` from the keep-alive as the session being gone. If the keep-alive is refused as well, a read signs in again once and is repeated. While the login floor still forbids a sign-in, the session is kept instead, so reads resume at once if the refusal clears on its own. Otherwise the session is kept and the read fails, because Alarm.com also hands out `403`s that clear on their own. A command answered with a `403` is not repeated.
+**Observed.** Alarm.com has also refused a session with a `403` on every API read for several minutes, until the plugin signed in again. The first read on the new session worked. During that time, the keep-alive gave neither a `200` nor a redirect or `401`. That it answered `403` is inferred, because its answer wasn't logged.
 
-Prefer this to re-authenticating. Signing in is the operation Alarm.com polices for abuse; touching an existing session is not. No public client appears to use this endpoint, and all of them log in from scratch on a timer instead.
+So the plugin takes a `403` on an API read as a sign that the session may have ended, and asks the keep-alive. In this case, a `403` from the keep-alive counts as the session being gone:
+
+- If the keep-alive is refused too, or finds that the session is gone, the plugin signs in again once and repeats the read.
+- If the keep-alive is refused but it's still too soon to sign in again, the plugin keeps the session instead, so that reads work again at once if the refusal clears on its own.
+- In all other cases, the plugin keeps the session and the read fails, because Alarm.com also hands out `403`s that clear on their own.
+
+The plugin doesn't repeat a command that was answered with a `403`.
+
+Use the keep-alive instead of signing in again whenever you can. Alarm.com polices sign-ins for abuse, but not a keep-alive on a session that already exists. No public client seems to use this endpoint. All of them sign in from scratch on a timer instead.
 
 ## Calling the API
 
-**Verified.** Every authenticated request needs all four of:
+**Verified.** Every authenticated request needs all four of these:
 
-- `Cookie:` the login-response cookies
-- `ajaxrequestuniquekey:` the value of the `afg` cookie, echoed back as a header
+- `Cookie:` the cookies from the login response
+- `ajaxrequestuniquekey:` the value of the `afg` cookie, sent back as a header
 - `Accept: application/vnd.api+json`
 - `Referer: https://www.alarm.com/web/system/home`
 
-Omitting the `Referer` is enough to be refused. The API is the web app's own backend and expects requests that look like they came from it.
+Leaving out the `Referer` is enough to be refused. The API is the web app's own backend, and it expects requests that look like they came from the web app.
 
 ### Discovery
 
-**Verified.** `GET /web/api/identities` returns the signed-in user. Read `data[0].relationships.selectedSystem.data.id` to get the system ID.
+**Verified.** `GET /web/api/identities` returns the user who's signed in. The system ID is at `data[0].relationships.selectedSystem.data.id`.
 
-`GET /web/api/systems/systems/{systemId}` returns the system, whose `relationships` enumerate device IDs by category — roughly thirty categories, of which this plugin reads `partitions` and `sensors`.
+`GET /web/api/systems/systems/{systemId}` returns the system. Its `relationships` list the device IDs by category. There are roughly thirty categories, and this plugin reads `partitions` and `sensors`.
 
-Device resource IDs are formed as `{unitId}-{deviceNumber}`, for example `1234567-17`. This matters for the event stream, which reports the two halves separately.
+A device's resource ID is `{unitId}-{deviceNumber}`, for example `1234567-17`. This matters for the event stream, which sends the two halves separately.
 
 ### Batch reads
 
-**Verified.** Collections accept repeated `ids[]` query parameters: `/web/api/devices/sensors?ids[]=A&ids[]=B`.
+**Verified.** A collection accepts several `ids[]` query parameters: `/web/api/devices/sensors?ids[]=A&ids[]=B`.
 
-**Verified.** Batches must not exceed **50** IDs. Exceed it and Alarm.com answers `404`, not a useful error — so an oversized batch presents as "that endpoint does not exist".
+**Verified.** A batch must not have more than **50** IDs. If it does, Alarm.com answers `404` instead of a useful error, so a batch that's too big looks like an endpoint that doesn't exist.
 
 ### Commands
 
-**Verified.** Arming is `POST /web/api/devices/partitions/{id}/{action}` where action is `armStay`, `armAway`, or `disarm`. The body carries `statePollOnly: false` plus optional modifiers.
+**Verified.** To arm or disarm, send `POST /web/api/devices/partitions/{id}/{action}`, where the action is `armStay`, `armAway`, or `disarm`. The body has `statePollOnly: false`, plus optional modifiers.
 
-**Verified, and the one that bit us.** A command body must be labelled `Content-Type: application/json`, *not* the `application/vnd.api+json` the response comes back in. Alarm.com answers in that media type but has no reader for it, and rather than the `415` you would expect, it returns `500` with a bodyless error document:
+**Verified, and this one caused a real bug.** The body of a command must be labeled `Content-Type: application/json`, *not* the `application/vnd.api+json` that the response comes back in. Alarm.com answers in that media type but can't read it. You'd expect a `415`, but it returns `500` with an error document that says nothing:
 
 ```json
 { "errors": [{ "status": "500", "code": 500 }] }
 ```
 
-Measured on a writable panel, same command four times, varying only the label:
+This was measured on a panel that accepts commands, with the same command four times and only the label changed:
 
 | Request `Content-Type`                        | Result |
 | --------------------------------------------- | ------ |
@@ -108,23 +123,23 @@ Measured on a writable panel, same command four times, varying only the label:
 | `application/vnd.api+json`                     | `500`  |
 | `application/vnd.api+json`, JSON:API body      | `500`  |
 
-The fourth row is what rules out the tempting explanation. Wrapping the body as a proper JSON:API document under that label fails identically, so the server is rejecting the label rather than objecting to the body's shape. The charset is decorative; it is sent only because it is the exact string every client known to drive a real panel uses. `Accept` stays `application/vnd.api+json` — that half was always right.
+The fourth row rules out the explanation that seems obvious. If you wrap the body as a proper JSON:API document under that label, it fails in the same way, so the server rejects the label and not the shape of the body. The charset makes no difference. The plugin only sends it because every client that's known to drive a real panel sends exactly that string. `Accept` stays `application/vnd.api+json`, because that half was always right.
 
-This is issue #65. Reads carry no body and so never set the header, which is why they kept working while every arm and disarm failed. Reproduce with `node scripts/probe-command.mjs --compare`.
+This is issue #65. Reads have no body, so they never set the header. That's why they kept working while every arm and disarm failed. To see it for yourself, run `node scripts/probe-command.mjs --compare`.
 
-A refused command comes back in roughly half the time an accepted one takes (~0.5s against ~1.4s), which is the shape of a request dying in the web framework before it reaches anything that knows what a panel is.
+A refused command comes back in roughly half the time of an accepted one (~0.5s against ~1.4s). That fits a request that fails in the web framework, before it reaches anything that knows what a panel is.
 
-Modifiers are **omitted rather than sent as `false`** when not wanted, and none of them applies to a disarm. An unadvertised modifier is not necessarily fatal, though: `forceBypass: true` was accepted with a `200` by a panel advertising `BYPASS_SENSORS` and not `FORCE_ARM`, and it did bypass an open contact.
+The plugin **leaves out `nightArming` and `forceBypass`** when they aren't wanted, instead of sending them as `false`. On an arm, it always sends `noEntryDelay` and `silentArming` as `false`, because the endpoint expects both. A disarm has no modifiers at all. A modifier that the panel doesn't advertise doesn't always make the command fail, though: a panel that advertises `BYPASS_SENSORS` but not `FORCE_ARM` accepted `forceBypass: true` with a `200`, and it did bypass an open contact.
 
-Ask `extendedArmingOptions` about the mode you are actually requesting. Support for a modifier is advertised per mode, so a panel can offer bypass for `ArmedAway` and not for `ArmedStay`. Note that night arming is sent as an `armStay` verb but advertised under `ArmedNight`, so the mode you ask about is not always the verb you send.
+Check `extendedArmingOptions` for the mode you're actually asking for. A panel advertises its modifiers for each mode, so it can offer bypass for `ArmedAway` and not for `ArmedStay`. Night arming is sent as an `armStay` command but advertised under `ArmedNight`, so the mode you check isn't always the command you send.
 
-The capability to look for when bypassing is `BYPASS_SENSORS` (`0`). `FORCE_ARM` (`5`) reads like the obvious one and no panel observed here advertises it, so a client gated on it never sends the flag at all.
+For a bypass, the capability to look for is `BYPASS_SENSORS` (`0`). `FORCE_ARM` (`5`) sounds like the right one, but no panel seen here advertises it, so a client that waits for it never sends the flag at all.
 
-**Do not trust `hasOpenBypassableSensors`.** A live panel reported it `false` while holding an open, bypassable contact that the same panel then bypassed when asked. It cannot be used to decide whether a bypass is needed.
+**Don't trust `hasOpenBypassableSensors`.** A live panel reported it as `false` while an open contact was there that could be bypassed, and the same panel then bypassed that contact when asked. You can't use this field to decide whether a bypass is needed.
 
 ### Command timing
 
-**Verified, and not what the folklore says.** The request is held open until the panel acknowledges. The often-quoted "arming takes 20–30 seconds to settle" describes time spent *inside* the POST, not after it.
+**Verified, and it isn't what people usually say.** Alarm.com holds the request open until the panel responds. You often read that "arming takes 20–30 seconds to settle", but that time is spent *inside* the POST, not after it.
 
 | Command                               | Duration  |
 | ------------------------------------- | --------- |
@@ -134,17 +149,17 @@ The capability to look for when bypassing is `BYPASS_SENSORS` (`0`). `FORCE_ARM`
 | `disarm`, real state change           | 25,441 ms |
 | `disarm` on an already-disarmed panel | 1,389 ms  |
 
-A command that changes nothing returns in about a second; one that moves the panel takes between seventeen and twenty-six. The response *does* carry the new state when it finally arrives, so a client need not poll to learn the outcome — it only needs to survive the wait.
+A command that changes nothing returns in about a second. One that changes the panel's state takes between seventeen and twenty-six. When the response finally arrives, it *does* have the new state in it. So a client doesn't have to poll to find out what happened. It only has to last through the wait.
 
-The spread matters as much as the figures. Two disarms of the same panel, minutes apart and under the same conditions, took 19.4s and 25.4s, so a ceiling picked to clear the fastest observed command will eventually cut off a slower one. Budget well above the worst measurement rather than just past it; this plugin allows 60 seconds for a command and keeps 30 for reads.
+The spread matters as much as the numbers themselves. Two disarms of the same panel, minutes apart and under the same conditions, took 19.4s and 25.4s. If you pick a limit that's just above the fastest command you've seen, it will cut off a slower one at some point. Leave plenty of room above the worst measurement. This plugin allows 60 seconds for a command and keeps 30 for reads.
 
-Two further consequences for a client. Any deadline shorter than about 30 seconds will fire on a command that is going to succeed, so a timeout must not be reported as a failure. And a panel that refuses to arm, over an open zone for instance, simply never answers, so the request runs to whatever ceiling the client imposes.
+Two more things follow for a client. A time limit shorter than about 30 seconds will run out on a command that's going to work, so a timeout must not be reported as a failure. And a panel that refuses to arm, over an open zone for example, simply never answers, so the request runs until the client's own limit ends it.
 
 ## Device state
 
 ### Sensors
 
-**Verified.** `state` is a single shared enum across all sensor categories:
+**Verified.** `state` uses one list of values for all types of sensor:
 
 | Value | Meaning        |
 | ----- | -------------- |
@@ -156,29 +171,29 @@ Two further consequences for a client. Any deadline shorter than about 30 second
 | 5     | Dry (inferred) |
 | 6     | Wet (inferred) |
 
-The semantics are uniform, but the *label* Alarm.com displays is device-specific. State `1` renders as "Closed" on a contact sensor and as **"Not Reset"** on a smoke detector. Both are the resting state. A smoke detector sitting at state 1 is not faulted.
+The meaning is the same for every sensor, but the *label* that Alarm.com shows depends on the device. State `1` is "Closed" on a contact sensor and **"Not Reset"** on a smoke detector. Both are the resting state. A smoke detector at state 1 doesn't have a fault.
 
-**Verified, and not used by any public client.** Sensors also report `openClosedStatus`, which normalises across every device type: `2` at rest, `3` tripped. Across all nineteen sensors on the test account this held without exception, for contact, motion, and smoke alike. It is the cross-check that lets the plugin resolve a `state` value it has never seen before instead of defaulting to "safe". When the two disagree, the plugin shows the tripped one.
+**Verified, and no public client uses it.** Sensors also report `openClosedStatus`, which means the same thing on every type of device: `2` is at rest, and `3` is tripped. All nineteen sensors on the test account followed this without exception: contact, motion, and smoke. With this second reading, the plugin can make sense of a `state` value that it has never seen, instead of assuming "safe". When the two disagree, the plugin shows the tripped one.
 
-**Verified.** Battery reporting is `batteryLevelNull` and `batteryLevelClassification`. There is no `lowBattery` or `criticalBattery` flag on this payload. Both fields were `null` on every sensor tested, so there may be no battery data available at all on some hardware.
+**Verified.** Battery information is in `batteryLevelNull` and `batteryLevelClassification`. This payload has no `lowBattery` or `criticalBattery` flag. Both fields were `null` on every sensor tested, so some hardware may have no battery data at all.
 
 Device types confirmed on live hardware: `1` contact, `2` motion, `5` smoke.
 
 ### Partitions
 
-**Verified.** `state` uses a separate enum: `0` unknown, `1` disarmed, `2` armed stay, `3` armed away, `4` armed night. `1` and `2` were both observed live, by arming and disarming the panel and [watching the account](#arming-timing).
+**Verified.** `state` uses a different list here: `0` unknown, `1` disarmed, `2` armed stay, `3` armed away, `4` armed night. `1` and `2` were both observed live, by arming and disarming the panel and [watching the account](#arming-timing).
 
-Armed away and armed night are still inferred, and both are now observable. The test account can issue arming commands — it has done so — so `3` is a reading nobody has taken yet, and one live away-arm settles it. `4` cannot be commanded on that panel, which omits `ArmedNight` from its `extendedArmingOptions`, but night arming is typically available at the keypad regardless, so arming night by hand and then reading the partition would settle it too.
+Armed away and armed night are still inferred, but both can be checked now. The test account can send arming commands, and has done so. Nobody has taken the reading for `3` yet, and one live away-arm settles it. That panel can't be told to go to `4`, because it leaves `ArmedNight` out of its `extendedArmingOptions`. But you can usually arm night at the keypad anyway, so if you do that by hand and then read the partition, that settles this one too.
 
-**Do not read the absence of `ArmedNight` as "this panel has no night mode."** It says the API will not command one. The panel can still be night-armed at the keypad and will report `4` when it is. A client that treats the advertisement as a statement about reachable states — by trimming it from the HomeKit target's `validValues`, for instance — ends up unable to represent a panel sitting right in front of it.
+**If `ArmedNight` is missing, don't read that as "this panel has no night mode."** It means that the API won't command one. The panel can still be night-armed at the keypad, and it reports `4` when it is. If a client treats what the panel advertises as a list of the states it can be in, for example by removing night from the HomeKit target's `validValues`, it has no way to show a panel that's night-armed right in front of it.
 
-**Verified.** `hasActiveAlarm` is a **separate boolean** from `state`. While an alarm is sounding, `state` continues to report the arming mode. A client that maps only `state` can never display a triggered alarm — it will show a calm armed tile during a break-in. Read both.
+**Verified.** `hasActiveAlarm` is a **separate boolean** from `state`. While an alarm is sounding, `state` keeps reporting the arming mode. A client that only looks at `state` can never show a triggered alarm: during a break-in, it shows a calm armed tile. Read both.
 
-**Verified.** `hasPermissionToChangeState` tells you up front whether this account may arm at all, which is far better than discovering it from a failed command. Treat any value other than a literal `true` as "no": these documents are parsed without runtime validation, so a renamed or absent field arrives as `undefined`, and the question being answered is whether to let something disarm a physical alarm.
+**Verified.** `hasPermissionToChangeState` tells you before you try whether this account may arm at all, which is far better than finding out from a failed command. Treat anything other than a literal `true` as "no". These documents aren't validated when they're parsed, so a field that's been renamed or left out arrives as `undefined`, and the question is whether to let something disarm a physical alarm.
 
 ### Extended arming options
 
-**Verified, and easy to get wrong.** `extendedArmingOptions` is not a set of booleans. It maps an arming mode name to an array of integer modifier codes:
+**Verified, and easy to get wrong.** `extendedArmingOptions` isn't a set of booleans. Each key is the name of an arming mode, and its value is an array of integer modifier codes:
 
 ```json
 {
@@ -190,35 +205,41 @@ Armed away and armed night are still inferred, and both are now observable. The 
 
 The codes are `0` bypass sensors, `1` no entry delay, `2` silent arming, `3` night arming, `4` selectively bypass sensors, `5` force arm.
 
-`invalidExtendedArmingOptions` has the same keys but its values are arrays of *combinations* that are rejected, so it is one dimension deeper.
+`invalidExtendedArmingOptions` has the same keys, but its values are arrays of *combinations* that are rejected, so it goes one level deeper.
 
-**Verified.** Night arming availability is signalled by the **presence of an `ArmedNight` key**, not by a boolean. The test panel omits the key entirely. Do not confuse this with the neighbouring `supportsNightArmingSchedules`, which concerns scheduling and was `true` on the same panel that will not accept a night-arm command.
+**Verified.** If there's **an `ArmedNight` key**, night arming is available. There's no boolean for it. The test panel leaves the key out completely. Don't confuse this with `supportsNightArmingSchedules`, which is right next to it. That one is about schedules, and it was `true` on the same panel that won't accept a night-arm command.
 
-The key answers what the API accepts, not what the panel can do. See the [partition state note](#partitions) for why that distinction matters to a client.
+The key says what the API accepts, not what the panel can do. The [note on partition states](#partitions) explains why that difference matters to a client.
 
 ## Event stream
 
-**Verified.** `GET /web/api/websockets/token` returns a flat object — not a JSON:API document, unlike every other route here. The token is at `value`, and the endpoint is nested at **`metaData.endpoint`**, not alongside it. Reading `endpoint` from the top level silently yields `undefined`.
+**Verified.** `GET /web/api/websockets/token` returns a flat object. It isn't a JSON:API document, unlike every other route here. The token is at `value`, and the endpoint is one level down, at **`metaData.endpoint`**, not next to the token. If you read `endpoint` from the top level, you get `undefined` and no error.
 
-Connect to `{metaData.endpoint}?auth={value}`, defaulting to `wss://webskt.alarm.com:8443`.
+Connect to `{metaData.endpoint}?auth={value}`. If there's no endpoint, use `wss://webskt.alarm.com:8443`.
 
-Check that endpoint before appending the token to it. It is chosen by the server and the token is a live credential, so an unvalidated value lets one field in one response decide where a credential for a security system is sent, and a `ws://` value would send it in clear text. Require `wss:` on an `alarm.com` host and fall back to the default otherwise.
+Check that endpoint before you add the token to it. The server chooses the endpoint, and the token is a live credential. Without a check, one field in one response decides where a credential for a security system is sent, and a `ws://` value would send it in clear text. Only accept `wss:` on an `alarm.com` host, and use the default for anything else.
 
 ### The token expires in about five minutes
 
-**Inferred from observed behaviour, not documented by Alarm.com.** A connection established with a token stops receiving frames roughly five minutes after the token was issued, and the socket is not always closed when that happens — so a client that waits for a close event can sit on a silently dead connection while HomeKit shows stale state and nothing anywhere reports an error.
+**Inferred from what the stream did, not documented by Alarm.com.** A connection stops receiving frames roughly five minutes after its token was issued, and the socket isn't always closed when that happens. So a client that waits for a close event can stay on a dead connection without noticing, while HomeKit shows old states and nothing reports an error.
 
-The plugin therefore fetches a fresh token and re-establishes the connection every ~3.5 minutes rather than waiting to be disconnected, with *subtractive* jitter so the refresh always lands before the expiry rather than sometimes after it. The cutover is **make-before-break**: the live socket stays up until the new handshake completes, and a hung upgrade abandons only the candidate and retries quietly. Disposing the live socket before the handshake used to turn a routine refresh into a real outage whenever Alarm.com was slow to accept the upgrade. Failed refreshes are retried with growing waits, and once the live socket's token is five minutes old, the socket is treated as dropped, because by then it receives nothing. Both the refresh and this expiry are timed from when the token arrived, which can be a few seconds before the socket opened.
+So the plugin doesn't wait to be disconnected. It gets a fresh token and connects again every ~3.5 minutes. The random part is *subtracted* from that time, so the refresh always comes before the token expires, and never after.
 
-A refresh can also meet a live socket that is closing: Alarm.com has closed it, and its close event has not come yet. `ws` always sends that event: in most cases at once, and otherwise when its 30-second close timer runs out. That event reports the drop and starts the reconnect. So a refresh that starts then, or whose new socket fails then, leaves the closing socket alone and reports nothing itself. Closing it from the refresh removed the event's listener, so the drop was never logged and the next socket was logged as a routine refresh. If the refresh's new socket opens before the close event comes, it takes over as on any refresh, and no drop is reported: push was off only from Alarm.com's close until the new socket opened.
+**The new connection opens before the old one closes.** The live socket stays up until the new handshake is complete. If the new connection hangs, the plugin only gives up on that one and quietly tries again. The plugin used to close the live socket before the handshake, and then a routine refresh became a real outage whenever Alarm.com was slow to accept the upgrade.
+
+Failed refreshes are tried again with growing waits. Once the live socket's token is five minutes old, the plugin treats the socket as dropped, because by then it receives nothing. The refresh and this expiry are both timed from when the token arrived, which can be a few seconds before the socket opened.
+
+A refresh can also find that the live socket is closing: Alarm.com has closed it, but its close event hasn't come yet. `ws` always sends that event, in most cases at once, and otherwise when its 30-second close timer runs out. The event reports the drop and starts the reconnect.
+
+So if a refresh starts at that moment, or its new socket fails at that moment, it leaves the closing socket alone and reports nothing itself. In an earlier version, the refresh closed that socket, which also removed the listener for the event. Then the drop was never logged, and the next socket was logged as a routine refresh. If the refresh's new socket opens before the close event comes, it takes over as in any refresh, and no drop is reported: push was only off from the moment Alarm.com closed the old socket until the new one opened.
 
 ### Do not encode the token
 
-**Verified, and it fails in a way that points at the wrong cause.**
+**Verified, and the way it fails points at the wrong cause.**
 
-The token must be appended to the query string **raw**. It looks like an opaque 600-character blob, so percent-encoding it is the obvious defensive move, and it is wrong: the value arrives already percent-escaped and contains structural `&` and `=` characters. In other words it is itself a query fragment that expands into several parameters, not a single value.
+Add the token to the query string **raw**. It looks like one opaque value of 600 characters, so percent-encoding it seems like the safe thing to do, but it's wrong. The value arrives already percent-escaped, and it has `&` and `=` characters in it that mean something. In other words, it's a piece of a query string that stands for several parameters, not a single value.
 
-Encoding it turns those separators into literals and Alarm.com refuses the upgrade with `401`. Confirmed head to head:
+If you encode it, those separators become ordinary characters, and Alarm.com refuses the upgrade with `401`. All four combinations were tested against each other:
 
 | Client                    | Token           | Result       |
 | ------------------------- | --------------- | ------------ |
@@ -227,9 +248,9 @@ Encoding it turns those separators into literals and Alarm.com refuses the upgra
 | Node built-in `WebSocket` | raw             | **Connects** |
 | Node built-in `WebSocket` | percent-encoded | Refused      |
 
-The choice of WebSocket client makes no difference; only the encoding does. `scripts/diagnose-stream.mjs` reruns this matrix if the stream ever stops connecting.
+Which WebSocket client you use makes no difference. Only the encoding does. If the stream ever stops connecting, `scripts/diagnose-stream.mjs` runs these four tests again.
 
-A related trap: a failed upgrade surfaces only through the `unexpected-response` event on the `ws` package. Node's built-in client discards the HTTP status entirely, so debug this with `ws` if you want to know *why* you were refused rather than merely that you were.
+There's a related trap. With the `ws` package, a failed upgrade only shows up in the `unexpected-response` event. Node's built-in client throws the HTTP status away completely. So debug this with `ws` if you want to know *why* you were refused, and not only that you were.
 
 **Verified.** Frames look like this:
 
@@ -246,9 +267,9 @@ A related trap: a failed upgrade surfaces only through the `unexpected-response`
 }
 ```
 
-Join `UnitId` and `DeviceId` with a hyphen to get the device resource ID.
+Join `UnitId` and `DeviceId` with a hyphen to get the resource ID of the device.
 
-`EventType` is a large, undocumented enumeration running to several hundred values. These are the ones observed on live hardware:
+`EventType` is a long, undocumented list of several hundred values. These are the ones that were observed on live hardware:
 
 | `EventType` | Meaning                     | How it was established                                    |
 | ----------- | --------------------------- | --------------------------------------------------------- |
@@ -261,49 +282,56 @@ Join `UnitId` and `DeviceId` with a hyphen to get the device resource ID.
 | `55`        | A user signed in            | Fires on the plugin's own logins; carries no device state |
 | `100`       | Contact opened *and* closed | Opening a door and shutting it produces one `100`         |
 
-**Verified.** `100` is an opened-and-closed event, not an "opened" one.
+**Verified.** `100` means opened and closed, not "opened".
 
 ### `DeviceType` on a frame cannot be trusted
 
-**Verified, and this one bites.** During an arm/disarm capture, *every* frame arrived with `DeviceType: -1`, including frames from contact sensors whose type the API reports as `1`. An earlier verify run had shown `DeviceType: 1` on door frames, so the field is populated sometimes and not others.
+**Verified, and this one causes trouble.** While an arm and a disarm were being recorded, *every* frame arrived with `DeviceType: -1`, even frames from contact sensors that the API reports as type `1`. In an earlier verify run, door frames had `DeviceType: 1`, so the field is filled in sometimes and not at other times.
 
-Anything deciding what a device is must resolve the type from discovery and ignore the frame's claim. Gating on it is not merely unreliable, it fails silently: the code still runs, finds no match, and quietly skips work it should have done.
+Code that has to know what a device is must take the type from discovery and ignore what the frame says. If you rely on the frame, you don't only get wrong answers, you get no warning either: the code still runs, finds no match, and quietly skips work that it should have done.
 
-**A frame is primarily a hint naming a device.** The plugin re-reads that device's actual state rather than trusting the event to describe it, because getting one of several hundred undocumented codes wrong in a security integration is not an acceptable failure mode, and the cost of the extra read is one paced request.
+**A frame is mainly a hint that names a device.** The plugin reads that device again and doesn't trust the event to describe its state. With several hundred undocumented codes, it would be easy to get one wrong, and that isn't acceptable in a security integration. The extra read costs one paced request.
 
 ### Arming timing
 
-**Verified.** On an arm-stay driven from the mobile app, the partition's push event arrived roughly six seconds before polling first saw `state` change, and both `state` and `desiredState` moved together to `2` — no transitional period where the two disagreed was ever observed, across both the arm and the disarm.
+**Verified.** On an arm-stay from the mobile app, the partition's push event arrived roughly six seconds before polling first saw `state` change. `state` and `desiredState` both moved to `2` at the same time. No period where the two disagreed was ever observed, in the arm or in the disarm.
 
-`deviceIcon` also changes with the state (`184` disarmed, `185` armed stay). It is cosmetic and the plugin ignores it, but it shows up in attribute diffs.
+`deviceIcon` changes with the state too (`184` disarmed, `185` armed stay). It only changes the picture, and the plugin ignores it, but you'll see it when you compare attributes.
 
-Two open windows were bypassed as part of the arm. Each emitted a `13` on arming and a `35` on disarm, and neither changed its own `state` or `openClosedStatus` throughout. Bypass is therefore invisible in the sensor attributes the plugin maps, so a bypassed open window continues to report open in HomeKit, which is the truthful answer.
+Two open windows were bypassed as part of the arm. Each one sent a `13` on arming and a `35` on the disarm, and neither changed its own `state` or `openClosedStatus` at any time. So you can't see a bypass in the sensor attributes that the plugin uses, and a bypassed open window is still shown as open in HomeKit, which is the truth.
 
-That pair of events is also the only reliable signal that a bypass happened, given `hasOpenBypassableSensors` cannot be trusted (see [Commands](#commands)).
+Those two events are also the only reliable sign that a bypass happened, because `hasOpenBypassableSensors` can't be trusted (see [Commands](#commands)).
 
-**Not verified.** Sensors also carry an `isBypassed` flag, and whether it changed during that arm was not recorded. The plugin uses it only to skip refusing an arm over a contact the flag marks as bypassed. It never hides a contact from the bypass warning.
+**Not verified.** Sensors also have an `isBypassed` flag, and nobody recorded whether it changed during that arm. The plugin only uses it to not refuse an arm over a contact that the flag marks as bypassed. It never leaves a contact out of the bypass warning because of it.
 
 ### The transient-state problem, and the narrow exception
 
-**Verified.** Hint-and-re-read alone has a real cost, found by testing rather than reasoning.
+**Verified.** Treating every frame as a hint and reading the device again has a real cost, which only showed up in testing.
 
-When a door is opened and closed quickly, Alarm.com sends one `100` frame. The re-read lands roughly one to two seconds later — after the debounce window and request pacing — by which time the door reports `Closed`. The open state would never reach HomeKit, so an automation triggered by that door opening would never fire. This was observed live on two separate doors.
+When someone opens and closes a door quickly, Alarm.com sends one `100` frame. The plugin's read comes roughly one to two seconds later, because it groups events for a moment and spaces out its requests. By then, the door reports `Closed`. HomeKit would never see it open, so an automation that starts when that door opens would never run. This was observed live on two separate doors.
 
-Three contact events are therefore decoded and published immediately, ahead of the confirming read: `0`, `15`, and `100`. This is deliberately the narrowest exception that solves the problem:
+So the plugin decodes three contact events and publishes them at once, before the read that confirms them: `0`, `15`, and `100`. This is the narrowest exception that solves the problem, and that's on purpose:
 
-- It applies only to devices discovery identified as contact sensors, never to a type claimed by the frame. The same numeric codes are not assumed to mean the same thing elsewhere, so a `100` from a motion sensor is still treated as an opaque hint.
-- The re-reads still run. If Alarm.com still disagrees a minute after the event, its reading wins, so a wrong guess cannot persist. That is what makes the exception acceptable at all.
-- A frame whose own `openClosedStatusWord` contradicts its type is not decoded.
-- Every other event type is unchanged and takes the re-read-only path.
+- It only applies to devices that discovery identified as contact sensors, and never to a type that the frame claims. The plugin doesn't assume that the same codes mean the same thing on other devices, so a `100` from a motion sensor is still only a hint.
+- The reads still happen. If Alarm.com still disagrees a minute after the event, its reading wins, so a wrong guess can't last. That's what makes the exception acceptable at all.
+- If a frame's own `openClosedStatusWord` contradicts its type, the plugin doesn't decode it.
+- Nothing changes for any other event type. The plugin only reads the device again.
 
-Sustained changes never depended on this: a door left open reports `Open` on the re-read regardless.
+Changes that last never needed this. If a door is left open, the read says `Open` anyway.
 
 ### The API lags the event stream
 
-**Verified.** A contact's close arrived as a push frame at once, but the API still read the contact as open one second later and seven seconds later, and read it as closed within about a minute. A second test showed the same pattern. The re-read straight after a frame can therefore report the state from before the event.
+**Verified.** When a contact closed, the push frame arrived at once, but the API still read the contact as open one second later and seven seconds later. It read it as closed within about a minute. A second test showed the same thing. So the read right after a frame can still report the state from before the event.
 
-So a pushed contact state is not undone by a read that disagrees with it for up to a minute. The plugin reads the contact again about 2, 5, 10, 20, 40 and 60 seconds after the event, and stops as soon as a read agrees. The read sent as the minute ends decides: if it still disagrees, it wins and the plugin logs a warning. If that read never arrives or is slow, the latest read is shown 15 seconds later instead. A later frame for that contact that cannot be decoded ends the wait at once, so the next read decides. Letting the first read win showed a door that had just shut as open until the next poll.
+That's why, for up to a minute, a read that disagrees doesn't undo a contact state that was pushed:
 
-A bypass frame (`13` or `35`) changes no state, so it neither ends the wait nor restarts the reads. They stay timed from the push, so the read sent as the minute ends still decides. Ending the wait let an arm-stay that bypassed a just-opened window show the window as closed until the next poll.
+- The plugin reads the contact again about 2, 5, 10, 20, 40 and 60 seconds after the event, and stops as soon as a read agrees.
+- The read that's sent as the minute ends decides. If it still disagrees, it wins, and the plugin logs a warning.
+- If that read never arrives or is slow, the plugin shows the latest read 15 seconds later instead.
+- If a later frame for that contact can't be decoded, the wait ends at once, and the next read decides.
 
-`QstringForExtraData` can contain account detail and is never logged raw.
+An earlier version let the first read win, and then a door that had just shut was shown as open until the next poll.
+
+A bypass frame (`13` or `35`) changes no state, so it doesn't end the wait and doesn't start the reads again. They're still timed from the push, so the read that's sent as the minute ends still decides. In an earlier version, a bypass frame did end the wait. Then, if an arm-stay bypassed a window that had just been opened, the window was shown as closed until the next poll.
+
+`QstringForExtraData` can have account details in it, so the plugin never logs it raw.
