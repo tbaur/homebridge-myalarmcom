@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Rehearse the accessory probe's waiting helpers against a fake panel.
+ * Rehearse the accessory probe against a fake panel.
  *
  * These helpers decide when a live run has finished, and getting them wrong is
  * expensive in a way ordinary bugs are not: it costs somebody an arm/disarm
@@ -14,15 +14,20 @@
  * with a different one in between. Run this before any live probe change:
  *
  *   node scripts/rehearse-probe.mjs
+ *
+ * The disarm at the end has its own tests, in tests/unit/scripts/panel-guard.test.ts.
  */
 import { stdout } from 'node:process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+import { HAPStatus } from '@homebridge/hap-nodejs'
+
 import {
-  coordinateCleanup,
-  readUntilSettled,
+  acceptedLine,
+  mountAccessory,
   waitForLogLine,
   waitForPanelToSettle,
+  writeTarget,
 } from './probe-accessory.mjs'
 
 const DISARMED = 1
@@ -35,37 +40,6 @@ function check(name, isOk, detail) {
   if (!isOk) {
     failureCount++
   }
-}
-
-/** A panel that arms, then disarms, ending where it began. */
-async function rehearseSettlingThroughAnArm() {
-  const startedAt = Date.now()
-  const stateAt = (ms) => (ms < 2_000 ? DISARMED : ms < 8_000 ? ARMED_AWAY : DISARMED)
-  const client = {
-    getPartitions: async () => [{ attributes: { state: stateAt(Date.now() - startedAt) } }],
-  }
-
-  const settled = await readUntilSettled(client, 'x', { quietMs: 4_000, timeoutMs: 30_000 })
-  const elapsedMs = Date.now() - startedAt
-
-  // Both halves matter. The right answer returned too early is the failure
-  // that shipped, because the state it reports is correct by coincidence.
-  check(
-    'readUntilSettled waits through an arm rather than answering from the start',
-    settled === DISARMED && elapsedMs > 10_000,
-    `state=${settled} after ${(elapsedMs / 1000).toFixed(1)}s`,
-  )
-}
-
-/** A panel that never stops moving must time out, not invent an answer. */
-async function rehearseGivingUp() {
-  const startedAt = Date.now()
-  let reading = 0
-  const client = { getPartitions: async () => [{ attributes: { state: reading++ % 2 } }] }
-
-  await readUntilSettled(client, 'x', { quietMs: 4_000, timeoutMs: 12_000 })
-
-  check('readUntilSettled gives up on a panel that keeps moving', Date.now() - startedAt >= 12_000)
 }
 
 /** Quiet, not a value, is what tells the watcher a scenario has finished. */
@@ -93,9 +67,9 @@ async function rehearseWaitingForQuiet() {
 async function rehearseLogWaiting() {
   const log = { entries: [] }
   const startedAt = Date.now()
-  setTimeout(() => log.entries.push({ text: 'Home: Disarmed, accepted in 27.4s' }), 3_000)
+  setTimeout(() => log.entries.push({ text: 'Home: Disarmed (HomeKit | 27.4s, accepted)' }), 3_000)
 
-  const isFound = await waitForLogLine(log, 'Disarmed, accepted in', 20_000)
+  const isFound = await waitForLogLine(log, acceptedLine('Disarmed'), 20_000)
   check('waitForLogLine waits for the line', isFound && Date.now() - startedAt >= 3_000)
 
   const isMissing = await waitForLogLine({ entries: [] }, 'never appears', 3_000)
@@ -103,58 +77,63 @@ async function rehearseLogWaiting() {
 }
 
 /**
- * An interrupt, a crash and the normal exit all want the panel put back, and
- * they can arrive together. Starting a second disarm, or exiting through the
- * first, both end with an armed panel.
+ * The compiled accessory still decides and logs what the probe expects.
+ *
+ * The probe stands in for the platform, and nothing checks that the two still
+ * match. When they drifted apart, --refusal could have armed a real panel.
  */
-async function rehearseCleanupCoordination() {
-  let slot = null
-  const readSlot = () => slot
-  const writeSlot = (value) => { slot = value }
+async function rehearseArmingDecisions() {
+  const STAY_ARM = 0
+  const DISARM = 3
+  const BYPASS_SENSORS = 0
 
-  let runCount = 0
-  let isNeeded = true
-  const runCleanup = async () => {
-    runCount++
-    await sleep(300)
-    isNeeded = false
+  const mount = (isBypassAllowed) => {
+    const mounted = mountAccessory({
+      client: { commandPartition: () => Promise.resolve(undefined) },
+      partitionId: 'x',
+      displayName: 'Home',
+      isBypassAllowed,
+      openContacts: [{ name: 'Door', isBypassed: false, isDisputed: false }],
+      panel: { arm: (send) => send() },
+    })
+    mounted.accessory.update({
+      id: 'x',
+      attributes: {
+        state: DISARMED,
+        desiredState: DISARMED,
+        hasPermissionToChangeState: true,
+        extendedArmingOptions: { ArmedStay: [BYPASS_SENSORS] },
+      },
+    })
+    return mounted
   }
+  const hasLine = ({ log }, label) => log.entries.some((entry) => entry.text.includes(acceptedLine(label)))
 
-  const call = () => coordinateCleanup(readSlot, writeSlot, () => isNeeded, runCleanup)
+  const strict = mount(false)
+  const refusal = await writeTarget(strict.service, STAY_ARM)
+  check(
+    'an open contact stops the arm, and nothing is sent',
+    refusal.hapStatus === HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE && strict.sent.length === 0,
+    `status=${refusal.hapStatus}`,
+  )
 
-  // Three arrivals at once: the disarm must run once and all three must wait
-  // for it, so nobody calls process.exit while it is still going.
-  await Promise.all([call(), call(), call()])
-  check('concurrent callers join one cleanup', runCount === 1, `ran ${runCount}x`)
+  const bypassing = mount(true)
+  await writeTarget(bypassing.service, STAY_ARM)
+  check(
+    'with bypass on it arms, sends forceBypass and logs it',
+    bypassing.sent.length === 1 && bypassing.sent[0].options?.forceBypass === true && hasLine(bypassing, 'Armed Stay'),
+  )
 
-  // Nothing armed, nothing to do.
-  await call()
-  check('cleanup is skipped when nothing is armed', runCount === 1)
-
-  // A later scenario arms again, so the slot must have been freed.
-  isNeeded = true
-  await call()
-  check('the slot frees for the next armed scenario', runCount === 2, `ran ${runCount}x`)
-
-  // A failing cleanup must not wedge the slot shut forever.
-  isNeeded = true
-  slot = null
-  let hasRejected = false
-  const failing = coordinateCleanup(readSlot, writeSlot, () => true, async () => {
-    throw new Error('disarm failed')
-  })
-  await failing.catch(() => { hasRejected = true })
-  check('a failed cleanup rejects and frees the slot', hasRejected && slot === null)
+  await writeTarget(bypassing.service, DISARM)
+  check('a disarm is sent and logged', bypassing.sent.length === 2 && hasLine(bypassing, 'Disarmed'))
 }
 
-stdout.write('\nRehearsing the probe\'s waiting helpers against a fake panel.\n')
-stdout.write('Takes about a minute; no account and no panel involved.\n\n')
+stdout.write('\nRehearsing the probe against a fake panel.\n')
+stdout.write('Takes about twenty seconds; no account and no panel involved.\n\n')
 
-await rehearseSettlingThroughAnArm()
-await rehearseGivingUp()
+await rehearseArmingDecisions()
 await rehearseWaitingForQuiet()
 await rehearseLogWaiting()
-await rehearseCleanupCoordination()
 
 stdout.write(failureCount === 0
   ? '\nAll rehearsals passed. A live run will measure to its end.\n'

@@ -36,14 +36,15 @@
  */
 
 import { createRequire } from 'node:module'
-import { stdout } from 'node:process'
+import { stderr, stdout } from 'node:process'
 import { join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
-import { Characteristic, HapStatusError, Perms, Service, uuid } from '@homebridge/hap-nodejs'
+import { Characteristic, HAPStatus, HapStatusError, Perms, Service, uuid } from '@homebridge/hap-nodejs'
 
 import { handleHelp, hasFlag, readNumericFlag } from './lib/cli.mjs'
+import panelGuard from './lib/panel-guard.cjs'
 import { createTerminalLogger, DIST_DIR, requireBuild } from './lib/plugin-logger.mjs'
 import { confirmPhrase, resolveCredentials } from './lib/prompt.mjs'
 import { redactReport } from './lib/scrub.mjs'
@@ -76,13 +77,9 @@ asks for typed confirmation, and a disarm is always attempted on the way out.
 
 const isEntryPoint = process.argv[1] === fileURLToPath(import.meta.url)
 
-// Only when this is the thing being run. Importing the file to rehearse its
-// pure helpers must not demand a fresh build of compiled code those helpers
-// never touch — the staleness check exists to stop a *live* run testing
-// yesterday's plugin.
-if (isEntryPoint) {
-  requireBuild()
-}
+// Also for the rehearsal, which imports this file. Both run the compiled
+// plugin, and neither may test yesterday's.
+requireBuild()
 
 const require = createRequire(import.meta.url)
 const { SessionManager } = require(join(DIST_DIR, 'api/session-manager.js'))
@@ -160,7 +157,7 @@ function createRecordingLog() {
  * platform applies the same single-partition condition, which is mirrored here.
  */
 function mountAccessory({
-  client, partitionId, displayName, isBypassAllowed, openContacts, disarmAfter,
+  client, partitionId, displayName, isBypassAllowed, openContacts, panel,
 }) {
   const log = createRecordingLog()
   const accessory = new FakePlatformAccessory(displayName, uuid.generate(`probe-${partitionId}`))
@@ -173,19 +170,17 @@ function mountAccessory({
   const platform = {
     Service,
     Characteristic,
-    api: { hap: { uuid, Perms: PERMS, HapStatusError } },
+    api: { hap: { uuid, Perms: PERMS, HAPStatus, HapStatusError } },
     // The genuine client, so a command really leaves for Alarm.com.
     client: {
       commandPartition: (id, action, options) => {
         sent.push({ id, action, options, atMs: Date.now() })
-        // Armed here, at the one place a command really leaves, rather than at
-        // each call site. Set per scenario it was missing from --refusal, whose
-        // whole point is that nothing should be sent — so the one run whose
-        // failure mode is an unexpected arm was the one run with no cleanup.
-        if (disarmAfter) {
-          disarmAfter.armed = true
-        }
-        return client.commandPartition(id, action, options)
+        const send = () => client.commandPartition(id, action, options)
+        // Guarded here, at the one place a command really leaves, rather than
+        // at each call site. Set per scenario it was missing from --refusal,
+        // whose whole point is that nothing should be sent — so the one run
+        // whose failure mode is an unexpected arm was the one with no cleanup.
+        return action === 'disarm' ? send() : panel.arm(send)
       },
     },
     // Timestamped, because "a refresh happened" is trivially true after any
@@ -193,6 +188,9 @@ function mountAccessory({
     // particular outcome landed.
     requestDeviceRefresh: (id) => refreshes.push({ id, atMs: Date.now() }),
     recordCommand: () => { commandCount += 1 },
+    // Without this the accessory is display-only and refuses every arm, so no
+    // scenario would reach the decision that it's meant to test.
+    isHomeKitArmingAllowed: true,
     isSensorBypassAllowed: isBypassAllowed,
     listOpenContacts: () => openContacts,
   }
@@ -210,73 +208,6 @@ function mountAccessory({
 /** Ask HomeKit's question the way HomeKit asks it. */
 function targetCharacteristic(service) {
   return service.getCharacteristic(Characteristic.SecuritySystemTargetState)
-}
-
-/**
- * Sample the partition for as long as a scenario runs.
- *
- * One reading at the end is not enough, and reporting it as though it were is
- * how this probe drew a wrong conclusion: a panel found disarmed afterwards
- * may never have armed, may have armed and been reverted, or may have started
- * an exit delay that the second command cancelled. Those are three different
- * findings and the end state is identical in all three.
- *
- * `desiredState` is sampled alongside `state` because it is what separates
- * them. A panel counting down an exit delay still reports `state` 1 while
- * `desiredState` has already moved to the mode it is heading for.
- */
-/**
- * Run a cleanup at most once at a time, letting later callers join the one
- * already running.
- *
- * Separated out because it is the part that decides whether a panel gets put
- * back. Interrupts, crashes and the normal end of a run can all arrive while a
- * disarm is already going; each must wait for it rather than start a second or
- * exit through it. Once it settles the slot is freed, because every armed
- * scenario needs its own.
- *
- * @returns The cleanup in progress, or a resolved promise when none is needed.
- */
-function coordinateCleanup(readSlot, writeSlot, isNeeded, runCleanup) {
-  const running = readSlot()
-  if (running !== null && running !== undefined) {
-    return running
-  }
-  if (!isNeeded()) {
-    return Promise.resolve()
-  }
-
-  const started = runCleanup().finally(() => writeSlot(null))
-  writeSlot(started)
-  return started
-}
-
-/**
- * Poll the partition until its state stops changing, and return that state.
- *
- * @returns The settled state, or the last one seen if it never went quiet.
- */
-async function readUntilSettled(client, partitionId, { quietMs = 12_000, timeoutMs = 90_000 } = {}) {
-  const deadline = Date.now() + timeoutMs
-  let state
-  let lastChangeAt = Date.now()
-
-  while (Date.now() < deadline) {
-    try {
-      const [resource] = await client.getPartitions([partitionId])
-      const current = resource?.attributes?.state
-      if (current !== state) {
-        state = current
-        lastChangeAt = Date.now()
-      } else if (Date.now() - lastChangeAt >= quietMs) {
-        return state
-      }
-    } catch {
-      // One failed read is not a reason to stop confirming a security panel.
-    }
-    await sleep(3_000)
-  }
-  return state
 }
 
 /**
@@ -323,6 +254,19 @@ async function waitForPanelToSettle(watcher, { quietMs = 15_000, timeoutMs = 150
   return false
 }
 
+/**
+ * Sample the partition for as long as a scenario runs.
+ *
+ * One reading at the end is not enough, and reporting it as though it were is
+ * how this probe drew a wrong conclusion: a panel found disarmed afterwards
+ * may never have armed, may have armed and been reverted, or may have started
+ * an exit delay that the second command cancelled. Those are three different
+ * findings and the end state is identical in all three.
+ *
+ * `desiredState` is sampled alongside `state` because it is what separates
+ * them. A panel counting down an exit delay still reports `state` 1 while
+ * `desiredState` has already moved to the mode it is heading for.
+ */
 function watchPartitionStates(client, partitionId, startedAt) {
   const samples = []
   let isStopped = false
@@ -335,7 +279,7 @@ function watchPartitionStates(client, partitionId, startedAt) {
         const signature = `${attributes.state}/${attributes.desiredState}/${attributes.hasActiveAlarm}`
         if (samples[samples.length - 1]?.signature !== signature) {
           samples.push({
-            atMs: Date.now() - startedAt,
+            atMs: Math.max(0, Date.now() - startedAt),
             signature,
             state: attributes.state,
             desiredState: attributes.desiredState,
@@ -350,6 +294,21 @@ function watchPartitionStates(client, partitionId, startedAt) {
   })()
 
   return { samples, stop: async () => { isStopped = true; await loop } }
+}
+
+/**
+ * Start the watcher, and wait until the next request can leave at once.
+ *
+ * The client spaces its requests out, so an arm sent right behind the first
+ * read would wait in line. Waiting here instead means that Ctrl-C right after
+ * the confirmation still cancels the arm.
+ */
+async function startWatching(client, partitionId) {
+  const leadMs = 2_000
+  const startedAt = Date.now() + leadMs
+  const watcher = watchPartitionStates(client, partitionId, startedAt)
+  await sleep(leadMs)
+  return { watcher, startedAt }
 }
 
 /** Print what the panel actually did, next to what the accessory said. */
@@ -368,6 +327,9 @@ function reportStateTimeline(samples) {
   }
 }
 
+/** How the accessory's log line starts when Alarm.com took a command. */
+const acceptedLine = (label) => `: ${label} (HomeKit | `
+
 /**
  * Perform a HomeKit write, recording how long it took and how it ended.
  *
@@ -383,7 +345,8 @@ async function writeTarget(service, value) {
     return {
       accepted: false,
       elapsedMs: Date.now() - startedAt,
-      hapStatus: error?.hapStatus ?? error?.status ?? null,
+      // hap-nodejs rejects with the bare status number.
+      hapStatus: typeof error === 'number' ? error : error?.hapStatus ?? null,
       message: error instanceof Error ? error.message : String(error),
     }
   }
@@ -455,15 +418,16 @@ function probeNightDisplay(partition) {
  * Confirmation is still required even though a correct run sends nothing,
  * because an incorrect one sends an arm.
  */
-async function probeRefusal({ client, partition, openContacts, disarmAfter }) {
+async function probeRefusal({ client, partition, openContacts, panel }) {
   stdout.write('\n── Refusal: bypass off, a contact open ──\n')
-  stdout.write(`  open contacts   ${openContacts.join(', ')}\n`)
+  stdout.write(`  open contacts   ${namesOf(openContacts)}\n`)
   stdout.write('  expected        refusal in about a second, nothing sent to the panel\n')
   stdout.write('  if it is wrong  an arm command goes out and your panel arms\n')
 
   if (!await confirmPhrase('Run it? A correct run sends nothing to the panel.', 'refuse')) {
     return { isPass: null, detail: { skipped: true } }
   }
+  await assertAtRest(client, partition.id)
 
   const mounted = mountAccessory({
     client,
@@ -471,7 +435,7 @@ async function probeRefusal({ client, partition, openContacts, disarmAfter }) {
     displayName: partition.attributes.description ?? partition.id,
     isBypassAllowed: false,
     openContacts,
-    disarmAfter,
+    panel,
   })
   mounted.accessory.update(partition)
 
@@ -479,7 +443,8 @@ async function probeRefusal({ client, partition, openContacts, disarmAfter }) {
   const result = await writeTarget(mounted.service, HomeKitSecurityTarget.STAY_ARM)
   reportLog(mounted.log, startedAt)
 
-  const wasRefused = !result.accepted
+  // Any other status is a different failure, such as a read-only account.
+  const wasRefused = result.hapStatus === HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE
   const wasFast = result.elapsedMs < 5_000
   const sentNothing = mounted.sent.length === 0
 
@@ -505,15 +470,16 @@ async function probeRefusal({ client, partition, openContacts, disarmAfter }) {
  * sixty-second hang, so this checks both that the flag went out and that the
  * refusal stayed out of the way.
  */
-async function probeBypass({ client, partition, openContacts, disarmAfter }) {
+async function probeBypass({ client, partition, openContacts, panel }) {
   stdout.write('\n── Bypass: bypass on, a contact open ──\n')
-  stdout.write(`  open contacts   ${openContacts.join(', ')}\n`)
+  stdout.write(`  open contacts   ${namesOf(openContacts)}\n`)
   stdout.write('  expected        forceBypass sent, panel arms, one confirmation line\n')
   stdout.write('  This really arms your panel. It is disarmed again afterwards.\n')
 
   if (!await confirmPhrase('Arm the panel now?', 'armStay')) {
     return { isPass: null, detail: { skipped: true } }
   }
+  await assertAtRest(client, partition.id)
 
   const mounted = mountAccessory({
     client,
@@ -521,13 +487,11 @@ async function probeBypass({ client, partition, openContacts, disarmAfter }) {
     displayName: partition.attributes.description ?? partition.id,
     isBypassAllowed: true,
     openContacts,
-    disarmAfter,
+    panel,
   })
   mounted.accessory.update(partition)
 
-  const startedAt = Date.now()
-  const watcher = watchPartitionStates(client, partition.id, startedAt)
-  disarmAfter.armed = true
+  const { watcher, startedAt } = await startWatching(client, partition.id)
   const result = await writeTarget(mounted.service, HomeKitSecurityTarget.STAY_ARM)
 
   // The write returns at the HAP deadline while the command runs on. The
@@ -540,7 +504,7 @@ async function probeBypass({ client, partition, openContacts, disarmAfter }) {
 
   const sentBypass = mounted.sent[0]?.options?.forceBypass === true
   const errors = mounted.log.entries.filter((entry) => entry.level === 'error')
-  const confirmations = mounted.log.entries.filter((entry) => entry.text.includes('confirmed by the panel'))
+  const confirmations = mounted.log.entries.filter((entry) => entry.text.includes(acceptedLine('Armed Stay')))
 
   stdout.write(`\n  forceBypass sent  ${sentBypass}\n`)
   stdout.write(`  errors            ${errors.length}\n`)
@@ -564,7 +528,7 @@ async function probeBypass({ client, partition, openContacts, disarmAfter }) {
  * the arm finishing would clear the pending disarm and log an error about a
  * request the user had already replaced.
  */
-async function probeSupersede({ client, partition, openContacts, waitSeconds, disarmAfter }) {
+async function probeSupersede({ client, partition, openContacts, waitSeconds, panel }) {
   stdout.write('\n── Supersede: disarm sent while the arm is still running ──\n')
   stdout.write(`  plan            arm away, wait ${waitSeconds}s, disarm\n`)
   stdout.write(`  HAP deadline    ${settings.PARTITION_COMMAND_DEADLINE_MS / 1000}s, so the arm is still in flight\n`)
@@ -574,6 +538,7 @@ async function probeSupersede({ client, partition, openContacts, waitSeconds, di
   if (!await confirmPhrase('Arm the panel now?', 'arm my house')) {
     return { isPass: null, detail: { skipped: true } }
   }
+  await assertAtRest(client, partition.id)
 
   const mounted = mountAccessory({
     client,
@@ -581,13 +546,11 @@ async function probeSupersede({ client, partition, openContacts, waitSeconds, di
     displayName: partition.attributes.description ?? partition.id,
     isBypassAllowed: true,
     openContacts,
-    disarmAfter,
+    panel,
   })
   mounted.accessory.update(partition)
 
-  const startedAt = Date.now()
-  const watcher = watchPartitionStates(client, partition.id, startedAt)
-  disarmAfter.armed = true
+  const { watcher, startedAt } = await startWatching(client, partition.id)
   await writeTarget(mounted.service, HomeKitSecurityTarget.AWAY_ARM)
   await sleep(waitSeconds * 1_000 - (Date.now() - startedAt))
   await writeTarget(mounted.service, HomeKitSecurityTarget.DISARM)
@@ -600,7 +563,7 @@ async function probeSupersede({ client, partition, openContacts, waitSeconds, di
   // happened at the moment the waiting line was printed.
   stdout.write('\n  waiting for both commands and the panel to finish (about a minute),\n')
   stdout.write('  then printing what happened, timed from the start\n')
-  const isDisarmReported = await waitForLogLine(mounted.log, 'Disarmed, accepted in', 150_000)
+  const isDisarmReported = await waitForLogLine(mounted.log, acceptedLine('Disarmed'), 150_000)
   const isQuiet = await waitForPanelToSettle(watcher, { quietMs: 15_000, timeoutMs: 90_000 })
   const isSettled = isDisarmReported && isQuiet
   await watcher.stop()
@@ -623,7 +586,7 @@ async function probeSupersede({ client, partition, openContacts, waitSeconds, di
   const errors = mounted.log.entries.filter((entry) => entry.level === 'error')
   const superseded = mounted.log.entries.filter((entry) => entry.text.includes('superseded'))
   const disarmConfirmed = mounted.log.entries.some(
-    (entry) => entry.text.includes('Disarmed, accepted in'),
+    (entry) => entry.text.includes(acceptedLine('Disarmed')),
   )
 
   stdout.write(`\n  errors             ${errors.length}\n`)
@@ -673,8 +636,8 @@ async function probeSupersede({ client, partition, openContacts, waitSeconds, di
   }
 }
 
-/** Names of contacts a live read says are open, matching the platform's rule. */
-function openContactNames(sensors, partitionCount) {
+/** Contacts that a live read says are open, in the form the platform gives the accessory. */
+function findOpenContacts(sensors, partitionCount) {
   // The real one gives up on multi-partition systems, because it cannot tell
   // which partition a sensor belongs to. Without this the stub hands over a
   // list the shipping plugin would never produce, and --refusal reports PASS
@@ -685,12 +648,37 @@ function openContactNames(sensors, partitionCount) {
   }
 
   return sensors
-    .filter((sensor) => {
-      const mapped = mappers.toHomeKitSensorState(sensor.attributes)
-      return mapped?.kind === 'contact' && mapped.isTriggered === true
-    })
-    .map((sensor) => String(sensor.attributes.description ?? `Sensor ${sensor.id}`))
-    .sort()
+    .map((sensor) => ({ sensor, mapped: mappers.toHomeKitSensorState(sensor.attributes) }))
+    .filter(({ mapped }) => mapped?.kind === 'contact' && mapped.isTriggered === true)
+    .map(({ sensor, mapped }) => ({
+      name: String(sensor.attributes.description ?? `Sensor ${sensor.id}`),
+      isBypassed: sensor.attributes.isBypassed === true,
+      isDisputed: mapped.isDisputed,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function namesOf(contacts) {
+  return contacts.map((contact) => contact.name).join(', ')
+}
+
+/** Whether the panel is disarmed and isn't on its way to another state. */
+function isAtRest({ state, desiredState }) {
+  return state === PartitionState.DISARMED && (desiredState ?? state) === PartitionState.DISARMED
+}
+
+/**
+ * Stop if somebody armed the panel while this script waited for an answer.
+ *
+ * The disarm at the end would undo that, and then report success.
+ */
+async function assertAtRest(client, partitionId) {
+  const [resource] = await client.getPartitions([partitionId])
+  const attributes = resource?.attributes ?? {}
+  if (!isAtRest(attributes)) {
+    throw new Error(`The panel isn't disarmed any more: state=${attributes.state} desired=${attributes.desiredState}. `
+      + 'Nothing was sent.')
+  }
 }
 
 /** Which scenarios this run should attempt. */
@@ -746,7 +734,7 @@ function reportDiscovery({ partition, partitionCount, openContacts }) {
   stdout.write(`  partition       ${partition.attributes.description} (${partition.id})\n`)
   stdout.write(`  state           ${partition.attributes.state}\n`)
   stdout.write(`  can command     ${partition.attributes.hasPermissionToChangeState}\n`)
-  stdout.write(`  open contacts   ${openContacts.length ? openContacts.join(', ') : '(none)'}\n`)
+  stdout.write(`  open contacts   ${namesOf(openContacts) || '(none)'}\n`)
 }
 
 async function main() {
@@ -760,7 +748,7 @@ async function main() {
   }
 
   const { client, partition, partitions, sensors, partitionCount } = await connect()
-  const openContacts = openContactNames(sensors, partitionCount)
+  const openContacts = findOpenContacts(sensors, partitionCount)
   reportDiscovery({ partition, partitionCount, openContacts })
 
   // Refuse to run against a panel somebody armed on purpose. The cleanup
@@ -770,10 +758,19 @@ async function main() {
   // deadline and --supersede fails for a reason that has nothing to do with
   // the code under test.
   const isArmingScenario = wantsRefusal || wantsBypass || wantsSupersede
-  if (isArmingScenario && partition.attributes.state !== PartitionState.DISARMED) {
-    stdout.write(`\n  The panel is in state ${partition.attributes.state}, not disarmed.\n`)
+  if (isArmingScenario && !isAtRest(partition.attributes)) {
+    stdout.write(`\n  The panel isn't disarmed: state=${partition.attributes.state}`)
+    stdout.write(` desired=${partition.attributes.desiredState}\n`)
     stdout.write('  Refusing to run: this would disarm a panel you armed deliberately.\n')
     return
+  }
+
+  // The accessory doesn't refuse over a contact that's already bypassed or whose
+  // readings disagree. With only those open it would arm, so --refusal can't run.
+  const canRefuse = openContacts.some((contact) => !contact.isBypassed && !contact.isDisputed)
+  if (wantsRefusal && openContacts.length > 0 && !canRefuse) {
+    stdout.write('\n  Skipping --refusal: every open contact is bypassed or unclear, so the\n')
+    stdout.write('  accessory would arm. Open another one.\n')
   }
 
   const needsOpenContact = wantsRefusal || wantsBypass
@@ -784,104 +781,42 @@ async function main() {
   }
 
   const results = {}
-  // Armed inside the commandPartition wrapper, so it is set the instant a
-  // command really leaves rather than wherever someone remembered to set it.
-  const disarmAfter = { armed: false }
-  // Holds the disarm while it runs, so anything else wanting the panel put
-  // back joins it instead of starting a second one or, worse, exiting through
-  // it. Cleared when it settles, because each armed scenario needs its own.
-  let cleanupInFlight = null
-
-  /**
-   * Return the panel to disarmed, and confirm it rather than assume it.
-   *
-   * The flag is cleared only once a read agrees, because clearing it up front
-   * meant a single transient failure permanently disabled both this and the
-   * interrupt handler, leaving a printed sentence as the only safeguard on a
-   * live security panel.
-   */
-  const runCleanup = async () => {
-    stdout.write('\n── Putting it back ──\n')
-
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await client.commandPartition(partition.id, 'disarm', { nightArming: false, forceBypass: false })
-      } catch (error) {
-        stdout.write(`  disarm attempt ${attempt} failed: ${error instanceof Error ? error.message : String(error)}\n`)
-      }
-
-      // Read until it stops moving, not once. A single read lands inside the
-      // several seconds the panel takes to act, so it returns the state from
-      // before the command — which is how a run once reported a disarmed
-      // panel and then armed itself after the script had exited.
-      const state = await readUntilSettled(client, partition.id)
-      stdout.write(`  state after attempt ${attempt}: ${state}\n`)
-
-      if (state === PartitionState.DISARMED) {
-        disarmAfter.armed = false
-        return
-      }
-    }
-
-    stdout.write('\n  COULD NOT DISARM. THE PANEL MAY STILL BE ARMED.\n')
-    stdout.write('  Disarm at the keypad or in the Alarm.com app now.\n')
-  }
-
-  const putItBack = () => coordinateCleanup(
-    () => cleanupInFlight,
-    (promise) => { cleanupInFlight = promise },
-    () => disarmAfter.armed,
-    runCleanup,
-  )
-
-  /**
-   * Leave, but not before the panel is back where it was found.
-   *
-   * Every one of these paths ends the process, and the default behaviour for
-   * all of them is to end it at once. This script can be holding a panel in an
-   * armed state when they fire, so each has to go through the disarm first. A
-   * second interrupt joins the disarm already running rather than exiting
-   * through it.
-   */
-  const leaveSafely = (reason, code) => {
-    stdout.write(`\n  ${reason}\n`)
-    putItBack()
-      .catch(() => stdout.write('\n  CLEANUP FAILED. Check the panel.\n'))
-      .finally(() => process.exit(code))
-  }
-
-  process.on('SIGINT', () => leaveSafely('Interrupted; disarming before exit.', 130))
-  process.on('SIGTERM', () => leaveSafely('Terminated; disarming before exit.', 143))
-  // Node's default for either of these is to terminate immediately, which
-  // would skip the disarm entirely and leave the panel armed with nothing
-  // running to put it back.
-  process.on('unhandledRejection', (reason) => {
-    leaveSafely(`Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`, 1)
-  })
-  process.on('uncaughtException', (error) => {
-    leaveSafely(`Uncaught exception: ${error.message}`, 1)
+  // Disarms after each scenario that sent an arm, and also after an error or a
+  // Ctrl-C. See panel-guard.cjs.
+  const panel = panelGuard.guardEachArm({
+    sendDisarm: () => client.commandPartition(partition.id, 'disarm', { nightArming: false, forceBypass: false }),
+    readState: () => panelGuard.readSettledState({
+      read: async () => (await client.getPartitions([partition.id]))[0]?.attributes,
+    }),
+    disarmedState: PartitionState.DISARMED,
+    isArmAccepted: (resource) => resource !== undefined,
+    armLandsWithinMs: settings.PARTITION_TARGET_SETTLE_MS,
+    // Not stdout, which is gone after a Ctrl-C when it was piped into tee.
+    write: (text) => { stderr.write(text) },
+    warn: panelGuard.warnOnTerminal,
+    exit: (code) => { process.exit(code) },
   })
 
   try {
     if (wantsNight) {results.night = probeNightDisplay(partition)}
-    if (wantsRefusal && openContacts.length > 0) {
-      results.refusal = await probeRefusal({ client, partition, openContacts, disarmAfter })
+    if (wantsRefusal && canRefuse) {
+      results.refusal = await probeRefusal({ client, partition, openContacts, panel })
       // Runs even though a correct refusal sends nothing. The scenario exists
       // to catch a regression, and the regression it catches arms the panel.
-      await putItBack()
+      await panel.putBack()
     }
     if (wantsBypass && openContacts.length > 0) {
-      results.bypass = await probeBypass({ client, partition, openContacts, disarmAfter })
-      await putItBack()
+      results.bypass = await probeBypass({ client, partition, openContacts, panel })
+      await panel.putBack()
     }
     if (wantsSupersede) {
       results.supersede = await probeSupersede({
-        client, partition, openContacts, waitSeconds, disarmAfter,
+        client, partition, openContacts, waitSeconds, panel,
       })
-      await putItBack()
+      await panel.putBack()
     }
   } finally {
-    await putItBack()
+    await panel.putBack()
   }
 
   stdout.write('\n── Summary ──\n')
@@ -903,7 +838,7 @@ async function main() {
 // Exported so the waiting helpers can be rehearsed against a fake panel rather
 // than against a real one. Three live runs were spent on helpers that returned
 // too early, one of which left the panel arming after the script had exited.
-export { coordinateCleanup, readUntilSettled, waitForLogLine, waitForPanelToSettle }
+export { acceptedLine, mountAccessory, waitForLogLine, waitForPanelToSettle, writeTarget }
 
 // Only when run directly, so importing this file to test those helpers does not
 // try to sign in to Alarm.com.

@@ -35,7 +35,7 @@
  * Console output names your panel; treat it as sensitive if you paste it.
  */
 
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { stderr, stdout } from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -593,19 +593,6 @@ async function watchUntilSettled(session, partitionId, settleSeconds) {
   return transitions
 }
 
-/** Print a warning where a person sees it, even if the output is piped into something that has ended. */
-function warnOnTerminal(text) {
-  stderr.write(text)
-  if (stderr.isTTY) {
-    return
-  }
-  try {
-    appendFileSync('/dev/tty', text)
-  } catch {
-    // This run has no terminal. The exit code still says that it failed.
-  }
-}
-
 /**
  * Send one real arming command and put the panel back.
  *
@@ -672,7 +659,7 @@ async function runArmCycle(session, partition, { mode, contentType, settleSecond
     isArmAccepted: (result) => result.isAccepted,
     // Not stdout, which is gone after a Ctrl-C when it was piped into tee.
     write: (text) => { stderr.write(redactFreeText(text)) },
-    warn: warnOnTerminal,
+    warn: panelGuard.warnOnTerminal,
     exit: (code) => { process.exit(code) },
   })
   const restoreExits = panelGuard.routeExitsThrough(guard)

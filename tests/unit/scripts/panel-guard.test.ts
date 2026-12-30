@@ -9,6 +9,7 @@
  * the clock only moves when something waits.
  */
 
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 
@@ -47,9 +48,10 @@ interface GuardModule {
   createPanelGuard: (options: GuardOptions) => PanelGuard
   readSettledState: (options: Clock & { read: () => Promise<PanelRead | null> }) => Promise<unknown>
   routeExitsThrough: (guard: Pick<PanelGuard, 'leave'>, target: EventEmitter) => () => void
+  guardEachArm: (options: GuardOptions, target: EventEmitter) => Pick<PanelGuard, 'arm'> & { putBack: () => Promise<void> }
 }
 
-const { createPanelGuard, readSettledState, routeExitsThrough } = createRequire(__filename)(
+const { createPanelGuard, guardEachArm, readSettledState, routeExitsThrough } = createRequire(__filename)(
   '../../../scripts/lib/panel-guard.cjs',
 ) as GuardModule
 
@@ -96,7 +98,7 @@ function setUp({ clock = createClock() } = {}) {
   const exit = jest.fn<void, [number]>()
   const lines: string[] = []
   const warn = jest.fn<void, [string]>()
-  const guard = createPanelGuard({
+  const options: GuardOptions = {
     ...clock,
     sendDisarm,
     readState: () => readSettledState({ ...clock, read }),
@@ -105,8 +107,8 @@ function setUp({ clock = createClock() } = {}) {
     write: (text) => { lines.push(text) },
     warn,
     exit,
-  })
-  return { guard, clock, panel, later, read, sendDisarm, warn, exit, output: () => lines.join('') }
+  }
+  return { guard: createPanelGuard(options), options, clock, panel, later, read, sendDisarm, warn, exit, output: () => lines.join('') }
 }
 
 describe('panel guard', () => {
@@ -214,6 +216,39 @@ describe('panel guard', () => {
   })
 })
 
+describe('a client whose waits do not keep Node running', () => {
+  it('still disarms before the process ends', () => {
+    const script = `
+      const { createPanelGuard } = require(process.argv[1])
+      const wait = (ms) => new Promise((done) => { setTimeout(done, ms).unref() })
+      let state = 2
+      const guard = createPanelGuard({
+        sendDisarm: async () => { await wait(20); state = 1 },
+        readState: async () => { await wait(20); return state },
+        disarmedState: 1,
+        isArmAccepted: () => true,
+        write: () => undefined,
+        exit: () => undefined,
+      })
+      guard.arm(() => wait(20))
+        .then(() => wait(20))
+        .then(() => guard.putBack())
+        .then(({ isDisarmed }) => console.log(isDisarmed ? 'disarmed' : 'armed'))
+    `
+    const guardPath = createRequire(__filename).resolve('../../../scripts/lib/panel-guard.cjs')
+    const result = spawnSync(process.execPath, ['-e', script, guardPath], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      env: { PATH: process.env.PATH },
+    })
+
+    expect(result.stderr).toBe('')
+    expect(result.stdout.trim()).toBe('disarmed')
+    // It also has to end by itself afterwards, and not wait for the timeout.
+    expect(result.status).toBe(0)
+  })
+})
+
 describe('reading the panel until it settles', () => {
   it('gives no answer when the panel is still changing at the deadline', async () => {
     const clock = createClock()
@@ -228,11 +263,12 @@ describe('reading the panel until it settles', () => {
   })
 })
 
-describe('everything that can end the process', () => {
-  function createProcess() {
-    return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
-  }
+/** Stands in for `process`, so that a test can send it a signal. */
+function createProcess() {
+  return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+}
 
+describe('everything that can end the process', () => {
   it.each([
     ['SIGINT', 130],
     ['SIGQUIT', 131],
@@ -259,5 +295,59 @@ describe('everything that can end the process', () => {
 
     expect(() => target.stdout.emit('error', new Error('EPIPE'))).not.toThrow()
     expect(() => target.stderr.emit('error', new Error('EPIPE'))).not.toThrow()
+  })
+})
+
+describe('a script that arms more than once', () => {
+  it('sends nothing, and leaves Ctrl-C alone, when nothing was armed', async () => {
+    const { options, sendDisarm } = setUp()
+    const target = createProcess()
+
+    await guardEachArm(options, target).putBack()
+
+    expect(sendDisarm).not.toHaveBeenCalled()
+    expect(target.listenerCount('SIGINT')).toBe(0)
+  })
+
+  it('disarms after every arm, and guards Ctrl-C only in between', async () => {
+    const { options, sendDisarm } = setUp()
+    const target = createProcess()
+    const panel = guardEachArm(options, target)
+
+    for (const count of [1, 2]) {
+      await panel.arm(() => Promise.resolve('accepted'))
+      expect(target.listenerCount('SIGINT')).toBe(1)
+
+      await panel.putBack()
+      expect(sendDisarm).toHaveBeenCalledTimes(count)
+      expect(target.listenerCount('SIGINT')).toBe(0)
+    }
+  })
+
+  it('disarms before it exits when Ctrl-C comes while the panel is armed', async () => {
+    const { options, sendDisarm, exit } = setUp()
+    const target = createProcess()
+    await guardEachArm(options, target).arm(() => Promise.resolve('accepted'))
+
+    target.emit('SIGINT')
+    expect(exit).not.toHaveBeenCalled()
+    await flush()
+
+    expect(sendDisarm).toHaveBeenCalledTimes(1)
+    expect(exit).toHaveBeenCalledWith(130)
+  })
+
+  it('stops the run when the panel never confirms the disarm', async () => {
+    const { options, read, sendDisarm, warn } = setUp()
+    const panel = guardEachArm(options, createProcess())
+    await panel.arm(() => Promise.resolve('accepted'))
+    read.mockResolvedValue({ state: ARMED_STAY })
+
+    await expect(panel.putBack()).rejects.toThrow('never confirmed')
+    // The cleanup at the end of the script asks again. It gets the same answer.
+    await expect(panel.putBack()).rejects.toThrow('never confirmed')
+
+    expect(sendDisarm).toHaveBeenCalledTimes(3)
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 })

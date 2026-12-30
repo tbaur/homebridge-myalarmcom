@@ -14,6 +14,8 @@
 
 'use strict'
 
+const { appendFileSync } = require('node:fs')
+
 const sleepFor = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 const messageOf = (error) => (error instanceof Error ? error.message : String(error))
 
@@ -99,6 +101,13 @@ function createPanelGuard({
   // Until this moment, "disarmed" may only mean "not armed yet".
   let armCanLandUntil = 0
   let disarming = null
+  // Node ends a script as soon as nothing keeps it waiting, and not every wait
+  // counts: the plugin's client pauses between retries without holding Node.
+  // Without this, one failed read could end the script with the panel armed.
+  let hold = null
+  const stayAlive = () => {
+    hold ??= setInterval(() => undefined, 60_000)
+  }
 
   const isDisarmedForGood = async () => {
     if (await readState() !== disarmedState) {
@@ -146,13 +155,17 @@ function createPanelGuard({
    * answered first.
    */
   const putBack = () => {
-    disarming ??= armRequest.then(disarmUntilConfirmed)
+    if (disarming === null) {
+      stayAlive()
+      disarming = armRequest.then(disarmUntilConfirmed).finally(() => { clearInterval(hold) })
+    }
     return disarming
   }
 
   return {
     /** Send the arm command, and remember when it left and whether it got a yes. */
     arm(sendArm) {
+      stayAlive()
       armCanLandUntil = now() + armLandsWithinMs
       const sent = sendArm()
       armRequest = sent.then(
@@ -227,4 +240,55 @@ function routeExitsThrough(guard, target = process) {
   }
 }
 
-module.exports = { createPanelGuard, readSettledState, routeExitsThrough }
+/**
+ * Guard a script that can arm the panel more than once.
+ *
+ * Each arm gets its own guard. Ctrl-C and the like go through it only while the
+ * panel can be armed, so at a prompt they still end the script at once.
+ *
+ * @param {object} options What createPanelGuard takes.
+ * @param {NodeJS.Process} [target]
+ */
+function guardEachArm(options, target = process) {
+  let guard = null
+  let restoreExits = null
+
+  return {
+    /** Send one arm command. */
+    arm(sendArm) {
+      if (guard === null) {
+        guard = createPanelGuard(options)
+        restoreExits = routeExitsThrough(guard, target)
+      }
+      return guard.arm(sendArm)
+    },
+
+    /** Disarm if anything was sent. Throws if the panel never confirms, so that no other arm follows. */
+    async putBack() {
+      if (guard === null) {
+        return
+      }
+      const { isDisarmed } = await guard.putBack()
+      if (!isDisarmed) {
+        throw new Error('The panel never confirmed the disarm, so the run stopped.')
+      }
+      restoreExits()
+      guard = null
+    },
+  }
+}
+
+/** Print a warning where a person sees it, even if the output is piped into something that has ended. */
+function warnOnTerminal(text) {
+  process.stderr.write(text)
+  if (process.stderr.isTTY) {
+    return
+  }
+  try {
+    appendFileSync('/dev/tty', text)
+  } catch {
+    // This run has no terminal. The exit code still says that it failed.
+  }
+}
+
+module.exports = { createPanelGuard, guardEachArm, readSettledState, routeExitsThrough, warnOnTerminal }
