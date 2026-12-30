@@ -94,7 +94,7 @@ const REQUEST_TIMEOUT_MS = 30_000
  * authenticate or poll aggressively, and a discovery sweep is exactly the kind
  * of traffic that looks abusive. Slow is correct here.
  */
-const THROTTLE_MS = 1_500
+export const THROTTLE_MS = 1_500
 
 /**
  * Identifies this tool honestly rather than impersonating a browser.

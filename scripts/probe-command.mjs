@@ -35,17 +35,19 @@
  * Console output names your panel; treat it as sensitive if you paste it.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { stdout } from 'node:process'
+import { stderr, stdout } from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 import { handleHelp, hasFlag, readFlag, readNumericFlag } from './lib/cli.mjs'
+import panelGuard from './lib/panel-guard.cjs'
 import { confirmPhrase, resolveCredentials } from './lib/prompt.mjs'
 import { createScrubber, redactFreeText } from './lib/scrub.mjs'
 import {
   BASE_URL,
   IDENTITIES_URL,
+  THROTTLE_MS,
   authenticatedGet,
   authenticatedPost,
   followRedirects,
@@ -591,13 +593,28 @@ async function watchUntilSettled(session, partitionId, settleSeconds) {
   return transitions
 }
 
+/** Print a warning where a person sees it, even if the output is piped into something that has ended. */
+function warnOnTerminal(text) {
+  stderr.write(text)
+  if (stderr.isTTY) {
+    return
+  }
+  try {
+    appendFileSync('/dev/tty', text)
+  } catch {
+    // This run has no terminal. The exit code still says that it failed.
+  }
+}
+
 /**
  * Send one real arming command and put the panel back.
  *
- * The disarm runs even when the watch is interrupted. Leaving someone's house
- * armed because a development script exited badly is not an acceptable
- * outcome, and a second Ctrl-C during that disarm is ignored rather than
- * allowed to kill the process mid-command.
+ * Leaving someone's house armed because a development script exited badly is
+ * not an acceptable outcome. So the disarm also runs after an error or a
+ * Ctrl-C, and the process doesn't end before it's done. See panel-guard.cjs.
+ *
+ * It refuses a panel that's already armed. Somebody armed that one on purpose,
+ * and the disarm at the end would undo it.
  */
 async function runArmCycle(session, partition, { mode, contentType, settleSeconds, isForceBypass }) {
   const action = mode === 'away' ? 'armAway' : 'armStay'
@@ -632,24 +649,36 @@ async function runArmCycle(session, partition, { mode, contentType, settleSecond
     throw new Error('Not confirmed; nothing was sent.')
   }
 
-  let isDisarming = false
-  const disarm = async () => {
-    if (isDisarming) {
-      stdout.write('\n  Already disarming; ignoring.\n')
-      return null
-    }
-    isDisarming = true
-    stdout.write('\n-- Putting it back --\n')
-    const result = await sendCommand(session, partition, 'disarm', variant)
-    reportAttempt(`disarm via ${contentType}`, result)
-    return result
+  // Read again, because the panel can have changed since the discovery.
+  const before = (await readPartition(session, partition.id))?.attributes
+  if (before?.state !== DISARMED || (before.desiredState ?? DISARMED) !== DISARMED) {
+    throw new Error(`The panel isn't disarmed: state=${stateName(before?.state)}  desired=${before?.desiredState}. `
+      + 'This run would disarm it at the end, so disarm it yourself first. Nothing was sent.')
   }
+  // Requests are spaced out. Wait here, where Ctrl-C still cancels everything,
+  // so that the arm request leaves at once when the guard takes over.
+  await sleep(THROTTLE_MS)
 
-  const onInterrupt = () => { void disarm().then(() => process.exit(130)) }
-  process.on('SIGINT', onInterrupt)
+  const guard = panelGuard.createPanelGuard({
+    sendDisarm: async () => {
+      const result = await sendCommand(session, partition, 'disarm', variant)
+      reportAttempt(`disarm via ${contentType}`, result)
+      return result
+    },
+    readState: () => panelGuard.readSettledState({
+      read: async () => (await readPartition(session, partition.id))?.attributes,
+    }),
+    disarmedState: DISARMED,
+    isArmAccepted: (result) => result.isAccepted,
+    // Not stdout, which is gone after a Ctrl-C when it was piped into tee.
+    write: (text) => { stderr.write(redactFreeText(text)) },
+    warn: warnOnTerminal,
+    exit: (code) => { process.exit(code) },
+  })
+  const restoreExits = panelGuard.routeExitsThrough(guard)
 
   try {
-    const armed = await sendCommand(session, partition, action, variant)
+    const armed = await guard.arm(() => sendCommand(session, partition, action, variant))
     reportAttempt(`${action} via ${contentType}`, armed)
 
     let transitions = []
@@ -658,10 +687,16 @@ async function runArmCycle(session, partition, { mode, contentType, settleSecond
       transitions = await watchUntilSettled(session, partition.id, settleSeconds)
     }
 
-    const disarmed = await disarm()
-    return { armed, transitions, disarmed }
+    const { result: disarmed, isDisarmed } = await guard.putBack()
+    if (!isDisarmed) {
+      process.exitCode = 1
+    }
+    return { armed, transitions, disarmed, isDisarmed }
   } finally {
-    process.off('SIGINT', onInterrupt)
+    // Also after an error. An arm request that timed out can still have armed
+    // the panel. After a normal run this is the disarm that already finished.
+    await guard.putBack()
+    restoreExits()
   }
 }
 
@@ -796,9 +831,17 @@ async function main() {
       armed: cycle.armed,
       transitions: cycle.transitions,
       disarmed: cycle.disarmed,
+      isDisarmConfirmed: cycle.isDisarmed,
     }
-    report.finalState = (await readPartition(session, partition.id))?.attributes?.state ?? null
-    stdout.write(`\n  Final state ${stateName(report.finalState)}\n`)
+    try {
+      report.finalState = (await readPartition(session, partition.id))?.attributes?.state ?? null
+      stdout.write(`\n  Final state ${stateName(report.finalState)}\n`)
+    } catch (error) {
+      // The report still has to say whether the disarm was confirmed.
+      report.finalState = null
+      process.exitCode = 1
+      stdout.write(`\n  Could not read the final state: ${redactFreeText(String(error?.message ?? error))}\n`)
+    }
   }
 
   writeReport(report)
