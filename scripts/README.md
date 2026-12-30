@@ -8,7 +8,7 @@
 | `probe-command.mjs` | Finds out what the partition command endpoint accepts and how long it takes. It can send the same command once per candidate `Content-Type`, run one real arm and disarm, and add `--force-bypass` to arm over an open zone. It can command a live panel, so read the safety notes below. |
 | `verify.mjs` | Runs the **compiled plugin's client** in `dist/` against a live account and prints how each device maps to HomeKit. |
 | `probe-accessory.mjs` | Runs the **compiled `PartitionAccessory`** on real HAP services, to test the decisions that HomeKit users notice against a live panel: refusing an arm, sending a bypass flag, silencing a command that a newer one replaced, and choosing valid target values. It can command a live panel, so read the safety notes below. |
-| `rehearse-probe.mjs` | Tests the waiting helpers of `probe-accessory.mjs` against a fake panel. It needs no account and no hardware, and takes about a minute. **After you change the probe, run this before any live run.** |
+| `rehearse-probe.mjs` | Tests `probe-accessory.mjs` against a fake panel: how it waits, and whether the compiled plugin still refuses, bypasses and logs as the script expects. Run `npm run build` first. It needs no account and no hardware, and takes about twenty seconds. **After you change the probe or the plugin, run this before any live run.** |
 | `watch-arming.mjs` | Listens to the event stream while it polls the state of partitions and sensors, and prints every change with a diff. It's made for watching a real arm or disarm from the mobile app. |
 | `diagnose-stream.mjs` | Connects to the event stream in four ways (two clients × raw and encoded token) and reports which ones work. Run it when the stream stops connecting. |
 | `probe-stream-refresh.mjs` | Runs the plugin's own event stream for hours and times each step of every connection and refresh: token request, DNS, TCP, TLS, and the answer to the upgrade. If it gives up on a connection, it says which step it was waiting for. |
@@ -83,6 +83,8 @@ node scripts/probe-accessory.mjs --all            # all four, in that order
 The services and characteristics are the real hap-nodejs classes, so a write goes through the same validation and the same `HapStatusError` path as in a running Homebridge. Only the Homebridge around them is fake.
 
 `--refusal` and `--bypass` need a contact sensor that's held open. If everything is shut, the script says so and doesn't run them. `--refusal` is the unusual one. When the plugin works correctly, it sends nothing at all. The script still asks you to confirm, because when the plugin works *incorrectly*, it arms your panel.
+
+Every scenario that can arm needs a panel that's *disarmed* when it starts. After each arm, the script disarms the panel the same way as [`probe-command.mjs --arm`](#settling-what-a-command-has-to-look-like), also after Ctrl-C. If it can't confirm the disarm, it gives the same warning and doesn't start the next scenario.
 
 `verify.mjs` prints each sensor's raw `state` and `openClosedStatus` next to the HomeKit value that the plugin derives from them. To find a mapping error, compare that with what you can see with your own eyes. If the plugin can't be sure about a reading, the line is marked `AMBIGUOUS`.
 
